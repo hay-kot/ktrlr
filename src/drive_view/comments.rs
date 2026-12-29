@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{InputEvent, TextareaState};
+use gpui_base::input::TextareaState;
 use gpui_base::{RangeHighlight, RenderedText, TextViewSelection};
 use serde_json::{Value, json};
 
@@ -19,6 +19,7 @@ use super::dialogs::{DialogEvent, SendToAgentDialog};
 use super::web::bridge::{self, PageElement, PageMessage, PageSelection};
 use super::{DialogEntity, DialogOp, DriveEvent, DriveView, Load, Reply, actions, header, reader, search};
 use crate::settings::{color as c, z};
+use crate::ui::comment_box::{self, Float, Settled};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, Tone};
 
@@ -27,7 +28,7 @@ const NOT_COMMENTABLE: &str = "Only Markdown documents, HTML pages and images ta
 
 /// What the reader has selected, as a comment's quote and the lines it covers.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Quoted {
+pub(crate) struct Quoted {
     pub quote: String,
     /// 1-based lines of the body, first and last.
     pub lines: (u32, u32),
@@ -36,7 +37,7 @@ pub(super) struct Quoted {
 /// The selection `range` of the reader's source (a header block, then the body, which starts at `prefix`) as a
 /// quote of the body with its lines. Surrounding white space is left out, so the quote reads as it was selected
 /// and its last character is on its last line. None when nothing but the header or white space is selected.
-pub(super) fn quoted(body: &str, source: Range<usize>, prefix: usize) -> Option<Quoted> {
+pub(crate) fn quoted(body: &str, source: Range<usize>, prefix: usize) -> Option<Quoted> {
     let start = source.start.saturating_sub(prefix).min(body.len());
     let end = source.end.saturating_sub(prefix).min(body.len());
     let selected = body.get(start..end)?;
@@ -161,21 +162,7 @@ pub(super) struct Composer {
     _submit: Subscription,
 }
 
-/// A floating composer's place in window coordinates: where it opened, plus how far it was dragged.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Float {
-    at: Point<Pixels>,
-    /// Opens above `at`, as the Comment button does after an upward drag.
-    above: bool,
-    offset: Point<Pixels>,
-    /// The pointer minus `offset` while the header is held.
-    held: Option<Point<Pixels>>,
-}
-
-/// From the point a selection ends to the Comment button's near edge: past the rest of that line in reader text and
-/// headings.
-const PICK_GAP: f32 = ui::selection_button::GAP;
-const FLOAT_WIDTH: f32 = 360.0;
+const BOX: comment_box::Names = comment_box::Names { panel: "drive-composer", grip: "drive-composer-grip", cancel: "drive-comment-cancel", save: "drive-comment-save" };
 
 impl Composer {
     #[cfg(test)]
@@ -299,11 +286,7 @@ impl Comments {
 /// A settled selection in the reader and where it ended, for the Comment button that floats there.
 pub(super) struct Pick {
     pub(super) quoted: Quoted,
-    /// Where the selection ended, in window coordinates, when the reader was scrolled to `scroll`.
-    pub(super) at: Point<Pixels>,
-    scroll: Point<Pixels>,
-    /// The person dragged upward, so the selection lies below `at` and the button goes above it.
-    above: bool,
+    settled: Settled,
 }
 
 enum Call {
@@ -327,7 +310,7 @@ fn cloud_place(thread: &CloudThread, body: &str) -> Option<Range<usize>> {
 
 impl DriveView {
     pub(super) fn can_comment(&self) -> bool {
-        self.file.is_none() && self.comments.key.is_some() && (self.markdown_body().is_some() || self.shows_image() || self.shows_page())
+        self.file.is_none() && self.threads().is_none() && self.comments.key.is_some() && (self.markdown_body().is_some() || self.shows_image() || self.shows_page())
     }
 
     /// An HTML document in a web view: where there is none, its source shows and takes no comments.
@@ -483,19 +466,13 @@ impl DriveView {
 
     /// A selection settled in the reader, or went: the Comment button floats at its end while there is one.
     pub(super) fn reader_selected(&mut self, selection: Option<&TextViewSelection>, cx: &mut Context<Self>) {
+        if let Some(threads) = self.threads() {
+            return threads.clone().update(cx, |threads, cx| threads.selected(selection, cx));
+        }
         let pick = selection.and_then(|selection| {
             let quoted = self.quoted_source(selection.source_range.clone()?, cx)?;
             let state = self.markdown.as_ref()?.read(cx);
-            let bounds = state.bounds();
-            // A drag released past the reader (over the comments column, past the window's edge) keeps the button
-            // in the reader, at the nearest point to the release.
-            let at = selection.position.unwrap_or_else(|| bounds.center());
-            let at = point(
-                at.x.clamp(bounds.left() + z(8.0), (bounds.right() - z(120.0)).max(bounds.left() + z(8.0))),
-                at.y.clamp(bounds.top() + z(8.0), (bounds.bottom() - z(40.0)).max(bounds.top() + z(8.0))),
-            );
-            let above = selection.anchor.zip(selection.position).is_some_and(|(anchor, end)| end.y < anchor.y - z(4.0));
-            Some(Pick { quoted, at, scroll: state.list_state().scroll_px_offset_for_scrollbar(), above })
+            Some(Pick { quoted, settled: Settled::of(selection, state) })
         });
         if pick.is_some() || self.comments.pick.is_some() {
             self.comments.pick = pick.filter(|_| self.can_comment());
@@ -525,6 +502,7 @@ impl DriveView {
     /// only place that sets them, so neither clobbers the other. The reader's rendered text follows its last landed
     /// parse, so this waits until that parse is of the text this view holds.
     pub(super) fn paint_marks(&mut self, cx: &mut Context<Self>) {
+        self.sync_threads(cx);
         let (Some(state), Some(Load::Ready(doc))) = (&self.markdown, &self.document) else { return };
         if doc.kind != Kind::Markdown {
             return;
@@ -543,7 +521,8 @@ impl DriveView {
             Some(find) if find.is_for(&path) => search::find_ranges(rendered.as_str(), &find.terms),
             _ => Vec::new(),
         };
-        let shown = self.project.clone().map(|project| (project, path.clone()));
+        let shared = self.threads().map(|threads| threads.read(cx).marks(&rendered));
+        let shown = self.project.clone().filter(|_| shared.is_none()).map(|project| (project, path.clone()));
         let comments: Vec<&DocComment> = if self.comments.key == shown { self.comments.data.draft.iter().collect() } else { Vec::new() };
         let active = self.comments.active.clone();
         let drafts = arrange(&comments, &doc.body).into_iter().filter_map(|p| match p.place {
@@ -556,7 +535,8 @@ impl DriveView {
             let picked = active.as_deref() == Some(t.thread.as_str());
             (t.resolved_by.is_none() || picked).then(|| cloud_place(t, &doc.body)).flatten().map(|at| (at, picked))
         });
-        let (marks, strong): (Vec<Range<usize>>, Vec<bool>) = drafts.chain(cloud).filter_map(|(at, strong)| Some((rendered.range_for_source(prefix + at.start..prefix + at.end)?, strong))).unzip();
+        let own = drafts.chain(cloud).filter_map(|(at, strong)| Some((rendered.range_for_source(prefix + at.start..prefix + at.end)?, strong)));
+        let (marks, strong): (Vec<Range<usize>>, Vec<bool>) = own.chain(shared.into_iter().flatten()).unzip();
         let first_find = finds.first().cloned().filter(|_| self.find.as_ref().is_some_and(|f| !f.applied));
         let terms = self.term_marks(&doc.body, prefix, &rendered);
         #[cfg(test)]
@@ -607,8 +587,8 @@ impl DriveView {
     /// goes in Send's note.
     pub(super) fn open_composer_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selection) = self.selection(cx) else { return };
-        let above = self.comments.pick.as_ref().is_some_and(|pick| pick.above);
-        let at = self.pick_point(cx).or_else(|| Some(self.markdown.as_ref()?.read(cx).bounds().top_center() + point(px(-FLOAT_WIDTH / 2.0), z(60.0))));
+        let above = self.comments.pick.as_ref().is_some_and(|pick| pick.settled.above);
+        let at = self.pick_point(cx).or_else(|| Some(self.markdown.as_ref()?.read(cx).bounds().top_center() + point(px(-comment_box::WIDTH / 2.0), z(60.0))));
         self.open_composer(selection.quote, Some(selection.lines), None, window, cx);
         self.float_composer(at, above);
     }
@@ -621,15 +601,15 @@ impl DriveView {
             return;
         }
         let at = self.pick_point(cx);
-        if let Some(Pick { quoted, above, .. }) = self.comments.pick.take() {
+        if let Some(Pick { quoted, settled }) = self.comments.pick.take() {
             self.open_composer(quoted.quote, Some(quoted.lines), None, window, cx);
-            self.float_composer(at, above);
+            self.float_composer(at, settled.above);
         }
     }
 
     fn float_composer(&mut self, at: Option<Point<Pixels>>, above: bool) {
         if let (Some(composer), Some(at)) = (&mut self.comments.composer, at) {
-            composer.float = Some(Float { at, above, offset: Point::default(), held: None });
+            composer.float = Some(Float::at(at, above));
         }
     }
 
@@ -745,8 +725,7 @@ impl DriveView {
     fn pick_point(&self, cx: &App) -> Option<Point<Pixels>> {
         let pick = self.comments.pick.as_ref()?;
         let state = self.markdown.as_ref()?.read(cx);
-        let at = pick.at + (state.list_state().scroll_px_offset_for_scrollbar() - pick.scroll);
-        state.bounds().contains(&at).then_some(at)
+        pick.settled.shown_at(state)
     }
 
     /// A card was clicked: the reader scrolls to its text, or the image to its box, and marks it as the active one.
@@ -808,7 +787,7 @@ impl DriveView {
         if !self.can_comment() {
             return;
         }
-        let (input, submit) = self.composer_input("Write a comment", window, cx);
+        let (input, submit) = comment_box::input("Write a comment", Self::save_comment, window, cx);
         if let Some(comment) = editing {
             input.update(cx, |s, cx| s.set_value(comment.text.clone(), window, cx));
         }
@@ -819,24 +798,12 @@ impl DriveView {
         cx.notify();
     }
 
-    /// A focused text area where Enter types a newline and Cmd+Enter (Ctrl+Enter off macOS) saves.
-    fn composer_input(&self, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> (Entity<TextareaState>, Subscription) {
-        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).auto_grow(3, 10));
-        let submit = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: true, .. } = event {
-                this.save_comment(window, cx);
-            }
-        });
-        input.update(cx, |s, cx| s.focus(window, cx));
-        (input, submit)
-    }
-
     /// Reply on a Ktrlr Cloud thread's card: the card holds the editor until the reply is posted or cancelled.
     pub(super) fn open_reply(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.comments.key.is_none() || !self.comments.data.cloud.iter().any(|t| t.thread == thread) {
             return;
         }
-        let (input, submit) = self.composer_input("Write a reply", window, cx);
+        let (input, submit) = comment_box::input("Write a reply", Self::save_comment, window, cx);
         self.comments.pick = None;
         self.comments.page_pick = None;
         self.comments.composer =
@@ -888,7 +855,7 @@ impl DriveView {
         if let Some(composer) = &mut self.comments.composer {
             composer.region = Some(region);
         }
-        self.float_composer(Some(at - point(px(0.0), z(PICK_GAP))), false);
+        self.float_composer(Some(at - point(px(0.0), z(comment_box::GAP))), false);
     }
 
     pub(super) fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -904,14 +871,16 @@ impl DriveView {
     }
 
     /// Whether a comment on this document, which the reader shows, is being typed.
-    pub(super) fn typing_comment_on(&self, project: &str, path: &str) -> bool {
+    pub(super) fn typing_comment_on(&self, project: &str, path: &str, cx: &App) -> bool {
+        if let Some(threads) = self.threads() {
+            return threads.read(cx).is_writing() && self.project.as_deref() == Some(project) && self.path.as_deref() == Some(path);
+        }
         self.comments.composer.is_some() && matches!(self.document, Some(Load::Ready(_))) && self.comments.key.as_ref().is_some_and(|(p, d)| p == project && d == path)
     }
 
     pub(super) fn save_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(composer) = &mut self.comments.composer else { return };
-        let field = composer.input.read(cx);
-        let text = crate::tasks_view::without_newline_before(&field.value(), field.cursor()).trim().to_owned();
+        let text = comment_box::typed(&composer.input, cx);
         if composer.saving || text.is_empty() {
             return;
         }
@@ -955,6 +924,10 @@ impl DriveView {
 
     /// Keys for comments, from the view's keystroke interceptor. Returns whether the key was taken.
     pub(super) fn comment_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(threads) = self.threads().cloned() {
+            let asks = keystroke.key == "c" && !keystroke.modifiers.modified() && self.dialog.is_none() && self.reader_has_keys(window, cx);
+            return asks && threads.update(cx, |threads, cx| threads.comment_on_pick(window, cx));
+        }
         let composing = self.comments.composer.as_ref().is_some_and(|c| c.input.read(cx).focus_handle(cx).is_focused(window));
         let modifiers = keystroke.modifiers;
         // In the composer Cmd+Enter saves; in the reader it sends the draft.
@@ -982,9 +955,12 @@ impl DriveView {
     }
 
     /// The document a comment command means: the open Markdown document of `project`, which `path` may name.
-    fn commentable(&self, command: &str, project: &str, path: Option<&str>) -> Result<(String, String), String> {
+    pub(super) fn commentable(&self, command: &str, project: &str, path: Option<&str>) -> Result<(String, String), String> {
         let Some((shown_project, shown_path)) = self.comments.key.clone().filter(|_| self.can_comment()) else {
-            return Err(format!("{command} needs a Markdown document open in the pane"));
+            return Err(match self.threads() {
+                Some(_) => format!("{command} makes private drafts, and this pane shows a share: ktrl share comment writes to its guests"),
+                None => format!("{command} needs a Markdown document open in the pane"),
+            });
         };
         if project != shown_project {
             return Err(format!("the pane shows {shown_project}, not {project}"));
@@ -1286,7 +1262,7 @@ impl DriveView {
         if self.comments.composer.is_some() {
             return None;
         }
-        let (at, above) = self.page_pick_point().or_else(|| Some((self.pick_point(cx)?, self.comments.pick.as_ref().is_some_and(|pick| pick.above))))?;
+        let (at, above) = self.page_pick_point().or_else(|| Some((self.pick_point(cx)?, self.comments.pick.as_ref().is_some_and(|pick| pick.settled.above))))?;
         let float = ui::selection_button::Float { id: "drive-comment-pick", icon: Icon::Chat, label: "Comment", tip: "Comment on the selected text (c)" };
         Some(ui::selection_button::button(float, at, above, cx.listener(|this, _, window, cx| this.comment_on_pick(window, cx))))
     }
@@ -1302,89 +1278,8 @@ impl DriveView {
             Some(r) => format!("Region at {}, {}", r.x, r.y),
             None => format!("\u{201c}{}\u{201d}", first_line(&composer.quote)),
         };
-        let header = div()
-            .id("drive-composer-grip")
-            .debug_selector(|| "drive-composer-grip".into())
-            .flex()
-            .items_center()
-            .gap(z(8.0))
-            .min_w_0()
-            .cursor(if float.held.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
-            .when_some(lines, |d, lines| d.child(div().flex_none().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(lines)))
-            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::BODY)).text_color(c("muted")).child(excerpt))
-            .child(div().flex_none().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child("Esc"))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(float) = this.comments.composer.as_mut().and_then(|c| c.float.as_mut()) {
-                        float.held = Some(event.position - float.offset);
-                        cx.notify();
-                    }
-                }),
-            )
-            .tooltip(|_, cx| cx.new(|_| ui::Tip("Drag to move".into())).into());
-        let panel = div()
-            .id("drive-composer")
-            .debug_selector(|| "drive-composer".into())
-            .occlude()
-            .flex()
-            .flex_col()
-            .gap(z(10.0))
-            .w(z(FLOAT_WIDTH))
-            .p(z(12.0))
-            .rounded(z(tokens::radius::XL))
-            .border_1()
-            .border_color(c("border"))
-            .bg(c("popover"))
-            .shadow(vec![BoxShadow { color: c("shadow"), offset: point(px(0.0), px(16.0)), blur_radius: px(34.0), spread_radius: px(-12.0), inset: false }])
-            .child(header)
-            .child(if composer.reply.is_some() { self.render_editor(composer, "Reply", "reply", cx) } else { self.render_editor(composer, "Add comment", "save", cx) })
-            .when(float.held.is_some(), |d| d.child(Self::float_drag_listener(cx)));
-        let gap = point(px(0.0), z(PICK_GAP));
-        let placed = if float.above { anchored().anchor(Anchor::BottomLeft).position(float.at + float.offset - gap) } else { anchored().position(float.at + float.offset + gap) };
-        Some(deferred(placed.snap_to_window().child(panel)).with_priority(2).into_any_element())
-    }
-
-    /// Follows the pointer from the window's capture phase while the composer's header is held, so the pointer can
-    /// leave the composer.
-    fn float_drag_listener(cx: &mut Context<Self>) -> AnyElement {
-        let view = cx.entity().downgrade();
-        canvas(
-            |_, _, _| {},
-            move |_, _, window, _| {
-                let v = view.clone();
-                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                    if phase != DispatchPhase::Capture {
-                        return;
-                    }
-                    let _ = v.update(cx, |this, cx| {
-                        let Some(float) = this.comments.composer.as_mut().and_then(|c| c.float.as_mut()) else { return };
-                        let Some(held) = float.held else { return };
-                        if ev.pressed_button == Some(MouseButton::Left) {
-                            float.offset = ev.position - held;
-                        } else {
-                            float.held = None;
-                        }
-                        cx.notify();
-                    });
-                });
-                let v = view.clone();
-                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
-                        let _ = v.update(cx, |this, cx| {
-                            if let Some(float) = this.comments.composer.as_mut().and_then(|c| c.float.as_mut()) {
-                                float.held = None;
-                                cx.notify();
-                            }
-                        });
-                    }
-                });
-            },
-        )
-        .absolute()
-        .size_0()
-        .into_any_element()
+        let editor = if composer.reply.is_some() { self.render_editor(composer, "Reply", "reply", cx) } else { self.render_editor(composer, "Add comment", "save", cx) };
+        Some(comment_box::floating(float, &BOX, lines, excerpt, editor, |this: &mut Self| this.comments.composer.as_mut()?.float.as_mut(), cx))
     }
 
     pub(super) fn comments_visible(&self) -> bool {
@@ -1483,40 +1378,10 @@ impl DriveView {
             .into_any_element()
     }
 
-    /// The comment's text area with its error, then Cancel and `save`: in the floating composer, or in place of an
-    /// edited comment's text.
+    /// In the floating composer, or in place of an edited comment's text.
     fn render_editor(&self, composer: &Composer, save: &'static str, verb: &'static str, cx: &mut Context<Self>) -> Div {
-        let keys = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
-        let link = |id: &'static str, label: &'static str| {
-            div().id(id).debug_selector(move || id.into()).px(z(6.0)).py(z(2.0)).rounded(z(tokens::radius::SM)).text_size(z(tokens::text::DETAIL)).cursor_pointer().child(label)
-        };
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap(z(4.0))
-            .child(div().font_family(crate::ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(keys))
-            .child(div().flex_1())
-            .child(
-                link("drive-comment-cancel", "Cancel")
-                    .text_color(c("muted"))
-                    .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
-                    .on_click(cx.listener(|this, _, window, cx| this.close_composer(window, cx))),
-            )
-            .child(
-                link("drive-comment-save", save)
-                    .text_color(c("focus"))
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(|s| s.bg(c("hover")))
-                    .when(composer.saving, |d| d.opacity(tokens::fade::INACTIVE))
-                    .on_click(cx.listener(|this, _, window, cx| this.save_comment(window, cx))),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap(z(8.0))
-            .child(ui::text_area(&composer.input, format!("{keys} to {verb}, Esc to cancel")))
-            .when_some(composer.error.clone(), |d, error| d.child(div().text_size(z(tokens::text::DETAIL)).text_color(ui::danger()).child(error)))
-            .child(actions)
+        let editor = comment_box::Editor { input: &composer.input, names: &BOX, save, verb, error: composer.error.clone(), saving: composer.saving };
+        comment_box::editor(editor, Self::close_composer, Self::save_comment, cx)
     }
 
     /// A comment's card, as Hive's: the badge, You and the lines it covers, a one-line excerpt of its quote, the text,

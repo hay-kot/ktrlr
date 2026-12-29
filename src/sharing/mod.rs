@@ -19,6 +19,7 @@ pub mod propose;
 pub mod request;
 pub mod state;
 pub mod tasks;
+pub mod threads;
 pub mod tree;
 pub mod typing;
 

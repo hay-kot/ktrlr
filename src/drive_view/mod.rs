@@ -27,6 +27,7 @@ mod words;
 mod zoom;
 
 pub(crate) use actions::{Suggest, agent_choices};
+pub(crate) use comments::{Quoted, quoted};
 pub(crate) use dialogs::{DialogEvent, SendToAgentDialog};
 
 use crate::markdown::{doc_links, fences, mermaid, reader};
@@ -44,7 +45,9 @@ use ktrlr_shell::action::ShellAction;
 use serde_json::{Value, json};
 
 use crate::daemon::Move;
+use crate::sessions::calls::SessionCalls;
 use crate::settings::{color as c, z};
+use crate::sharing::threads::{Source, Threads};
 use crate::ui::list_nav::{self, ByKeyboard, Nav, nav_key};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, MenuEntry, Select, SelectEvent, SelectItem, file_tree, row_window, sidebar_icons};
@@ -182,6 +185,10 @@ pub struct DriveView {
     agent_source: Option<Rc<dyn Fn() -> (std::collections::BTreeMap<String, Value>, bool)>>,
     /// The session whose space holds this reader: Send suggests it first.
     beside: Option<String>,
+    /// The comment threads of the share whose tab holds this reader. They take the place of the person's own drafts, which no guest sees.
+    share_threads: Option<(Entity<Threads>, Subscription)>,
+    /// That share, by the app's id.
+    share: Option<String>,
     /// Where the "..." buttons were drawn, so their menu hangs from them.
     anchors: ui::Anchors,
     /// F2 renames the open document only while this view has the keyboard.
@@ -403,6 +410,8 @@ impl DriveView {
             #[cfg(test)]
             agent_source: None,
             beside: None,
+            share_threads: None,
+            share: None,
             dialog: None,
             anchors: ui::Anchors::default(),
             focus: cx.focus_handle(),
@@ -669,7 +678,7 @@ impl DriveView {
                 match result {
                     // The comment box needs the document it is on: the text stays readable under it, and the read
                     // that failed is made again on the next news and when the box closes.
-                    Err(_) if this.typing_comment_on(&asked_project, &asked_path) => {
+                    Err(_) if this.typing_comment_on(&asked_project, &asked_path, cx) => {
                         this.document_held = true;
                         return cx.notify();
                     }
@@ -728,7 +737,17 @@ impl DriveView {
         self.markdown = None;
         self.markdown_watch = None;
         let changed = !matches!(&self.document, Some(Load::Ready(d)) if d.project == project && d.path == path && d.modified == reply.modified);
-        let doc = Document { project: project.clone(), path: path.clone(), kind: Kind::Other, title: None, front_matter: None, body: String::new(), modified: reply.modified.clone(), pixels: None };
+        let doc = Document {
+            project: project.clone(),
+            path: path.clone(),
+            kind: Kind::Other,
+            title: None,
+            front_matter: None,
+            body_line: 1,
+            body: String::new(),
+            modified: reply.modified.clone(),
+            pixels: None,
+        };
         match self.table.clone().filter(|t| t.read(cx).project() == project && t.read(cx).path() == path) {
             Some(shown) => {
                 if changed {
@@ -1305,6 +1324,50 @@ impl DriveView {
         self.beside.as_deref()
     }
 
+    /// This reader is in the tab of the hosted share `share`: on the share's project it shows the threads the guests see.
+    pub fn show_share_threads(&mut self, share: &str, calls: Arc<dyn SessionCalls>, window: &mut Window, cx: &mut Context<Self>) {
+        let home = self.focus.clone();
+        let threads = cx.new(|cx| Threads::new(Source::Hosted(share.to_owned()), calls, home, cx));
+        let watch = cx.observe_in(&threads, window, |this, threads, window, cx| {
+            if this.document_held
+                && !threads.read(cx).is_writing()
+                && let Some(path) = this.path.clone()
+            {
+                this.read(path, window, cx);
+            }
+            this.comments.mark_dirty();
+            this.paint_marks(cx);
+            cx.notify();
+        });
+        self.share = Some(share.to_owned());
+        self.share_threads = Some((threads, watch));
+        self.comments.mark_dirty();
+        self.paint_marks(cx);
+    }
+
+    /// The share's threads, while the reader is on the project the share shows.
+    fn threads(&self) -> Option<&Entity<Threads>> {
+        let (threads, _) = self.share_threads.as_ref().filter(|_| self.file.is_none())?;
+        let shows = |share: &crate::sharing::Share| share.documents_project.is_some() && share.documents_project == self.project;
+        crate::daemon::with_shares(|shares| shares.get(self.share.as_deref()?).filter(|share| !share.is_over()).is_some_and(shows).then_some(threads))
+    }
+
+    /// Gives the threads the document and the text the reader has now.
+    fn sync_threads(&self, cx: &mut Context<Self>) {
+        let Some((threads, _)) = &self.share_threads else { return };
+        let shown = self.threads().is_some();
+        let doc = match (&self.document, &self.markdown) {
+            (Some(Load::Ready(doc)), Some(state)) if shown && doc.kind == Kind::Markdown && self.path.as_deref() == Some(&doc.path) => Some((doc, state)),
+            _ => None,
+        };
+        threads.update(cx, |threads, cx| {
+            threads.open(doc.map(|(doc, _)| doc.path.as_str()), cx);
+            if let Some((doc, state)) = doc {
+                threads.set_text(state, reader::with_header(&header(doc), "").len(), &doc.body, doc.body_line, cx);
+            }
+        });
+    }
+
     /// Opens Send to agent for the document at `path`.
     pub fn open_send(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(project), None) = (self.project.clone(), &self.dialog) else { return };
@@ -1811,7 +1874,7 @@ impl DriveView {
         let (project, path) = ("local/drive/a/app".to_owned(), "page.html".to_owned());
         let focus = cx.on_focus(&page.focus_handle(), window, |_, _, cx| cx.emit(DriveEvent::Focused));
         self.web = Some(WebSlot { project: project.clone(), path: path.clone(), surface: page, modified: String::new(), _opens: Task::ready(()), _page: Task::ready(()), _focus: focus });
-        let doc = Document { project, path, kind: Kind::Html, title: None, front_matter: None, body: String::new(), modified: String::new(), pixels: None };
+        let doc = Document { project, path, kind: Kind::Html, title: None, front_matter: None, body_line: 1, body: String::new(), modified: String::new(), pixels: None };
         self.document = Some(Load::Ready(doc));
         cx.notify();
     }
@@ -2484,7 +2547,11 @@ impl DriveView {
             None => (Some(more), None),
         };
         // A linked file is no Drive document either, so it takes no comments.
-        let controls = self.file.is_none().then(|| self.render_comment_controls(doc, cx));
+        let threads = self.threads().cloned();
+        let controls = match &threads {
+            Some(threads) => (doc.kind == Kind::Markdown).then(|| threads.update(cx, |threads, cx| threads.controls(cx))),
+            None => self.file.is_none().then(|| self.render_comment_controls(doc, cx)),
+        };
         let controls = match self.shown_table(doc, cx) {
             Some(table) => Some(div().flex().flex_none().items_center().gap(z(12.0)).child(self.table_controls(&table, cx)).children(controls).into_any_element()),
             None => controls,
@@ -2494,6 +2561,14 @@ impl DriveView {
             _ => controls,
         };
         let page = self.shows_page();
+        if let Some(threads) = threads {
+            let (column, overlay) = match doc.kind {
+                Kind::Markdown => threads.update(cx, |threads, cx| (threads.column(cx), threads.overlay(cx))),
+                _ => (None, None),
+            };
+            let reading = div().flex().size_full().child(div().debug_selector(|| "drive-reader".into()).flex_1().min_w_0().h_full().child(body).children(overlay)).children(column);
+            return (top_bar(self.tree_toggle(cx), Some(doc), shown.as_deref(), controls, more), reading.into_any_element());
+        }
         let commentable = self.file.is_none() && (matches!(doc.kind, Kind::Markdown | Kind::Image) || page);
         let column = (commentable && self.comments_visible()).then(|| self.render_comments_column(&doc.body, cx));
         let selects = self.file.is_none() && (doc.kind == Kind::Markdown || page);
@@ -2845,6 +2920,7 @@ mod tests {
                 kind,
                 title: Some("Runs".into()),
                 front_matter: None,
+                body_line: 1,
                 body: self.body.lock().unwrap().clone(),
                 modified: self.modified.lock().unwrap().clone(),
                 pixels: None,
@@ -2911,7 +2987,17 @@ mod tests {
 
         fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
             self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: None, front_matter: None, body: "# Plan\n".into(), modified: String::new(), pixels: None })
+            Ok(Document {
+                project: project.into(),
+                path: path.into(),
+                kind: Kind::Markdown,
+                title: None,
+                front_matter: None,
+                body_line: 1,
+                body: "# Plan\n".into(),
+                modified: String::new(),
+                pixels: None,
+            })
         }
 
         fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
@@ -2979,7 +3065,17 @@ mod tests {
 
         fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
             self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: None, front_matter: None, body: "See [[later]]\n".into(), modified: String::new(), pixels: None })
+            Ok(Document {
+                project: project.into(),
+                path: path.into(),
+                kind: Kind::Markdown,
+                title: None,
+                front_matter: None,
+                body_line: 1,
+                body: "See [[later]]\n".into(),
+                modified: String::new(),
+                pixels: None,
+            })
         }
 
         fn resolve(&self, project: &str, _: &str, names: &[String], paths: &[String]) -> Result<super::data::Resolved, ReadError> {
@@ -3318,6 +3414,7 @@ mod tests {
                 kind: Kind::Markdown,
                 title: Some("Plan".into()),
                 front_matter: None,
+                body_line: 1,
                 body: "# Plan\n".into(),
                 modified: "2026-12-05T12:00:00Z".into(),
                 pixels: None,
@@ -4034,6 +4131,7 @@ mod tests {
                 kind,
                 title: Some(path.into()),
                 front_matter: None,
+                body_line: 1,
                 body: self.body.lock().unwrap().clone().unwrap_or_else(|| "# Plan\n".into()),
                 modified: String::new(),
                 pixels: None,
@@ -5614,6 +5712,74 @@ mod tests {
     fn type_comment(view: &gpui::Entity<DriveView>, text: &str, cx: &mut gpui::VisualTestContext) {
         let input = view.read_with(cx, |v, _| v.comments.composer.as_ref().expect("the composer is open").input.clone());
         input.update_in(cx, |s, window, cx| s.set_value(text.to_owned(), window, cx));
+    }
+
+    /// The daemon of a hosted share with one thread on `plans/a.md`.
+    #[derive(Default)]
+    struct Host(Mutex<Vec<(String, serde_json::Value)>>);
+
+    impl crate::sessions::calls::SessionCalls for Host {
+        fn risk(&self, _: &str) -> Result<crate::session_risk::Risk, String> {
+            Err("not a session".to_owned())
+        }
+
+        fn lifecycle(&self, command: &str, params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
+            self.0.lock().unwrap().push((command.to_owned(), params));
+            let by = json!({ "kind": "guest", "guest": 1, "name": "Mia Lund" });
+            Ok(match command {
+                "share.threads" => json!({ "documents": [{ "document": "plans/a.md", "revision": 3, "to_send": 1, "threads": [
+                    { "id": "k1", "revision": 3, "quote": "beta", "line": 3, "by": by, "comments": [{ "id": "c1", "by": by, "text": "Why beta?", "at": 1 }] }
+                ] }] }),
+                _ => json!({ "threads": 1 }),
+            })
+        }
+    }
+
+    fn hosted(id: &str, documents: bool) -> String {
+        crate::daemon::apply_share_for_test(json!({ "id": id, "machine": "local", "session": "s-1", "agent": "claude", "state": "active", "documents": documents, "documents_project": LOCAL }));
+        format!("local/{id}")
+    }
+
+    /// Guests never see the host's private drafts, and the host never writes one here by mistake.
+    #[gpui::test]
+    fn in_the_share_tab_the_reader_shows_the_guests_threads_and_not_the_private_drafts(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, cx) = commented(cx, "Alpha beta gamma\n", vec![remark("a", "Alpha", false)], vec![]);
+        assert!(cx.debug_bounds("drive-comments").is_some());
+        let (share, host) = (hosted("sh-drive-threads", true), Arc::new(Host::default()));
+        view.update_in(cx, |v, window, cx| v.show_share_threads(&share, host.clone(), window, cx));
+        draw(cx);
+        draw(cx);
+        assert!(cx.debug_bounds("share-thread-0").is_some());
+        assert!(cx.debug_bounds("drive-comments").is_none() && cx.debug_bounds("drive-send-comments").is_none());
+        let marked = view.read_with(cx, |v, cx| {
+            let rendered = v.markdown.as_ref().unwrap().read(cx).rendered_text();
+            v.comment_marks().0.into_iter().map(|at| rendered.as_str()[at].to_owned()).collect::<Vec<_>>()
+        });
+        assert_eq!(marked, ["beta"], "only the words of the thread");
+
+        drag_over_text(cx);
+        cx.simulate_keystrokes("c");
+        draw(cx);
+        assert!(cx.debug_bounds("share-thread-composer").is_some() && cx.debug_bounds("drive-composer").is_none());
+        cx.simulate_input("Say why");
+        let at = center_of(cx, "share-thread-save");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        draw(cx);
+        let (op, params) = host.0.lock().unwrap().iter().find(|(op, _)| op != "share.threads").cloned().expect("the comment was sent");
+        assert_eq!((op.as_str(), &params["share"], &params["document"], &params["line"], &params["text"]), ("share.comment", &json!(share), &json!("plans/a.md"), &json!(1), &json!("Say why")));
+        assert!(shelf.comment_calls.lock().unwrap().is_empty(), "no draft was made");
+        assert!(view.read_with(cx, |v, _| v.commentable("drive.comment", LOCAL, None)).unwrap_err().contains("ktrl share comment"));
+    }
+
+    #[gpui::test]
+    fn a_share_that_shows_another_project_or_has_ended_leaves_the_readers_own_comments(cx: &mut gpui::TestAppContext) {
+        let (_, view, cx) = commented(cx, "# Plan\n\nAlpha beta\n", vec![remark("a", "Alpha", false)], vec![]);
+        crate::daemon::apply_share_for_test(
+            json!({ "id": "sh-drive-other", "machine": "local", "session": "s-1", "agent": "claude", "state": "active", "documents": true, "documents_project": "local/drive/a/other" }),
+        );
+        view.update_in(cx, |v, window, cx| v.show_share_threads("local/sh-drive-other", Arc::new(Host::default()), window, cx));
+        draw(cx);
+        assert!(cx.debug_bounds("share-threads").is_none() && cx.debug_bounds("drive-comments").is_some());
     }
 
     /// t-epxb6xua: the column was a fixed 300 px. Its left edge widens it while held; the drag

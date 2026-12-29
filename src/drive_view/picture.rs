@@ -631,7 +631,17 @@ mod tests {
                 Ok(vec![Entry { path: "shot.png".into(), kind: Kind::Image, title: None, modified: String::new(), tags: Vec::new() }])
             }
             fn read(&self, project: &str, path: &str) -> Result<Document, ReadError> {
-                Ok(Document { project: project.into(), path: path.into(), kind: Kind::Image, title: None, front_matter: None, body: String::new(), modified: String::new(), pixels: Some(self.pixels) })
+                Ok(Document {
+                    project: project.into(),
+                    path: path.into(),
+                    kind: Kind::Image,
+                    title: None,
+                    front_matter: None,
+                    body_line: 1,
+                    body: String::new(),
+                    modified: String::new(),
+                    pixels: Some(self.pixels),
+                })
             }
             fn upload(&self, project: &str, path: &str, bytes: &[u8]) -> Result<String, WriteError> {
                 self.uploads.lock().unwrap().push((project.into(), path.into(), bytes.to_vec()));

@@ -3123,6 +3123,10 @@ impl AppWindow {
                 continue;
             }
             let view = cx.new(|cx| crate::drive_view::DriveView::new(Self::drive_backend(), &props, window, cx));
+            if let Some(share) = props["share"].as_str() {
+                let calls = self.session_calls.clone();
+                view.update(cx, |view, cx| view.show_share_threads(share, calls, window, cx));
+            }
             let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::drive_view::DriveEvent, window, cx| {
                 let Some(pane) = this.drive_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
                 match event {

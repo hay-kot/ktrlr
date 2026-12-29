@@ -136,6 +136,8 @@ pub struct Document {
     pub title: Option<String>,
     pub front_matter: Option<Value>,
     pub body: String,
+    /// The line of the file the body starts on: after the front matter.
+    pub body_line: u32,
     /// RFC 3339, as the daemon gives it.
     pub modified: String,
     /// An image's width and height in its own pixels, as `drive.read` gives them.
@@ -163,6 +165,7 @@ impl Document {
             kind: Kind::parse(v["kind"].as_str().unwrap_or_default()),
             title: v["title"].as_str().map(str::to_owned),
             front_matter: v.get("front_matter").filter(|f| !f.is_null()).cloned(),
+            body_line: v["body_line"].as_u64().and_then(|line| u32::try_from(line).ok()).unwrap_or(1),
             body: text("body"),
             modified: text("modified"),
             pixels,

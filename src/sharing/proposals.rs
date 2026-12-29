@@ -76,6 +76,15 @@ pub struct Proposal {
     /// Why an approved message did not reach the agent.
     #[serde(default)]
     pub not_sent: Option<String>,
+    /// An Editor's send of comment threads: the daemon wrote `text` from them.
+    #[serde(default)]
+    pub threads: Option<SentThreads>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct SentThreads {
+    pub path: String,
+    pub count: usize,
 }
 
 impl Proposal {
@@ -524,6 +533,8 @@ pub struct Card {
     pub declined: Option<String>,
     /// Why an approved message did not reach the agent.
     pub not_sent: Option<String>,
+    /// The comment threads the message is made of, in words.
+    pub threads: Option<String>,
 }
 
 impl Card {
@@ -532,7 +543,10 @@ impl Card {
         match self.look {
             CardLook::Gone => format!("{} left before this was sent", self.author),
             CardLook::Waiting if self.by_role => format!("Sending for {} as Editor", self.author),
-            _ => format!("{} wants to send", self.author),
+            _ => match &self.threads {
+                Some(threads) => format!("{} wants to send {threads}", self.author),
+                None => format!("{} wants to send", self.author),
+            },
         }
     }
 }
@@ -575,6 +589,10 @@ pub fn host_cards(share: &Share, dismissed: &HashSet<String>, has_row: impl Fn(&
                 by_role: p.by_role && look == CardLook::Waiting,
                 declined: p.declined.as_deref().map(super::state::clean_message).filter(|why| !why.is_empty()),
                 not_sent: p.not_sent.as_deref().map(super::state::clean_message).filter(|why| !why.is_empty()),
+                threads: p.threads.as_ref().map(|threads| {
+                    let document = threads.path.rsplit('/').next().unwrap_or_default();
+                    format!("{} on {}", crate::confirm::count(threads.count, "comment thread"), super::state::clean_message(document))
+                }),
             })
         })
         .collect()
@@ -684,8 +702,11 @@ mod tests {
             by_role: false,
             declined: None,
             not_sent: None,
+            threads: None,
         };
         assert_eq!(card(CardLook::Waiting).title(), "Alex Kim wants to send");
+        let threads = Card { threads: Some("2 comment threads on a.md".to_owned()), ..card(CardLook::Waiting) };
+        assert_eq!(threads.title(), "Alex Kim wants to send 2 comment threads on a.md");
         assert_eq!(card(CardLook::Gone).title(), "Alex Kim left before this was sent");
     }
 
@@ -847,6 +868,7 @@ mod tests {
             by_role: false,
             declined: None,
             not_sent: None,
+            threads: None,
         };
         let cards = with_shell_note(vec![card(CardLook::Waiting), card(CardLook::Sent), card(CardLook::Gone)], 2);
         assert_eq!(cards.iter().map(|c| c.shell.is_some()).collect::<Vec<_>>(), [true, false, false]);
@@ -990,6 +1012,7 @@ mod tests {
             by_role: false,
             declined: None,
             not_sent: None,
+            threads: None,
         };
         let held = vec![card("a", CardLook::Waiting), card("b", CardLook::Waiting), card("c", CardLook::Waiting)];
         let fresh = vec![card("b", CardLook::Waiting), card("c", CardLook::Waiting), card("d", CardLook::Waiting)];

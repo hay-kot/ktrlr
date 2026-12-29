@@ -35332,6 +35332,15 @@
             "description": "The text after the front matter, or the whole text when there is none. Empty for an image.",
             "type": "string"
           },
+          "body_line": {
+            "description": "The line of the file `body` starts on, from 1. Absent for an image and with offset.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "front_matter": {
             "description": "The YAML block between a leading `---` line and the next `---` line, as JSON. None when the file has no valid block."
           },

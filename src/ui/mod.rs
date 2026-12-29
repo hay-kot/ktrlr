@@ -4,6 +4,7 @@
 //! They return plain elements, so a view adds its own handlers and ids.
 
 pub mod button;
+pub mod comment_box;
 pub mod connection_strip;
 pub mod copy_button;
 pub mod dialog;

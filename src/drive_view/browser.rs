@@ -42,7 +42,17 @@ mod tests {
     }
 
     fn doc(path: &str) -> Document {
-        Document { project: "box/drive/acme/web".into(), path: path.into(), kind: Kind::Html, title: None, front_matter: None, body: "<h1>x</h1>".into(), modified: String::new(), pixels: None }
+        Document {
+            project: "box/drive/acme/web".into(),
+            path: path.into(),
+            kind: Kind::Html,
+            title: None,
+            front_matter: None,
+            body_line: 1,
+            body: "<h1>x</h1>".into(),
+            modified: String::new(),
+            pixels: None,
+        }
     }
 
     #[test]

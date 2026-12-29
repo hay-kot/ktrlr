@@ -193,6 +193,9 @@ pub struct DriveReadOut {
     pub front_matter: Option<serde_json::Value>,
     /// The text after the front matter, or the whole text when there is none. Empty for an image.
     pub body: String,
+    /// The line of the file `body` starts on, from 1. Absent for an image and with offset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_line: Option<u32>,
     /// RFC 3339, UTC.
     pub modified: String,
     /// An image's width in its own pixels: the space drive.comment regions count in. Absent for other kinds.

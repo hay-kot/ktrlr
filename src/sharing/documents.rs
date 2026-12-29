@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_base::RenderedText;
 use gpui_base::text::TextViewState;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde::Deserialize;
@@ -23,6 +24,7 @@ use crate::sessions::calls::SessionCalls;
 use crate::settings::{color as c, z};
 use crate::sharing::joined::{JoinedState, conversation_session};
 use crate::sharing::pictures::Pictures;
+use crate::sharing::threads::{Source, Threads};
 use crate::ui::list_nav::{self, ByKeyboard, Edge, Nav, nav_key};
 use crate::ui::side_width::{OwnSidebar, Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, Load, Place, file_tree, row_window, tokens, tree};
@@ -157,6 +159,10 @@ struct Text {
     state: State,
     /// The document as the reader takes it, header included.
     markdown: String,
+    /// The bytes of that header, the text under it and the line of the file that text starts on.
+    header: usize,
+    body: String,
+    body_line: u32,
     links: Vec<(String, Option<doc_links::Target>)>,
 }
 
@@ -204,6 +210,13 @@ pub struct DocumentsView {
     pane: Rc<Cell<Pixels>>,
     column: crate::markdown::mermaid::card::ColumnWidth,
     pictures: Pictures,
+    /// The pane, for the keys of the reader.
+    focus: FocusHandle,
+    threads: Entity<Threads>,
+    /// The parse whose marks are painted, until the threads change.
+    painted: Option<RenderedText>,
+    reader_watch: Option<Subscription>,
+    _threads: Subscription,
     _watch: Task<()>,
 }
 
@@ -223,6 +236,13 @@ impl OwnSidebar for DocumentsView {
 
 impl DocumentsView {
     pub fn new(share: String, calls: Arc<dyn SessionCalls>, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let threads = cx.new(|cx| Threads::new(Source::Joined(share.clone()), calls.clone(), focus.clone(), cx));
+        let marks = cx.observe(&threads, |this, _, cx| {
+            this.painted = None;
+            this.paint(cx);
+            cx.notify();
+        });
         let mut view = DocumentsView {
             share,
             calls,
@@ -245,6 +265,11 @@ impl DocumentsView {
             pane: Rc::default(),
             column: Default::default(),
             pictures: Pictures::default(),
+            focus,
+            threads,
+            painted: None,
+            reader_watch: None,
+            _threads: marks,
             _watch: daemon::watch_view(cx, Self::follow),
         };
         view.follow(cx);
@@ -253,6 +278,16 @@ impl DocumentsView {
 
     pub fn share(&self) -> &str {
         &self.share
+    }
+
+    #[cfg(test)]
+    pub fn threads_for_test(&self) -> Entity<Threads> {
+        self.threads.clone()
+    }
+
+    #[cfg(test)]
+    pub fn reader_for_test(&self) -> Entity<TextViewState> {
+        self.markdown.clone().expect("the document is open")
     }
 
     fn now(&self) -> Option<Now> {
@@ -278,6 +313,7 @@ impl DocumentsView {
             (self.list_asked, self.text_asked) = (None, None);
             (self.open, self.markdown, self.cursor) = (None, None, None);
             self.links.clear();
+            self.threads.update(cx, |threads, cx| threads.open(None, cx));
             return cx.notify();
         }
         self.read_list(&now, cx);
@@ -367,7 +403,14 @@ impl DocumentsView {
                             state.set_text(&text.markdown, cx);
                             state.invalidate_inline_layout(cx);
                         }),
-                        None => self.markdown = Some(reader::state(&text.markdown, cx)),
+                        None => {
+                            let state = reader::state(&text.markdown, cx);
+                            self.reader_watch = Some(cx.observe(&state, |this, _, cx| this.paint(cx)));
+                            self.markdown = Some(state);
+                        }
+                    }
+                    if let Some(state) = &self.markdown {
+                        self.threads.update(cx, |threads, cx| threads.set_text(state, text.header, &text.body, text.body_line, cx));
                     }
                 }
                 false
@@ -414,9 +457,25 @@ impl DocumentsView {
         self.reveal_row.set(at);
         // A new state, so the document starts at its top.
         self.markdown = None;
+        self.painted = None;
         self.links.clear();
         self.text_asked = None;
+        let id = id.clone();
+        self.threads.update(cx, |threads, cx| threads.open(Some(&id), cx));
         self.follow(cx);
+    }
+
+    /// Marks the words people commented on, once the reader has read the text.
+    fn paint(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.markdown.clone() else { return };
+        let rendered = state.read(cx).rendered_text();
+        if self.painted.as_ref() == Some(&rendered) {
+            return;
+        }
+        let Some(highlights) = self.threads.read(cx).highlights(&rendered) else { return };
+        if state.update(cx, |state, cx| state.set_range_highlights(highlights, cx).is_ok()) {
+            self.painted = Some(rendered);
+        }
     }
 
     fn toggle(&mut self, folder: &str, cx: &mut Context<Self>) {
@@ -559,7 +618,11 @@ impl DocumentsView {
                         this.update(cx, |this, cx| this.open_path(&path, cx)).ok();
                     });
                     let links = doc_links::Wiring { links: self.links.clone(), open: follow, terms: Default::default(), machine: Some(conversation_session(&self.share)) };
-                    let options = reader::Options { column: self.column.clone(), images: Some(self.pictures.resolver()), links: Some(links), ..Default::default() };
+                    let threads = self.threads.downgrade();
+                    let on_select: reader::OnSelect = Rc::new(move |selection, _, cx| {
+                        threads.update(cx, |threads, cx| threads.selected(selection, cx)).ok();
+                    });
+                    let options = reader::Options { column: self.column.clone(), images: Some(self.pictures.resolver()), links: Some(links), on_select: Some(on_select), ..Default::default() };
                     div().debug_selector(|| "share-documents-reader".into()).size_full().child(reader::column(state, self.pane.clone(), options, cx)).into_any_element()
                 }
                 None => div().into_any_element(),
@@ -588,6 +651,11 @@ impl DocumentsView {
             .child(toggle)
             .child(div().min_w_0().truncate().text_size(z(tokens::text::FIELD)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
             .child(div().flex_1().min_w_0().truncate().font_family(ui::mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(folder.to_owned()))
+            .children(self.has_text().then(|| self.threads.update(cx, |threads, cx| threads.controls(cx))))
+    }
+
+    fn has_text(&self) -> bool {
+        self.markdown.is_some() && matches!(self.open.as_ref().map(|open| &open.shown), Some(Load::Ready(State::Ready)))
     }
 }
 
@@ -596,7 +664,25 @@ const ROWS_SPACER: usize = 1;
 
 impl Render for DocumentsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = div().id("share-documents").debug_selector(|| "share-documents".into()).size_full();
+        let frame = div()
+            .id("share-documents")
+            .debug_selector(|| "share-documents".into())
+            .size_full()
+            .track_focus(&self.focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.focus.contains_focused(window, cx) {
+                        window.focus(&this.focus, cx);
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let asks = event.keystroke.key == "c" && !event.keystroke.modifiers.modified();
+                if asks && this.threads.update(cx, |threads, cx| threads.comment_on_pick(window, cx)) {
+                    cx.stop_propagation();
+                }
+            }));
         let now = self.now();
         let Some(now) = now.filter(|now| now.on) else {
             let body = self.now().map_or_else(|| "This share has ended.".to_owned(), |now| format!("{} no longer shares documents.", now.host));
@@ -604,13 +690,16 @@ impl Render for DocumentsView {
         };
         let tree = (!self.tree.hidden()).then(|| self.tree.panel("share-documents-edge", |this: &mut Self| &mut this.tree, cx).child(self.render_tree(cx)));
         let reader = self.render_reader(&now, cx);
+        // A box someone writes in stays while the document is away.
+        let (column, overlay) = self.threads.update(cx, |threads, cx| (threads.column(cx), threads.overlay(cx)));
+        let column = column.filter(|_| self.has_text());
         frame.child(
             div()
                 .size_full()
                 .flex()
                 .flex_col()
                 .child(self.bar(cx))
-                .child(div().relative().flex().flex_1().min_h_0().children(tree).child(div().flex_1().min_w_0().h_full().child(reader)))
+                .child(div().relative().flex().flex_1().min_h_0().children(tree).child(div().flex_1().min_w_0().h_full().child(reader).children(overlay)).children(column))
                 .child(SideWidth::drag_listener(|this: &mut Self| &mut this.tree, cx)),
         )
     }
@@ -619,7 +708,7 @@ impl Render for DocumentsView {
 fn text_of(answer: &Value, listing: &Listing, path: &str, share: &str) -> Text {
     let state = serde_json::from_value(answer["state"].clone()).unwrap_or(State::Unreadable);
     if state != State::Ready {
-        return Text { state, markdown: String::new(), links: Vec::new() };
+        return Text { state, markdown: String::new(), header: 0, body: String::new(), body_line: 1, links: Vec::new() };
     }
     let body = answer["body"].as_str().unwrap_or_default();
     let title = answer["front_matter"]["title"].as_str().unwrap_or_else(|| listing.title(path));
@@ -629,7 +718,14 @@ fn text_of(answer: &Value, listing: &Listing, path: &str, share: &str) -> Text {
         rows: reader::front_matter_rows(answer.get("front_matter")),
     };
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-    Text { state, markdown: reader::document(&header, body), links: listing.links(folder, body, share) }
+    Text {
+        state,
+        markdown: reader::document(&header, body),
+        header: reader::with_header(&header, "").len(),
+        body: body.to_owned(),
+        body_line: answer["body_line"].as_u64().and_then(|line| u32::try_from(line).ok()).unwrap_or(1),
+        links: listing.links(folder, body, share),
+    }
 }
 
 #[cfg(test)]

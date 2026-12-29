@@ -964,6 +964,8 @@ struct Shared {
     plugin_changes: u64,
     /// How many `drive.comments_changed` events named each document, by project id and path: a Drive view reads its comments again when the count moves.
     drive_comment_changes: HashMap<(String, String), u64>,
+    /// How many `share.thread` events named each hosted share, by its id with the machine.
+    share_thread_changes: HashMap<String, u64>,
     /// How many `diff.changed` events named each session, by the app's session id.
     diff_changes: HashMap<String, u64>,
     /// How many `file.changed` events named each watched file, by machine and absolute path.
@@ -1147,6 +1149,7 @@ impl Shared {
             drive_changes: HashMap::new(),
             drive_path_changes: HashMap::new(),
             drive_comment_changes: HashMap::new(),
+            share_thread_changes: HashMap::new(),
             inbox_changes: 0,
             memory_changes: 0,
             daemon_config_changes: 0,
@@ -1281,6 +1284,14 @@ impl Shared {
         } else if kind == "share.joined.document" {
             let id = data["joined"].as_str().map(|id| crate::sharing::state::qualify(data["machine"].as_str().unwrap_or("local"), id));
             self.joined.document_came(id.as_deref().unwrap_or_default());
+        } else if kind == "share.joined.thread" {
+            if let Some(id) = data["joined"].as_str() {
+                self.joined.threads_changed(&crate::sharing::state::qualify(data["machine"].as_str().unwrap_or("local"), id));
+            }
+        } else if kind == "share.thread" {
+            if let Some(id) = data["share"].as_str() {
+                *self.share_thread_changes.entry(crate::sharing::state::qualify(data["machine"].as_str().unwrap_or("local"), id)).or_default() += 1;
+            }
         } else if kind == "conversation.item" || kind == "conversation.changed" {
             let Some(session) = data["session"].as_str() else { return false };
             let Some(agent) = self.event_agent(session, &data) else { return false };
@@ -1687,6 +1698,7 @@ impl Shared {
         swap(&mut self.drive_changes, &mut other.drive_changes);
         swap(&mut self.drive_path_changes, &mut other.drive_path_changes);
         swap(&mut self.drive_comment_changes, &mut other.drive_comment_changes);
+        swap(&mut self.share_thread_changes, &mut other.share_thread_changes);
         swap(&mut self.drive_moves, &mut other.drive_moves);
         swap(&mut self.drive_move_count, &mut other.drive_move_count);
         swap(&mut self.inbox_changes, &mut other.inbox_changes);
@@ -1846,6 +1858,17 @@ pub fn drive_document_changes(project: &str, path: &str) -> u64 {
 /// How many `drive.comments_changed` events named the document `path` of `project`.
 pub fn drive_comment_changes(project: &str, path: &str) -> u64 {
     counted(|shared| shared.drive_comment_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(project)))
+}
+
+/// How many `share.thread` events named a document of the hosted share `share`, by its id with the machine.
+pub fn share_thread_changes(share: &str) -> u64 {
+    counted(|shared| shared.share_thread_changes.get(share).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(share)))
+}
+
+/// Counts a `share.thread` for the views of this test.
+#[cfg(test)]
+pub fn count_share_thread_change_for_test(share: &str) {
+    count_here(|here| *here.share_thread_changes.entry(share.to_owned()).or_default() += 1);
 }
 
 /// Counts a `drive.comments_changed` for the views of this test.

@@ -110,7 +110,7 @@ fn shows(share: &str, kind: &Kind, part: Part, content: Option<&Content>) -> boo
         (Part::Agent, Kind::Joined { .. }) => view == guest_view::VIEW && props["joined"] == share,
         (Part::Chat, _) => view == chat_view::VIEW && props["share"] == share,
         (Part::People, _) => view == people::VIEW && props["share"] == share,
-        (Part::Documents, Kind::Hosted { project, .. }) => view == crate::drive_view::VIEW && project.as_deref().is_some_and(|project| props["project"] == project),
+        (Part::Documents, Kind::Hosted { project, .. }) => view == crate::drive_view::VIEW && props["share"] == share && project.as_deref().is_some_and(|project| props["project"] == project),
         (Part::Documents, Kind::Joined { .. }) => view == documents::VIEW && props["share"] == share,
         // The pane keeps what the person filters by in its props, so any Tasks view in the share's space is this part.
         (Part::Tasks, Kind::Hosted { .. }) => view == crate::tasks_view::VIEW,
@@ -311,8 +311,8 @@ impl AppWindow {
             (Part::Agent, Kind::Joined { .. }) => Content::View { view: guest_view::VIEW.to_owned(), props: json!({ "joined": share }) },
             (Part::Chat, _) => Content::View { view: chat_view::VIEW.to_owned(), props: chat_view::props(share) },
             (Part::People, _) => Content::View { view: people::VIEW.to_owned(), props: json!({ "share": share }) },
-            // The host reads its own project where it always does: in the Drive view.
-            (Part::Documents, Kind::Hosted { project, .. }) => Content::View { view: crate::drive_view::VIEW.to_owned(), props: json!({ "project": project }) },
+            // The host reads its own project where it always does: in the Drive view, here with the threads the guests see.
+            (Part::Documents, Kind::Hosted { project, .. }) => Content::View { view: crate::drive_view::VIEW.to_owned(), props: json!({ "project": project, "share": share }) },
             (Part::Documents, Kind::Joined { .. }) => Content::View { view: documents::VIEW.to_owned(), props: json!({ "share": share }) },
             (Part::Tasks, Kind::Hosted { session, .. }) => Content::View { view: crate::tasks_view::VIEW.to_owned(), props: json!({ "query": format!("session:{session}") }) },
             (Part::Tasks, Kind::Joined { .. }) => Content::View { view: tasks::VIEW.to_owned(), props: json!({ "share": share }) },

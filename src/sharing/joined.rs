@@ -177,6 +177,16 @@ impl JoinedView {
         self.can.iter().any(|can| can == super::chat::CAN)
     }
 
+    /// Whether the guest may comment on documents. Only the list says so: an older host takes none.
+    pub fn can_comment(&self) -> bool {
+        self.can.iter().any(|can| can == "comment")
+    }
+
+    /// Whether the guest may give the threads to the host's agent. Only the list says so.
+    pub fn can_send_threads(&self) -> bool {
+        self.can.iter().any(|can| can == "send_threads")
+    }
+
     /// The words of the host's change of this guest's role, until `ROLE_NOTE_SHOWN` has passed at `now`.
     pub fn shown_role_note(&self, now: Instant) -> Option<String> {
         let (note, seen) = (self.role_note.as_deref()?, self.role_note_seen?);
@@ -282,6 +292,8 @@ struct Entry {
     stamp: u64,
     /// Counts the documents that came or changed, and the gaps that may have lost such news.
     document_news: u64,
+    /// Counts the changes of its threads, and the same gaps.
+    thread_news: u64,
 }
 
 impl Entry {
@@ -349,6 +361,7 @@ impl Joined {
             missed: None,
             stamp: 0,
             document_news: 0,
+            thread_news: 0,
         });
         self.moves += 1;
         entry.moved = self.moves;
@@ -379,6 +392,7 @@ impl Joined {
             entry.stamp += 1;
             entry.missed = Some(entry.stamp);
             entry.document_news += 1;
+            entry.thread_news += 1;
             // The gap can have lost a newer version of these, which they would cover on top of the next read.
             entry.pending.clear();
         }
@@ -480,6 +494,18 @@ impl Joined {
 
     pub fn document_news(&self, id: &str) -> u64 {
         self.items.get(id).map_or(0, |entry| entry.document_news)
+    }
+
+    /// The threads of a document of this share changed (`share.joined.thread`).
+    pub fn threads_changed(&mut self, id: &str) {
+        if let Some(entry) = self.items.get_mut(id) {
+            entry.thread_news += 1;
+            self.changes += 1;
+        }
+    }
+
+    pub fn thread_news(&self, id: &str) -> u64 {
+        self.items.get(id).map_or(0, |entry| entry.thread_news)
     }
 
     /// A row of `share.row`: it applies at once when the rows are held, else it waits for the read.
