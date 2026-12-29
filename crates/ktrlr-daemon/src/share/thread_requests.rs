@@ -669,11 +669,22 @@ pub(super) fn diff_place(
     starting: &StartingDiff,
     read: &dyn Fn(&std::path::Path, &gitdiff::DiffRange, &[gitdiff::ChangedFile]) -> Vec<gitdiff::FileDiff>,
 ) -> Result<Place, ThreadRefused> {
-    let rows = diff.rows_of(&starting.path, read).ok_or(ThreadRefused::Gone)?;
-    if rows.version != starting.version {
+    place_on_diff(diff, &starting.path, &starting.version, starting.span, read)
+}
+
+/// Where a thread on rows of `path` goes, read off every lock: the rows must be the ones of `version`.
+pub(super) fn place_on_diff(
+    diff: &SharedDiff,
+    path: &str,
+    version: &str,
+    span: DiffSpan,
+    read: &dyn Fn(&std::path::Path, &gitdiff::DiffRange, &[gitdiff::ChangedFile]) -> Vec<gitdiff::FileDiff>,
+) -> Result<Place, ThreadRefused> {
+    let rows = diff.rows_of(path, read).ok_or(ThreadRefused::Gone)?;
+    if rows.version != version {
         return Err(ThreadRefused::DocumentChanged);
     }
-    span_place(&rows.hunks, starting.span)
+    span_place(&rows.hunks, span)
 }
 
 fn start_diff(inner: &Inner, starting: StartingDiff) {

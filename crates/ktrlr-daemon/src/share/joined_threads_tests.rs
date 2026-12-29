@@ -56,7 +56,21 @@ fn texts(joined: &mut Joined) -> Vec<(String, bool)> {
 
 fn asking(act: JoinedThreadAct) -> JoinedThreadIn {
     let some = |text: &str| Some(text.to_owned());
-    JoinedThreadIn { joined: "sj-1".into(), act, document: some("d-1"), thread: some("k3f9"), comment: some("c1"), quote: some("the fields"), line: 3, text: some("Hi"), seen: None }
+    JoinedThreadIn {
+        joined: "sj-1".into(),
+        act,
+        document: some("d-1"),
+        thread: some("k3f9"),
+        comment: some("c1"),
+        quote: some("the fields"),
+        line: 3,
+        text: some("Hi"),
+        seen: None,
+        file: None,
+        diff_version: None,
+        start: None,
+        end: None,
+    }
 }
 
 #[test]
@@ -187,17 +201,17 @@ fn a_send_shows_until_the_agent_has_it_and_a_refusal_stays() {
     let (mut joined, _sent) = with_threads(everything());
     let shown = |joined: &Joined| joined.requests.sends.iter().filter(|send| !send.unsure).map(|send| (send.state, send.why)).collect::<Vec<_>>();
     let answer = |req: &str, waiting, why| Event::ThreadAnswer { req: req.into(), waiting, why };
-    joined.keep_send("r1".into(), "d-1".into());
+    joined.keep_send("r1".into(), SendOn::Document("d-1".into()));
     assert!(joined.thread_frame(&asking(JoinedThreadAct::Send), 9).is_err(), "one send of a document at a time");
     assert_eq!(joined.apply(answer("r1", true, None), 9), Applied::Threads("d-1".into()));
     assert_eq!(shown(&joined), [(JoinedSendState::Waiting, None)]);
     joined.apply(answer("r1", false, Some(ThreadRefused::TurnedDown)), 9);
     assert_eq!(shown(&joined), [(JoinedSendState::Refused, Some(ThreadRefused::TurnedDown))]);
     assert!(joined.thread_frame(&asking(JoinedThreadAct::Send), 9).is_ok());
-    joined.keep_send("r2".into(), "d-1".into());
+    joined.keep_send("r2".into(), SendOn::Document("d-1".into()));
     joined.apply(answer("r2", false, None), 9);
     assert_eq!(shown(&joined), []);
-    joined.keep_send("r3".into(), "d-1".into());
+    joined.keep_send("r3".into(), SendOn::Document("d-1".into()));
     welcome(&mut joined, everything());
     assert_eq!(shown(&joined), [], "the host tells again of the ones that wait");
     joined.apply(answer("r3", true, None), 9);

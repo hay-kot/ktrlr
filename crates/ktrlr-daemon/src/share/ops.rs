@@ -14,6 +14,7 @@ use ktrlr_ops::agent::share::{
     ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareTyping, ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::agent::share_commands::{ShareAnswer, ShareLevel};
+use ktrlr_ops::agent::share_diff::{ShareJoinedDiff, ShareJoinedDiffFiles};
 use ktrlr_ops::agent::share_documents::{ShareDiffShow, ShareJoinedDocument, ShareJoinedDocuments, ShareParts};
 use ktrlr_ops::agent::share_tasks::ShareJoinedTasks;
 use ktrlr_ops::agent::share_threads::{ShareComment, ShareDeleteComment, ShareEditComment, ShareJoinedThread, ShareJoinedThreads, ShareReply, ShareResolve, ShareSendThreads, ShareThreads};
@@ -26,8 +27,8 @@ use super::invites::InviteLink;
 use super::roles::RoleWork;
 use super::thread_requests::HostAct;
 use super::{
-    CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, documents, gateway, guest, joined_documents, joined_tasks, joined_threads, parts, publish_all, roles,
-    thread_ops, working,
+    CODE_TTL_MS, EXTEND_MS, Engine, Hosted, MAX_PENDING, ShareEndReason, changed, chat, documents, gateway, guest, joined_diff, joined_documents, joined_tasks, joined_threads, parts, publish_all,
+    roles, thread_ops, working,
 };
 use crate::config::{self, ShareConfig};
 use crate::conversation::ConvKey;
@@ -88,6 +89,8 @@ pub fn share_handlers(router: &mut Router) {
     router.bind::<ShareParts>(|ctx, input| parts::set_parts(ctx.state, ctx.caller, &input));
     router.bind::<ShareDiffShow>(|ctx, input| parts::show_held(ctx.state, ctx.caller, &input));
     router.bind::<ShareJoinedDocuments>(|ctx, input| joined_documents::list(ctx.state, &input.joined));
+    router.bind::<ShareJoinedDiff>(|ctx, input| joined_diff::list(ctx.state, &input.joined));
+    router.bind_free::<ShareJoinedDiffFiles>(|inner, _, input| joined_diff::read(inner, &input));
     router.bind_free::<ShareJoinedThreads>(|inner, _, input| joined_threads::read(inner, &input));
     router.bind_free::<ShareJoinedThread>(|inner, _, input| joined_threads::act(inner, &input));
     router.bind_free::<ShareJoinedDocument>(|inner, _, input| joined_documents::read(inner, &input));

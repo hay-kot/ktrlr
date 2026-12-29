@@ -16,7 +16,7 @@ use core_client::watch::Change;
 use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, Terminals};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
-use share::wire::{Can, EndReason, GuestMsg, HostMsg, NoDocument, PROTOCOL_VERSION, Row, RowKind, SharePart, ThreadRefused};
+use share::wire::{Can, DiffPoint, DiffSide, EndReason, GuestMsg, HostMsg, NoDocument, PROTOCOL_VERSION, Row, RowKind, SharePart, ThreadRefused};
 use share::{Code, EndpointConfig, Link, LinkError, Mailbox, ShareEndpoint, WsMailbox, pairing};
 use share_mailbox::{MailboxConfig, MailboxServer, RateKey, RateLimit, websocket_builder};
 use test_support::wait_for;
@@ -5308,6 +5308,146 @@ impl DocumentShare {
 
 const SENT: &str = "Alex Kim (guest): Is this right?";
 
+const FORM: &str = "src/form.rs";
+
+impl DocumentShare {
+    /// Commits a file in the session's checkout and changes its second line, so the diff has one hunk: line 2 removed, line 2 added.
+    fn with_a_change(&self) {
+        let checkout = self.host.dir.path().join("shop");
+        std::fs::create_dir_all(checkout.join("src")).unwrap();
+        std::fs::write(checkout.join(FORM), "fn form() {\n    street();\n}\n").unwrap();
+        test_support::git(&checkout, &["add", "."]);
+        test_support::git(&checkout, &["commit", "-q", "-m", "first"]);
+        std::fs::write(checkout.join(FORM), "fn form() {\n    street_and_number();\n}\n").unwrap();
+    }
+
+    /// A share of the diff with one guest of role `role` that started a thread on the added row: the guest and the file's id.
+    fn with_a_diff_thread(&mut self, role: &str) -> (Value, Guest, String) {
+        self.with_a_change();
+        let share = self.conn.call("share.create", json!({"session": self.session, "diff": true})).unwrap();
+        let (mut guest, gid) = self.let_in(&share, "Alex Kim");
+        self.conn.call("share.role", json!({"share": share["id"], "guest": gid, "role": role})).unwrap();
+        let id = guest.diff_list_until(|l| l.contains_key(FORM))[FORM].clone();
+        guest.send(GuestMsg::OpenDiffFiles { ids: vec![id.clone()] });
+        let (version, hunks) = guest.diff_file(&id);
+        assert_eq!(hunks.len(), 1, "{hunks:?}");
+        let at = DiffPoint { side: DiffSide::New, line: 2 };
+        let (why, heard) = guest.asks(GuestMsg::StartDiffThread { req: "r-start".into(), file: id.clone(), version, start: at, end: at, text: "Is this right?".into() });
+        assert_eq!(why, None, "{heard:?}");
+        (share, guest, id)
+    }
+}
+
+impl Guest {
+    /// The next list of the diff that `pick` accepts, as path to id.
+    fn diff_list_until(&mut self, pick: impl Fn(&BTreeMap<String, String>) -> bool) -> BTreeMap<String, String> {
+        loop {
+            let heard = self.heard_until(|m| matches!(m, HostMsg::DiffFiles { .. }));
+            let Some(HostMsg::DiffFiles { files, .. }) = heard.into_iter().last() else { unreachable!() };
+            let list = files.into_iter().map(|file| (file.path, file.id)).collect();
+            if pick(&list) {
+                return list;
+            }
+        }
+    }
+
+    fn diff_file(&mut self, id: &str) -> (String, Vec<share::wire::DiffHunk>) {
+        let heard = self.heard_until(|m| matches!(m, HostMsg::DiffFile { id: of, .. } if of == id));
+        let Some(HostMsg::DiffFile { version, hunks, .. }) = heard.into_iter().last() else { unreachable!() };
+        (version, hunks)
+    }
+}
+
+#[test]
+fn a_guest_comments_on_rows_of_the_diff_and_an_editors_send_reaches_the_agent_as_a_code_review() {
+    let mut s = DocumentShare::start();
+    let (share, mut guest, _) = s.with_a_diff_thread("editor");
+    let seen = s.conn.call("share.threads", json!({"share": share["id"], "diff": true})).unwrap();
+    let file = &seen["documents"][0];
+    assert_eq!((file["document"].as_str(), file["diff"].as_bool(), file["to_send"].as_u64()), (Some(FORM), Some(true), Some(1)), "{seen}");
+    assert_eq!(file["threads"][0]["quote"], "    street_and_number();", "the host's own row: {seen}");
+    assert_eq!(file["threads"][0]["span"], json!({"start": {"side": "new", "line": 2}, "end": {"side": "new", "line": 2}}), "{seen}");
+    assert_eq!(s.threads(&share)["documents"], json!([]), "without diff, the documents' threads only");
+
+    guest.send(GuestMsg::SendDiffThreads { req: "s-1".into(), seen: u64::MAX });
+    let id = share["id"].as_str().unwrap().to_owned();
+    let shown = share_until(&mut s.conn, &id, |v| listed(v).iter().any(|p| p["state"] == "waiting"));
+    let card = listed(&shown)[0].clone();
+    assert_eq!(card["threads"], json!({"path": "the diff", "count": 1, "diff": true}), "{card}");
+    assert!(card["text"].as_str().unwrap().starts_with("# Code Review Feedback\n"), "{card}");
+    s.conn.call("share.approve", json!({"share": id, "proposal": card["id"], "digest": card["digest"]})).unwrap();
+    let conversation = s.agent_gets(SENT);
+    assert!(conversation["items"].to_string().contains("src/form.rs (line 2)"), "{conversation}");
+    let heard = guest.heard_until(|m| matches!(m, HostMsg::ThreadChanged { head, .. } if head.sent));
+    let heard = serde_json::to_string(&heard).unwrap();
+    assert!(!heard.contains("Code Review Feedback") && !heard.contains("street_and_number();\\n>"), "a guest reads no text of a send: {heard}");
+}
+
+#[test]
+fn a_joined_share_reads_the_hosts_diff_comments_on_its_rows_and_drops_it_when_it_goes_off() {
+    let mut s = DocumentShare::start();
+    s.with_a_change();
+    let guest = Host::start_joining(&s.host);
+    let mut gconn = guest.conn();
+    let mut events = guest.conn();
+    events.call("events.subscribe", json!({"topics": ["shares"]})).unwrap();
+    let share = s.conn.call("share.create", json!({"session": s.session, "diff": true})).unwrap();
+    let joined = gconn.call("share.join", json!({"code": share["code"], "name": "Alex Kim"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let (gid, _) = s.host.asking(&mut s.conn, share["id"].as_str().unwrap(), "Alex Kim");
+    s.conn.call("share.allow", json!({"share": share["id"], "guest": gid})).unwrap();
+    s.conn.call("share.role", json!({"share": share["id"], "guest": gid, "role": "editor"})).unwrap();
+
+    let view = joined_until(&mut gconn, &joined, |v| v["diff_revision"].as_u64().unwrap() > 0);
+    assert!(view["parts"].as_array().unwrap().contains(&json!("diff")), "{view}");
+    let list = gconn.call("share.joined_diff", json!({"joined": joined})).unwrap();
+    let file = list["files"][0].clone();
+    assert_eq!((file["path"].as_str(), file["status"].as_str(), list["listed"].as_bool()), (Some(FORM), Some("modified"), Some(true)), "{list}");
+    let read = |conn: &mut Conn| conn.call("share.joined_diff_files", json!({"joined": joined, "files": [file["id"]]})).unwrap()["files"][0].clone();
+    assert_eq!(read(&mut gconn)["state"], "loading");
+    events.event_matching(|kind, data| kind == "share.joined.diff" && data["machine"] == "local");
+    let rows = until_showing("the file comes", || read(&mut gconn), |f| f["state"] == "text");
+    assert_eq!(rows["hunks"][0]["rows"][2], json!({"kind": "addition", "old": 0, "new": 2, "text": "    street_and_number();"}), "{rows}");
+
+    let start = json!({"joined": joined, "act": "start_diff", "file": file["id"], "diff_version": rows["version"], "start": {"side": "new", "line": 2}, "text": "Is this right?"});
+    gconn.call("share.joined_thread", start).unwrap();
+    let threads =
+        until_showing("the thread comes back", || gconn.call("share.joined_threads", json!({"joined": joined, "diff": true})).unwrap(), |t| t["threads"].as_array().is_some_and(|t| t.len() == 1));
+    let thread = &threads["threads"][0];
+    assert_eq!((thread["file"].clone(), thread["quote"].as_str(), thread["span"]["start"]["line"].as_u64()), (file["id"].clone(), Some("    street_and_number();"), Some(2)), "{threads}");
+    gconn.call("share.joined_thread", json!({"joined": joined, "act": "send_diff"})).unwrap();
+    let shown = share_until(&mut s.conn, share["id"].as_str().unwrap(), |v| listed(v).iter().any(|p| p["state"] == "waiting"));
+    assert_eq!(listed(&shown)[0]["threads"]["diff"], true, "{shown}");
+    until_showing("the guest reads that its send waits", || gconn.call("share.joined_threads", json!({"joined": joined, "diff": true})).unwrap(), |t| t["send"]["state"] == "waiting");
+
+    s.conn.call("share.parts", json!({"share": share["id"], "diff": false})).unwrap();
+    joined_until(&mut gconn, &joined, |v| !v["parts"].as_array().unwrap().contains(&json!("diff")));
+    assert_eq!(gconn.call("share.joined_diff", json!({"joined": joined})).unwrap()["files"], json!([]));
+    assert_eq!(gconn.call("share.joined_threads", json!({"joined": joined, "diff": true})).unwrap()["threads"], json!([]));
+    assert_eq!(kind(&gconn.call("share.joined_diff_files", json!({"joined": joined, "files": [file["id"]]})).unwrap_err()), "conflict");
+}
+
+#[test]
+fn the_host_and_its_agent_comment_on_rows_of_the_diff_by_the_version_they_read() {
+    let mut s = DocumentShare::start();
+    let (share, _guest, _) = s.with_a_diff_thread("participant");
+    let id = share["id"].as_str().unwrap().to_owned();
+    let diff = s.conn.call("diff.files", json!({"session": s.session, "paths": [FORM]})).unwrap();
+    let version = diff["files"][0]["version"].as_str().unwrap().to_owned();
+    let stale = s.conn.call("share.comment", json!({"share": id, "document": FORM, "text": "Hm", "diff": true, "diff_version": "0".repeat(64), "start": {"side": "new", "line": 2}})).unwrap_err();
+    assert_eq!(kind(&stale), "conflict", "{stale:?}");
+    let unlisted =
+        s.conn.call("share.comment", json!({"share": id, "document": "src/other.rs", "text": "Hm", "diff": true, "diff_version": "0".repeat(64), "start": {"side": "new", "line": 1}})).unwrap_err();
+    assert_eq!(kind(&unlisted), "not_found", "a file the diff does not list: {unlisted:?}");
+    let made = s
+        .conn
+        .call("share.comment", json!({"share": id, "document": FORM, "text": "Fine.", "diff": true, "diff_version": version, "start": {"side": "old", "line": 2}, "end": {"side": "new", "line": 2}}))
+        .unwrap();
+    assert_eq!(made["thread"]["quote"], "    street();\n    street_and_number();", "{made}");
+    let sent = s.conn.call("share.send_threads", json!({"share": id, "diff": true})).unwrap();
+    assert_eq!((sent["diff"].as_bool(), sent["document"].as_str()), (Some(true), Some("")), "{sent}");
+    s.agent_gets("# Code Review Feedback");
+}
+
 #[test]
 fn the_host_sends_threads_to_the_agent_and_answers_in_them() {
     let mut s = DocumentShare::start();
@@ -5384,6 +5524,8 @@ enum SendBy {
     Host,
     EditorOnACard,
     EditorStraight,
+    HostDiff,
+    EditorDiffOnACard,
 }
 
 /// Sends threads to a claude that still owes the mode it had before Skip and never confirms it, between turns and within one. The message has
@@ -5393,7 +5535,14 @@ fn a_send_waits_for_the_earlier_mode(by: SendBy) {
     for within_a_turn in [false, true] {
         let case = format!("{by:?}, within a turn: {within_a_turn}");
         let mut s = DocumentShare::start_stub(&stub);
-        let (share, mut guest, id, _) = s.with_a_thread(if matches!(by, SendBy::Host) { "participant" } else { "editor" });
+        let role = if matches!(by, SendBy::Host | SendBy::HostDiff) { "participant" } else { "editor" };
+        let diff = matches!(by, SendBy::HostDiff | SendBy::EditorDiffOnACard);
+        let (share, mut guest, id) = if diff {
+            s.with_a_diff_thread(role)
+        } else {
+            let (share, guest, id, _) = s.with_a_thread(role);
+            (share, guest, id)
+        };
         let (share, session) = (share["id"].as_str().unwrap().to_owned(), s.session.clone());
         if matches!(by, SendBy::EditorStraight) {
             s.conn.call("share.role", json!({"share": share, "guest": 1, "role": "editor", "straight_to_agent": true})).unwrap();
@@ -5414,12 +5563,21 @@ fn a_send_waits_for_the_earlier_mode(by: SendBy) {
                 s.conn.call("share.send_threads", json!({"share": share, "document": "plans/a.md"})).unwrap();
             }
             SendBy::EditorOnACard => {
-                guest.send(GuestMsg::SendThreads { req: "s-1".into(), document: id, seen: u64::MAX });
+                guest.send(GuestMsg::SendThreads { req: "s-1".into(), document: id.clone(), seen: u64::MAX });
                 let shown = share_until(&mut s.conn, &share, |v| listed(v).iter().any(|p| p["state"] == "waiting"));
                 let card = listed(&shown)[0].clone();
                 s.conn.call("share.approve", json!({"share": share, "proposal": card["id"], "digest": card["digest"]})).unwrap();
             }
-            SendBy::EditorStraight => guest.send(GuestMsg::SendThreads { req: "s-1".into(), document: id, seen: u64::MAX }),
+            SendBy::EditorStraight => guest.send(GuestMsg::SendThreads { req: "s-1".into(), document: id.clone(), seen: u64::MAX }),
+            SendBy::HostDiff => {
+                s.conn.call("share.send_threads", json!({"share": share, "diff": true})).unwrap();
+            }
+            SendBy::EditorDiffOnACard => {
+                guest.send(GuestMsg::SendDiffThreads { req: "s-1".into(), seen: u64::MAX });
+                let shown = share_until(&mut s.conn, &share, |v| listed(v).iter().any(|p| p["state"] == "waiting"));
+                let card = listed(&shown)[0].clone();
+                s.conn.call("share.approve", json!({"share": share, "proposal": card["id"], "digest": card["digest"]})).unwrap();
+            }
         }
         let queued = |v: &Value| v["queue"].as_array().is_some_and(|queue| queue.len() == 1);
         conversation_until(&mut s.conn, &session, queued);
@@ -5428,7 +5586,7 @@ fn a_send_waits_for_the_earlier_mode(by: SendBy) {
             conversation_until(&mut s.conn, &session, queued);
         }
         assert!(!s.host.agent_input().contains(SENT), "{case}: claude read it in Bypass");
-        let threads = s.conn.call("share.threads", json!({"share": share})).unwrap();
+        let threads = s.conn.call("share.threads", json!({"share": share, "diff": diff})).unwrap();
         assert_ne!(threads["documents"][0]["threads"][0]["sent"], true, "{case}: nobody reads that it was sent: {threads}");
 
         s.host.set_clock(T0 + 30_000);
@@ -5456,6 +5614,16 @@ fn an_editors_approved_send_of_threads_waits_for_an_agent_that_still_owes_its_ea
 #[test]
 fn an_editors_straight_send_of_threads_waits_for_an_agent_that_still_owes_its_earlier_mode() {
     a_send_waits_for_the_earlier_mode(SendBy::EditorStraight);
+}
+
+#[test]
+fn the_hosts_send_of_the_diffs_threads_waits_for_an_agent_that_still_owes_its_earlier_mode() {
+    a_send_waits_for_the_earlier_mode(SendBy::HostDiff);
+}
+
+#[test]
+fn an_editors_approved_send_of_the_diffs_threads_waits_for_an_agent_that_still_owes_its_earlier_mode() {
+    a_send_waits_for_the_earlier_mode(SendBy::EditorDiffOnACard);
 }
 
 #[test]

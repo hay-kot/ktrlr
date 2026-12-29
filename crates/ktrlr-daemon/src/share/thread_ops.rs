@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use ::share::wire::{Thread, ThreadAuthor, ThreadRefused};
+use ::share::wire::{DiffPoint, DiffSide, DiffSpan, Thread, ThreadAuthor, ThreadRefused};
 use ktrlr_ops::agent::share::{ShareDecider, ShareDeciderKind};
 use ktrlr_ops::agent::share_threads::{
-    CommentView, DocumentThreads, ShareCommentIn, ShareSendThreadsIn, ShareThreadOut, ShareThreadsIn, ShareThreadsOut, ShareThreadsSent, ThreadAuthorKind, ThreadBy, ThreadView,
+    CommentView, DocumentThreads, ShareCommentIn, ShareSendThreadsIn, ShareThreadOut, ShareThreadsIn, ShareThreadsOut, ShareThreadsSent, ThreadAuthorKind, ThreadBy, ThreadPoint, ThreadSide,
+    ThreadSpan, ThreadView,
 };
 use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::LOCAL_MACHINE as LOCAL;
@@ -56,13 +57,39 @@ pub(super) fn by_view(by: ThreadAuthor) -> ThreadBy {
     ThreadBy { kind, guest: by.guest.map(|guest| guest.0), name: by.name }
 }
 
+fn point_view(point: DiffPoint) -> Option<ThreadPoint> {
+    let side = match point.side {
+        DiffSide::New => ThreadSide::New,
+        DiffSide::Old => ThreadSide::Old,
+        DiffSide::Other => return None,
+    };
+    Some(ThreadPoint { side, line: point.line })
+}
+
+pub(super) fn point_of(point: ThreadPoint) -> DiffPoint {
+    let side = match point.side {
+        ThreadSide::New => DiffSide::New,
+        ThreadSide::Old => DiffSide::Old,
+    };
+    DiffPoint { side, line: point.line }
+}
+
+/// The span a call names: from `start` to `end`, or the one row `start` when there is no end.
+pub(super) fn span_of(start: Option<ThreadPoint>, end: Option<ThreadPoint>) -> Option<DiffSpan> {
+    let start = point_of(start?);
+    Some(DiffSpan { start, end: end.map_or(start, point_of) })
+}
+
 pub(super) fn thread_view(thread: Thread) -> ThreadView {
     let Thread { head, comments } = thread;
+    let span = head.span.and_then(|span| Some(ThreadSpan { start: point_view(span.start)?, end: point_view(span.end)? }));
     ThreadView {
         id: head.id,
         revision: head.revision,
         quote: head.quote,
         line: head.line,
+        span,
+        file: None,
         outdated: head.outdated,
         by: by_view(head.by),
         resolved_by: head.resolved_by.map(by_view),
@@ -79,13 +106,40 @@ fn live<'a>(state: &'a mut State, id: &str) -> Result<&'a mut Hosted, RpcError> 
 pub(super) fn threads(state: &State, input: &ShareThreadsIn) -> Result<ShareThreadsOut, RpcError> {
     let id = own_id(&input.share);
     let hosted = state.shares.hosted.get(id).ok_or_else(|| not_found(id))?;
+    if input.diff {
+        return Ok(ShareThreadsOut { share: id.to_owned(), machine: LOCAL.to_owned(), documents: diff_threads(hosted, input.document.as_deref()) });
+    }
     let held: Vec<String> = hosted.threads.held().boards().filter_map(Board::document).map(str::to_owned).collect();
     let wanted = |path: &String| input.document.as_ref().is_none_or(|document| document == path) && hosted.documents.as_ref().is_some_and(|documents| documents.id_of(path).is_some());
     let documents = held.into_iter().filter(wanted).map(|path| {
         let (threads, revision) = hosted.threads.held().list(&Board::Document(path.clone()), 0);
-        DocumentThreads { to_send: hosted.host_would_send(&SendBoard::Document(path.clone())), revision, threads: threads.into_iter().map(thread_view).collect(), document: path }
+        DocumentThreads { to_send: hosted.host_would_send(&SendBoard::Document(path.clone())), revision, threads: threads.into_iter().map(thread_view).collect(), document: path, diff: false }
     });
     Ok(ShareThreadsOut { share: id.to_owned(), machine: LOCAL.to_owned(), documents: documents.collect() })
+}
+
+/// The threads on the files the diff lists now, by path. One send takes them all, so each entry has the revision and the count of the whole diff.
+fn diff_threads(hosted: &Hosted, only: Option<&str>) -> Vec<DocumentThreads> {
+    let Some(diff) = hosted.diff.as_ref().filter(|diff| diff.on()) else { return Vec::new() };
+    let held = hosted.threads.held();
+    let lists: Vec<(String, Vec<Thread>, u64)> = held
+        .boards()
+        .filter_map(|board| if let Board::Diff(path) = board { Some(path.clone()) } else { None })
+        .filter(|path| diff.id_of(path).is_some())
+        .map(|path| {
+            let (threads, revision) = held.list(&Board::Diff(path.clone()), 0);
+            (path, threads, revision)
+        })
+        .collect();
+    drop(held);
+    let revision = lists.iter().map(|(_, _, revision)| *revision).max().unwrap_or(0);
+    let to_send = hosted.host_would_send(&SendBoard::Diff);
+    let wanted = |path: &String| only.is_none_or(|only| only == path);
+    lists
+        .into_iter()
+        .filter(|(path, _, _)| wanted(path))
+        .map(|(path, threads, _)| DocumentThreads { document: path, diff: true, revision, to_send, threads: threads.into_iter().map(thread_view).collect() })
+        .collect()
 }
 
 fn thread_out(hosted: &Hosted, board: &Board, thread: &str) -> ShareThreadOut {
@@ -95,6 +149,9 @@ fn thread_out(hosted: &Hosted, board: &Board, thread: &str) -> ShareThreadOut {
 
 /// `share.comment`: the file is read with no lock held, as for a guest's thread.
 pub(super) fn comment(inner: &Inner, caller: Option<&Caller>, input: &ShareCommentIn) -> Result<ShareThreadOut, RpcError> {
+    if input.diff {
+        return comment_on_diff(inner, caller, input);
+    }
     let id = own_id(&input.share).to_owned();
     let gone = || refused(ThreadRefused::Gone);
     let documents = live(&mut inner.state(), &id)?.documents.clone().ok_or_else(gone)?;
@@ -110,6 +167,32 @@ pub(super) fn comment(inner: &Inner, caller: Option<&Caller>, input: &ShareComme
     hosted.host_starts(now, by, thread.clone(), &board, place, &input.text).map_err(refused)?;
     let out = thread_out(hosted, &board, &thread);
     state.shares.look_at_threads(&id, &input.document);
+    changed(&mut state, vec![id]);
+    Ok(out)
+}
+
+/// `share.comment --diff`: the rows are read with no lock held, and the quote is the daemon's own, of rows that passed the check for keys.
+fn comment_on_diff(inner: &Inner, caller: Option<&Caller>, input: &ShareCommentIn) -> Result<ShareThreadOut, RpcError> {
+    let id = own_id(&input.share).to_owned();
+    let gone = || refused(ThreadRefused::Gone);
+    let diff = live(&mut inner.state(), &id)?.diff.clone().filter(|diff| diff.on()).ok_or_else(gone)?;
+    if ::share::wire::clean_comment(&input.text).is_none() {
+        return Err(refused(ThreadRefused::TooLong));
+    }
+    let span = span_of(input.start, input.end).ok_or_else(|| super::guest::invalid("give the first row in start"))?;
+    let version = input.diff_version.as_deref().unwrap_or_default();
+    let place = super::thread_requests::place_on_diff(&diff, &input.document, version, span, &super::diff::read_files).map_err(|why| match why {
+        ThreadRefused::DocumentChanged => {
+            conflict("the file's diff is not at this version, or the rows are not in one hunk of it").hint("read the diff again (ktrl diff) and name rows of one hunk, at most 200")
+        }
+        why => refused(why),
+    })?;
+    let mut state = inner.state();
+    let (now, thread, by) = (state.shares.now(), state.shares.free_thread_id(), author(&state, caller, input.on_behalf_of.as_ref()));
+    let hosted = live(&mut state, &id)?;
+    let board = Board::Diff(input.document.clone());
+    hosted.host_starts(now, by, thread.clone(), &board, place, &input.text).map_err(refused)?;
+    let out = thread_out(hosted, &board, &thread);
     changed(&mut state, vec![id]);
     Ok(out)
 }
@@ -138,7 +221,8 @@ pub(super) fn send(inner: &Arc<Inner>, input: &ShareSendThreadsIn) -> Result<Sha
     let (text, count, ticket) = {
         let mut state = inner.state();
         crate::conversation::still_holds(&state, &session, &agent, conversation.as_deref())?;
-        let sent = live(&mut state, &id)?.send_for_host(&SendBoard::Document(input.document.clone()), input.seen.unwrap_or(u64::MAX)).map_err(refused)?;
+        let board = if input.diff { SendBoard::Diff } else { SendBoard::Document(input.document.clone()) };
+        let sent = live(&mut state, &id)?.send_for_host(&board, input.seen.unwrap_or(u64::MAX)).map_err(refused)?;
         changed(&mut state, vec![id.clone()]);
         sent
     };
@@ -148,5 +232,6 @@ pub(super) fn send(inner: &Arc<Inner>, input: &ShareSendThreadsIn) -> Result<Sha
         hosted.host_did_not_send(&ticket, &error.message);
     }
     changed(&mut state, vec![id.clone()]);
-    Ok(ShareThreadsSent { share: id, machine: LOCAL.to_owned(), document: input.document.clone(), threads: count, item: sent? })
+    let document = if input.diff { String::new() } else { input.document.clone() };
+    Ok(ShareThreadsSent { share: id, machine: LOCAL.to_owned(), document, diff: input.diff, threads: count, item: sent? })
 }

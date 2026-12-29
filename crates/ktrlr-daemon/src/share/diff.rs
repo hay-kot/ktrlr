@@ -575,14 +575,15 @@ impl Hosted {
     }
 
     /// The list and what the guest has open, for a guest that was let in, came back or fell behind and reads the diff.
+    /// Every guest let in gets the list: a guest needs its ids to ask for a file, and an older one skips the frame. Files and threads go
+    /// only to a guest that asked for a file, which only a guest of this version does.
     pub(super) fn tell_diff_to(&self, open: &[String], reads: bool, threads_from: u64, out: &Outbox) {
-        if !reads {
-            return;
-        }
         if let Some(listed) = self.diff.as_ref().filter(|diff| diff.on()).and_then(|diff| diff.listed()) {
             out.push_diff_list(listed);
-            out.push_diff_files(open);
-            self.tell_diff_threads(out, None, threads_from);
+            if reads {
+                out.push_diff_files(open);
+                self.tell_diff_threads(out, None, threads_from);
+            }
         }
     }
 
@@ -617,9 +618,6 @@ impl Hosted {
         let Some(out) = guest.out.as_ref() else { return };
         let first = !std::mem::replace(&mut guest.reads_diff, true);
         let threads_from = guest.threads_from;
-        if first && let Some(listed) = diff.listed() {
-            out.push_diff_list(listed);
-        }
         let revision = diff.listed().map_or(0, |listed| listed.revision);
         let mut asked = Vec::new();
         for id in ids {
@@ -667,10 +665,13 @@ impl Hosted {
     pub(super) fn diff_moved(&mut self, moved: &Moved) {
         let Some(diff) = self.diff.clone() else { return };
         let (came, threads) = (self.diff_thread_ids(Some(&moved.came)), self.threads.clone());
-        for guest in self.guests.iter_mut().filter(|g| g.state == ShareGuestState::Allowed && g.reads_diff) {
+        for guest in self.guests.iter_mut().filter(|g| g.state == ShareGuestState::Allowed) {
             let Some(out) = &guest.out else { continue };
             if let Some(listed) = &moved.list {
                 out.push_diff_list(listed.clone());
+            }
+            if !guest.reads_diff {
+                continue;
             }
             guest.open_diff.retain(|id| diff.knows(id));
             let again: Vec<String> = moved.touched.iter().filter(|id| guest.open_diff.contains(id)).cloned().collect();

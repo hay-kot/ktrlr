@@ -35,7 +35,7 @@ use super::gateway::{Allowlist, Guard, RateBucket, Report, Reports};
 use super::joined_documents::Asks;
 use super::joined_threads::HeldThread;
 use super::ops::{endpoint_config, own_id};
-use super::{Engine, ShareClock, Shares, about, chat, joined_documents, joined_tasks, joined_threads, roles};
+use super::{Engine, ShareClock, Shares, about, chat, joined_diff, joined_documents, joined_tasks, joined_threads, roles};
 use crate::{Inner, State, lock};
 
 /// Rows a joined share holds. A host that sends more makes the oldest go, so a hostile host cannot grow this daemon's memory
@@ -220,6 +220,19 @@ pub(crate) enum Event {
     Answered {
         ok: bool,
         why: Option<String>,
+    },
+    /// The whole list of the diff's changed files.
+    DiffFiles {
+        files: Vec<::share::wire::DiffFileRef>,
+        left_out: usize,
+    },
+    /// A file of the diff this guest opened.
+    DiffFile {
+        id: String,
+        revision: u64,
+        version: String,
+        state: ::share::wire::DiffFileState,
+        hunks: Vec<::share::wire::DiffHunk>,
     },
     /// The threads of an open document, in place of the ones held.
     Threads {
@@ -674,6 +687,7 @@ pub(super) struct Joined {
     session_name: Option<String>,
     pub(super) parts: Vec<SharePart>,
     pub(super) documents: joined_documents::Held,
+    pub(super) diff: joined_diff::Held,
     pub(super) tasks: joined_tasks::Held,
     pub(super) requests: joined_threads::Requests,
     /// The chat lines the host let this guest read, oldest first, at most `chat::KEPT_LINES`.
@@ -719,6 +733,10 @@ pub(super) enum Applied {
     Document(String),
     /// The threads of the document of this id changed, or this guest's send of them.
     Threads(String),
+    /// The list of the diff or a file of it changed.
+    Diff,
+    /// The threads of the diff changed, or this guest's send of them.
+    DiffThreads,
 }
 
 /// A chat line as this guest shows it: the host's frame read with the limits a guest holds it to. A line with a blank or oversize text or an id a
@@ -780,6 +798,7 @@ impl Joined {
             session_name: None,
             parts: Vec::new(),
             documents: joined_documents::Held::default(),
+            diff: joined_diff::Held::default(),
             tasks: joined_tasks::Held::default(),
             requests: joined_threads::Requests::default(),
             chat: Vec::new(),
@@ -833,6 +852,7 @@ impl Joined {
             tasks_revision: self.tasks.revision,
             chat: self.chat.clone(),
             documents_revision: self.documents.revision,
+            diff_revision: self.diff.revision,
             role_note: role_note.map(|(note, _)| note.clone()),
             role_note_at: role_note.map(|(_, at)| *at),
             rows: Vec::new(),
@@ -878,6 +898,7 @@ impl Joined {
                 self.you = Some(you);
                 self.welcomed = true;
                 self.documents_welcomed();
+                self.diff_welcomed();
                 self.threads_welcomed();
                 self.state = JoinedState::Live;
                 self.error = None;
@@ -957,6 +978,7 @@ impl Joined {
                 }
                 self.session_name = session;
                 self.documents_named(&parts);
+                self.diff_named(&parts);
                 self.tasks_named(&parts);
                 self.parts = parts;
             }
@@ -967,6 +989,13 @@ impl Joined {
                 return self.documents_listed(documents, left_out);
             }
             Event::Document { id, text, why } => return self.document_came(id, text, why),
+            Event::DiffFiles { files, left_out, .. } => {
+                if !self.welcomed {
+                    return Applied::Ignored;
+                }
+                return self.diff_listed(files, left_out);
+            }
+            Event::DiffFile { id, revision, version, state, hunks } => return self.diff_file_came(id, revision, version, state, hunks),
             Event::Tasks { tasks, left_out } => return self.tasks_listed(tasks, left_out),
             Event::Task(task) => return self.task_came(*task),
             Event::Threads { document, revision, threads } => return self.threads_listed(document, revision, threads),
@@ -1199,6 +1228,8 @@ pub(super) fn apply(state: &mut State, id: &str, event: Event) -> bool {
         Applied::Row(row) => state.hub.publish(Topic::Shares, "share.row", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "row": row })),
         Applied::Document(document) => state.hub.publish(Topic::Shares, "share.joined.document", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "document": document })),
         Applied::Threads(document) => state.hub.publish(Topic::Shares, "share.joined.thread", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "document": document })),
+        Applied::Diff => state.hub.publish(Topic::Shares, "share.joined.diff", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id })),
+        Applied::DiffThreads => state.hub.publish(Topic::Shares, "share.joined.thread", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "diff": true })),
         Applied::Rows(rows) => {
             for row in rows {
                 state.hub.publish(Topic::Shares, "share.row", json!({ "machine": sessions::LOCAL_MACHINE, "joined": id, "row": row }));
@@ -1454,6 +1485,8 @@ impl Event {
             Event::Image { data, .. } => data.len(),
             Event::Documents { documents, .. } => joined_documents::list_weight(documents),
             Event::Document { text, .. } => text.len(),
+            Event::DiffFiles { files, .. } => joined_diff::list_weight(files),
+            Event::DiffFile { hunks, .. } => joined_diff::hunks_weight(hunks),
             Event::ChatHistory(lines) => lines.iter().map(|line| std::mem::size_of::<ChatLine>() + line.id.len() + line.name.len() + line.text.len()).sum(),
             Event::Tasks { tasks, .. } => joined_tasks::list_weight(tasks),
             Event::Task(task) => joined_tasks::weight(task),
@@ -1649,6 +1682,8 @@ struct Progress {
     link_welcomed_at: Option<u64>,
     /// The list of documents the host is sending on the link that runs now.
     listing: Option<joined_documents::Listing>,
+    /// The same of the diff's files.
+    diff_listing: Option<joined_diff::Listing>,
     /// The same of the threads of one document.
     threads: Option<joined_threads::Listing>,
 }
@@ -1700,6 +1735,7 @@ async fn serve(session: &mut Session, endpoint: &ShareEndpoint, host: &PeerAddr)
         share: None,
         link_welcomed_at: None,
         listing: None,
+        diff_listing: None,
         threads: None,
     };
     loop {
@@ -1846,6 +1882,9 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
                         }
                         if matches!(&message, HostMsg::About { parts, .. } if !parts.contains(&SharePart::Documents)) {
                             asks.forget();
+                        }
+                        if matches!(&message, HostMsg::About { parts, .. } if !parts.contains(&SharePart::Diff)) {
+                            asks.forget_diff();
                         }
                         if let Some(event) = on_message(session, progress, &mut pending, message).await {
                             break Over::Event(event);
@@ -2018,6 +2057,16 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
             }
         }
         HostMsg::Document { id, text, why } if progress.welcomed => session.emit(Event::Document { id, text, why }).await,
+        HostMsg::DiffFiles { revision, from, total, files, left_out } if progress.welcomed => {
+            if let Some(event) = joined_diff::take_frame(&mut progress.diff_listing, revision, from, total, files, left_out) {
+                session.emit(event).await;
+            }
+        }
+        HostMsg::DiffFile { id, revision, version, state, hunks } if progress.welcomed => {
+            if let Some(event) = joined_diff::file_event(id, revision, version, state, hunks) {
+                session.emit(event).await;
+            }
+        }
         HostMsg::Tasks { tasks, left_out } if progress.welcomed => session.emit(joined_tasks::list_event(tasks, left_out)).await,
         HostMsg::Task { id, text, comments, earlier, cut } if progress.welcomed => {
             let now = session.now();
@@ -2259,8 +2308,20 @@ mod tests {
         let (guard, _drained) = mpsc::channel(1);
         let (_commands, commands_rx) = mpsc::unbounded_channel();
         let session = Session::new("sj-1".into(), reports_tx, Arc::new(|| T0), fast(), commands_rx, guard);
-        let mut progress =
-            Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), threads: None, path: None, welcomed: true, share: None, link_welcomed_at: None, listing: None };
+        let mut progress = Progress {
+            paired_at: 0,
+            heard: true,
+            lost_at: None,
+            offline_shown: false,
+            backoff: ms(5),
+            threads: None,
+            path: None,
+            welcomed: true,
+            share: None,
+            link_welcomed_at: None,
+            listing: None,
+            diff_listing: None,
+        };
         let mut pending = None;
         let rows = (0..2 * MAX_ROWS).map(|n| row(&format!("first{n}"), "")).collect();
         rt.block_on(async {
@@ -2296,8 +2357,20 @@ mod tests {
         let (guard, _drained) = mpsc::channel(1);
         let (_commands, commands_rx) = mpsc::unbounded_channel();
         let session = Session::new("sj-1".into(), reports_tx, Arc::new(|| T0), fast(), commands_rx, guard);
-        let mut progress =
-            Progress { paired_at: 0, heard: true, lost_at: None, offline_shown: false, backoff: ms(5), threads: None, path: None, welcomed: true, share: None, link_welcomed_at: None, listing: None };
+        let mut progress = Progress {
+            paired_at: 0,
+            heard: true,
+            lost_at: None,
+            offline_shown: false,
+            backoff: ms(5),
+            threads: None,
+            path: None,
+            welcomed: true,
+            share: None,
+            link_welcomed_at: None,
+            listing: None,
+            diff_listing: None,
+        };
         // One-entry objects take about a hundred times their JSON, so 30 inputs small enough to be kept as they came weigh over 100 MiB.
         let chain = (0..100).fold(json!(0), |inner, _| json!({ "": inner }));
         let input = Value::Array(vec![chain; 64]);
@@ -3579,6 +3652,7 @@ mod tests {
             offline_shown: true,
             backoff: ms(80),
             listing: None,
+            diff_listing: None,
             threads: None,
             path: None,
             welcomed: true,

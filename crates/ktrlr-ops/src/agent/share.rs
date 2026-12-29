@@ -1516,6 +1516,9 @@ pub struct JoinedView {
     /// Counts the changes of the list `share.joined_documents` answers.
     #[serde(default)]
     pub documents_revision: u64,
+    /// Counts the changes of the list `share.joined_diff` answers and of the files `share.joined_diff_files` holds.
+    #[serde(default)]
+    pub diff_revision: u64,
     /// A line for the guest when the host changed its role (`Priya made you a Viewer`), shown for a few seconds from `role_note_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_note: Option<String>,

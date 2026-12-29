@@ -5,7 +5,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
-use ::share::wire::{DocumentKind, DocumentRef, GuestMsg, MAX_DOCUMENTS, MAX_OPEN_DOCUMENTS, NoDocument, SharePart};
+use ::share::wire::{DocumentKind, DocumentRef, GuestMsg, MAX_DIFF_ASK, MAX_DOCUMENTS, MAX_OPEN_DOCUMENTS, NoDocument, SharePart};
 use ktrlr_ops::agent::share_documents::{JoinedDocument, JoinedDocumentIn, JoinedDocumentKind, JoinedDocumentRef, JoinedDocumentState, JoinedDocuments};
 use ktrlr_proto::{ErrorKind, RpcError};
 
@@ -59,13 +59,26 @@ pub(super) struct Asks {
     waiting: VecDeque<GuestMsg>,
     /// The documents the host holds open for this link.
     told: HashSet<String>,
+    /// The files of the diff to open and to close, each sent as one frame.
+    diff_open: Vec<String>,
+    diff_close: Vec<String>,
+    /// The files of the diff the host holds open for this link.
+    diff_told: HashSet<String>,
     rate: RateBucket,
     next_at: Instant,
 }
 
 impl Asks {
     pub(super) fn new() -> Asks {
-        Asks { waiting: VecDeque::new(), told: HashSet::new(), rate: RateBucket::new(ASKS_PER_SEC, ASK_BURST), next_at: Instant::now() }
+        Asks {
+            waiting: VecDeque::new(),
+            told: HashSet::new(),
+            diff_open: Vec::new(),
+            diff_close: Vec::new(),
+            diff_told: HashSet::new(),
+            rate: RateBucket::new(ASKS_PER_SEC, ASK_BURST),
+            next_at: Instant::now(),
+        }
     }
 
     /// The host named its parts without the documents: it forgot what was open, and nothing that waits means anything to it.
@@ -74,9 +87,34 @@ impl Asks {
         self.told.clear();
     }
 
+    /// The same of the diff.
+    pub(super) fn forget_diff(&mut self) {
+        self.diff_open.clear();
+        self.diff_close.clear();
+        self.diff_told.clear();
+    }
+
     /// Queues a document frame, or gives back a frame of another kind. Of the frames for one document only the last counts, and a close of one
     /// the host was never asked for is not sent, so at most `MAX_OPEN_DOCUMENTS` opens wait.
     pub(super) fn take(&mut self, msg: GuestMsg) -> Option<GuestMsg> {
+        let msg = match msg {
+            GuestMsg::OpenDiffFiles { ids } => {
+                self.diff_close.retain(|id| !ids.contains(id));
+                ids.into_iter().for_each(|id| {
+                    if !self.diff_open.contains(&id) {
+                        self.diff_open.push(id)
+                    }
+                });
+                return None;
+            }
+            GuestMsg::CloseDiffFiles { ids } => {
+                self.diff_open.retain(|id| !ids.contains(id));
+                let told: Vec<String> = ids.into_iter().filter(|id| self.diff_told.contains(id) && !self.diff_close.contains(id)).collect();
+                self.diff_close.extend(told);
+                return None;
+            }
+            msg => msg,
+        };
         let (GuestMsg::OpenDocument { id } | GuestMsg::CloseDocument { id }) = &msg else { return Some(msg) };
         self.waiting.retain(|waiting| !matches!(waiting, GuestMsg::OpenDocument { id: other } | GuestMsg::CloseDocument { id: other } if other == id));
         if matches!(msg, GuestMsg::OpenDocument { .. }) || self.told.contains(id) {
@@ -87,12 +125,24 @@ impl Asks {
 
     /// The next frame, once it may go. Never ready while none waits. A close goes first: the host ignores an open past `MAX_OPEN_DOCUMENTS`.
     pub(super) async fn next(&mut self) -> GuestMsg {
-        if self.waiting.is_empty() {
+        if self.waiting.is_empty() && self.diff_open.is_empty() && self.diff_close.is_empty() {
             return std::future::pending().await;
         }
         tokio::time::sleep_until(self.next_at).await;
         let now = Instant::now();
         self.next_at = now + self.rate.charge(now, 1);
+        if !self.diff_close.is_empty() {
+            let ids: Vec<String> = self.diff_close.drain(..self.diff_close.len().min(MAX_DIFF_ASK)).collect();
+            ids.iter().for_each(|id| {
+                self.diff_told.remove(id);
+            });
+            return GuestMsg::CloseDiffFiles { ids };
+        }
+        if self.waiting.is_empty() {
+            let ids: Vec<String> = self.diff_open.drain(..self.diff_open.len().min(MAX_DIFF_ASK)).collect();
+            self.diff_told.extend(ids.iter().cloned());
+            return GuestMsg::OpenDiffFiles { ids };
+        }
         let close = self.waiting.iter().position(|waiting| matches!(waiting, GuestMsg::CloseDocument { .. }));
         let msg = self.waiting.remove(close.unwrap_or(0)).expect("one waits");
         match &msg {

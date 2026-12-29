@@ -8343,6 +8343,23 @@ fn two_machines_share_joined_document() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_share_joined_diff() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    let list = c.f.machines.local.json(&["share", "joined_diff", id]);
+    assert_eq!((list["joined"].as_str(), list["machine"].as_str(), list["files"].clone()), (Some(id), Some(REMOTE), json!([])), "{list}");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_joined_diff_files() {
+    let (c, _server, started) = remote_joining();
+    let refused = c.f.machines.local.run(&["share", "joined_diff_files", started["id"].as_str().unwrap(), "f-1"]);
+    assert!(!refused.status.success() && stderr(&refused).contains("shares no diff"), "box answered: {}", stderr(&refused));
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_share_joined_threads() {
     let (c, _server, started) = remote_joining();
     let id = started["id"].as_str().unwrap();
@@ -8381,6 +8398,7 @@ fn the_remote_refuses(args: &[&str], why: &str) {
 #[test]
 fn two_machines_share_comment() {
     the_remote_refuses(&["share", "comment", "SHARE", "plans/a.md", "Hi", "--quote", "Plan"], "is no longer shared");
+    the_remote_refuses(&["share", "comment", "SHARE", "src/a.rs", "Hi", "--diff", "--diff-version", &"a".repeat(64), "--start", "new:1"], "is no longer shared");
 }
 
 #[cfg(unix)]

@@ -205,6 +205,8 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("share.joined_threads", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.joined_thread", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.joined_document", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
+    ("share.joined_diff", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
+    ("share.joined_diff_files", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.joined_tasks", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("share.leave", "the id carries the machine (`box/sj-1a2b3c4d`); the hub routes it"),
     ("task.archive", "the id carries the machine (`box/t-1a2b`); the hub routes it"),

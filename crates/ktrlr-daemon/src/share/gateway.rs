@@ -849,7 +849,6 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
                 } else {
                     match msg {
                         GuestMsg::Hello { .. } => true,
-                        GuestMsg::StartDiffThread { .. } | GuestMsg::SendDiffThreads { .. } => true,
                         GuestMsg::OpenDiffFiles { ids } => {
                             report_in_order(&reports, Report::OpenDiffFiles { share: share.clone(), guest, ids }).await;
                             continue;
@@ -887,7 +886,9 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
                         | GuestMsg::EditComment { .. }
                         | GuestMsg::DeleteComment { .. }
                         | GuestMsg::ResolveThread { .. }
-                        | GuestMsg::SendThreads { .. }) => {
+                        | GuestMsg::SendThreads { .. }
+                        | GuestMsg::StartDiffThread { .. }
+                        | GuestMsg::SendDiffThreads { .. }) => {
                             report_in_order(&reports, Report::Thread { share: share.clone(), guest, msg }).await;
                             continue;
                         }

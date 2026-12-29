@@ -15,6 +15,7 @@ mod gateway;
 pub(crate) mod guest;
 mod images;
 mod invites;
+mod joined_diff;
 mod joined_documents;
 mod joined_tasks;
 mod joined_threads;

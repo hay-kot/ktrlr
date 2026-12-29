@@ -248,7 +248,7 @@ fn a_file_too_large_for_one_frame_goes_as_too_big() {
 }
 
 #[test]
-fn only_a_guest_that_asked_for_the_diff_gets_its_list_and_at_most_sixteen_files_open() {
+fn every_guest_let_in_gets_the_list_and_only_one_that_asked_for_a_file_gets_files_with_at_most_sixteen_open() {
     let checkout = Checkout::new();
     for n in 0..20 {
         checkout.write(&format!("f{n:02}.txt"), "x\n");
@@ -264,13 +264,14 @@ fn only_a_guest_that_asked_for_the_diff_gets_its_list_and_at_most_sixteen_files_
     hosted.diff = Some(diff.clone());
     let moved = diff.take(checkout.read(&diff)).unwrap();
     hosted.diff_moved(&moved);
-    assert!(older_queue.frames.try_recv().is_err(), "a guest that never asked for the diff is not sent it");
+    assert!(matches!(older_queue.frames.try_recv(), Ok(Out::DiffList(_))), "a guest needs the ids before it can ask; an older one skips the frame");
+    assert!(matches!(newer_queue.frames.try_recv(), Ok(Out::DiffList(_))));
+    assert!(waiting_queue.frames.try_recv().is_err());
 
     let ids: Vec<String> = diff.listed().unwrap().files().iter().map(|file| file.id.clone()).collect();
     hosted.guest_opens_diff(3, &ids);
     assert!(waiting_queue.frames.try_recv().is_err() && waiting_queue.diff_files.try_recv().is_err(), "a guest that is not let in gets nothing");
     hosted.guest_opens_diff(2, &ids);
-    assert!(matches!(newer_queue.frames.try_recv(), Ok(Out::DiffList(_))));
     let mut asked = Vec::new();
     while let Ok(id) = newer_queue.diff_files.try_recv() {
         asked.push(id);
@@ -278,6 +279,7 @@ fn only_a_guest_that_asked_for_the_diff_gets_its_list_and_at_most_sixteen_files_
     assert_eq!(asked, ids[..MAX_OPEN_DIFF_FILES], "past sixteen open files the rest is not taken");
 
     hosted.diff_moved(&moved);
-    assert!(matches!(newer_queue.frames.try_recv(), Ok(Out::DiffList(_))), "from then on it hears of each new list");
-    assert!(older_queue.frames.try_recv().is_err());
+    assert!(matches!(newer_queue.frames.try_recv(), Ok(Out::DiffList(_))));
+    assert!(matches!(older_queue.frames.try_recv(), Ok(Out::DiffList(_))));
+    assert!(older_queue.diff_files.try_recv().is_err(), "files only to a guest that asked for one");
 }
