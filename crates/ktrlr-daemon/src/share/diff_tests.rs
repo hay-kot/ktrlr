@@ -1,0 +1,283 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ::share::wire::{DiffFileState, HostMsg};
+use gitdiff::{Base, DiffRange, FileDiff, Hunk, Repo, Row, RowKind, Target};
+use ktrlr_ops::agent::share::ShareGuestState;
+
+use super::*;
+use crate::share::Guest;
+use crate::share::gateway::{Out, Outbox};
+use crate::share::tests::{endpoint_id, hosted_of, lost_guest};
+
+const KEY: &str = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n";
+const TOKEN: &str = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
+
+struct Checkout {
+    _temp: tempfile::TempDir,
+    dir: PathBuf,
+}
+
+impl Checkout {
+    /// A repo whose first commit holds `files`, and a.txt when none are given.
+    fn with(files: &[(&str, &str)]) -> Checkout {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(temp.path()).unwrap();
+        let checkout = Checkout { _temp: temp, dir };
+        checkout.git(&["init", "-b", "main"]);
+        let files = if files.is_empty() { &[("a.txt", "one\n")][..] } else { files };
+        for (path, text) in files {
+            checkout.write(path, text);
+        }
+        checkout.git(&["add", "."]);
+        checkout.git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-m", "first"]);
+        checkout
+    }
+
+    fn new() -> Checkout {
+        Checkout::with(&[])
+    }
+
+    fn git(&self, args: &[&str]) {
+        let (ok, _, err) = crate::repo_info::git(self.dir.to_str().unwrap(), args).unwrap();
+        assert!(ok, "git {args:?}: {err}");
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let full = self.dir.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+
+    fn remove(&self, path: &str) {
+        std::fs::remove_file(self.dir.join(path)).unwrap();
+    }
+
+    /// What the worker hands take.
+    fn read(&self, diff: &SharedDiff) -> Read {
+        let (changes, range) = Repo::new(&self.dir).changes(&Target { base: Base::Uncommitted, ..Target::default() }).unwrap();
+        read_of(diff, self.dir.clone(), changes, range)
+    }
+}
+
+fn diff_on() -> SharedDiff {
+    SharedDiff::new("sh-1".into(), "s-1".into(), true, None)
+}
+
+fn id_of(diff: &SharedDiff, path: &str) -> Option<String> {
+    diff.listed()?.files().iter().find(|file| file.path == path).map(|file| file.id.clone())
+}
+
+fn held_paths(diff: &SharedDiff) -> Vec<String> {
+    diff.held_back().into_iter().map(|file| file.path).collect()
+}
+
+fn state_of(msg: &HostMsg) -> DiffFileState {
+    match msg {
+        HostMsg::DiffFile { state, .. } => *state,
+        other => panic!("not a file of the diff: {other:?}"),
+    }
+}
+
+/// Lists the diff of `checkout`, reads `path` as a guest would, and answers what went out and what is held after.
+fn read_as_a_guest(checkout: &Checkout, path: &str) -> (DiffFileState, Vec<String>) {
+    let diff = diff_on();
+    diff.take(checkout.read(&diff)).unwrap();
+    let id = id_of(&diff, path).unwrap_or_else(|| panic!("{path} is listed, held: {:?}", held_paths(&diff)));
+    let state = state_of(&diff.read(&[id], &read_files)[0]);
+    (state, held_paths(&diff))
+}
+
+#[test]
+fn a_guest_reads_only_the_files_the_list_gave_it_an_id_for() {
+    let checkout = Checkout::new();
+    checkout.write("a.txt", "one\ntwo\n");
+    checkout.write("src/new.rs", "fn main() {}\n");
+    let diff = diff_on();
+    diff.take(checkout.read(&diff)).unwrap();
+    let a = id_of(&diff, "a.txt").expect("a changed file is listed");
+    assert!(id_of(&diff, "src/new.rs").is_some(), "a new file that looks like no key is listed");
+    let read = diff.read(&[a.clone(), "f-other".into(), "a.txt".into()], &read_files);
+    let HostMsg::DiffFile { state: DiffFileState::Text, hunks, .. } = &read[0] else { panic!("{:?}", read[0]) };
+    assert_eq!(hunks[0].rows.last().map(|row| row.text.as_str()), Some("two"));
+    assert_eq!(state_of(&read[1]), DiffFileState::Gone, "an id of no file of this share");
+    assert_eq!(state_of(&read[2]), DiffFileState::Gone, "a path is not an id");
+    assert!(diff.may_send(&read[0]));
+}
+
+#[test]
+fn off_takes_every_id_back_and_an_id_from_before_opens_nothing_after_a_later_on() {
+    let checkout = Checkout::new();
+    checkout.write("a.txt", "one\ntwo\n");
+    let diff = diff_on();
+    diff.take(checkout.read(&diff)).unwrap();
+    let a = id_of(&diff, "a.txt").unwrap();
+    let read = diff.read(std::slice::from_ref(&a), &read_files);
+    assert!(diff.switch(false));
+    assert!(!diff.may_send(&read[0]), "a file read before the switch does not go out after it");
+    assert!(diff.take(checkout.read(&diff)).is_none(), "nothing is listed while it is off");
+    assert_eq!(state_of(&diff.read(std::slice::from_ref(&a), &read_files)[0]), DiffFileState::Gone);
+    assert!(diff.switch(true));
+    diff.take(checkout.read(&diff)).unwrap();
+    assert_ne!(id_of(&diff, "a.txt").as_ref(), Some(&a), "a new on makes new ids");
+    assert_eq!(state_of(&diff.read(&[a], &read_files)[0]), DiffFileState::Gone);
+}
+
+#[test]
+fn a_new_file_named_like_a_key_is_held_until_a_person_says_yes_for_it_as_it_is() {
+    let checkout = Checkout::new();
+    checkout.write(".env", "TOKEN=1\n");
+    let diff = diff_on();
+    let moved = diff.take(checkout.read(&diff)).unwrap();
+    assert!(moved.held_moved);
+    assert_eq!(held_paths(&diff), [".env"]);
+    assert_eq!(id_of(&diff, ".env"), None, "a held file is not listed, name and all");
+    let version = diff.held_back()[0].version.clone();
+    assert!(!diff.show(".env", "an older version"), "a yes for another version is a yes to nothing");
+    assert!(diff.show(".env", &version));
+    diff.take(checkout.read(&diff)).unwrap();
+    assert!(id_of(&diff, ".env").is_some() && held_paths(&diff).is_empty());
+
+    checkout.write(".env", "TOKEN=12345\n");
+    diff.take(checkout.read(&diff)).unwrap();
+    assert_eq!(held_paths(&diff), [".env"], "the file changed since the yes, so it is held again");
+    assert_eq!(id_of(&diff, ".env"), None);
+}
+
+#[test]
+fn a_modified_tracked_file_named_like_a_key_is_held() {
+    let checkout = Checkout::with(&[(".env", "TOKEN=1\n")]);
+    checkout.write(".env", "TOKEN=2\n");
+    let diff = diff_on();
+    diff.take(checkout.read(&diff)).unwrap();
+    assert_eq!(held_paths(&diff), [".env"]);
+}
+
+#[test]
+fn a_deleted_tracked_key_file_is_held_by_its_name_and_by_its_rows() {
+    let checkout = Checkout::with(&[("deploy/prod.pem", KEY), ("notes/server.txt", KEY)]);
+    checkout.remove("deploy/prod.pem");
+    checkout.remove("notes/server.txt");
+    let diff = diff_on();
+    diff.take(checkout.read(&diff)).unwrap();
+    assert_eq!(held_paths(&diff), ["deploy/prod.pem"], "held by name at list time");
+    let id = id_of(&diff, "notes/server.txt").expect("a name that looks like no key is listed");
+    assert_eq!(state_of(&diff.read(&[id], &read_files)[0]), DiffFileState::Gone, "its deletion rows hold the key");
+    assert_eq!(held_paths(&diff), ["deploy/prod.pem", "notes/server.txt"]);
+}
+
+#[test]
+fn a_token_on_a_deletion_row_holds_the_file() {
+    let checkout = Checkout::with(&[("ci.txt", &format!("token {TOKEN}\nrest\n"))]);
+    checkout.write("ci.txt", "rest\n");
+    assert_eq!(read_as_a_guest(&checkout, "ci.txt"), (DiffFileState::Gone, vec!["ci.txt".to_owned()]));
+}
+
+#[test]
+fn a_token_on_a_context_row_holds_the_file() {
+    let checkout = Checkout::with(&[("ci.txt", &format!("token {TOKEN}\nrest\n"))]);
+    checkout.write("ci.txt", &format!("token {TOKEN}\nrest\nmore\n"));
+    assert_eq!(read_as_a_guest(&checkout, "ci.txt"), (DiffFileState::Gone, vec!["ci.txt".to_owned()]));
+}
+
+#[test]
+fn a_token_in_a_hunk_header_holds_the_file() {
+    // git ends a hunk header with the nearest line above the hunk that starts with a letter, which is the token's line here.
+    let indented = "  x\n".repeat(10);
+    let checkout = Checkout::with(&[("ci.txt", &format!("{TOKEN}\n{indented}"))]);
+    checkout.write("ci.txt", &format!("{TOKEN}\n{indented}  y\n"));
+    let diff = diff_on();
+    diff.take(checkout.read(&diff)).unwrap();
+    let id = id_of(&diff, "ci.txt").unwrap();
+    let read = Repo::new(&checkout.dir);
+    let (changes, range) = read.changes(&Target { base: Base::Uncommitted, ..Target::default() }).unwrap();
+    let raw = read_files(&checkout.dir, &range, &changes.files);
+    assert!(raw[0].hunks[0].header.contains(TOKEN), "the token is only in the header: {:?}", raw[0].hunks[0]);
+    assert!(raw[0].hunks.iter().flat_map(|hunk| &hunk.rows).all(|row| !row.text.contains(TOKEN)));
+    assert_eq!(state_of(&diff.read(&[id], &read_files)[0]), DiffFileState::Gone);
+    assert_eq!(held_paths(&diff), ["ci.txt"]);
+}
+
+#[test]
+fn a_new_file_whose_first_bytes_hold_a_key_is_held() {
+    let checkout = Checkout::new();
+    checkout.write("notes/deploy.txt", KEY);
+    let diff = diff_on();
+    diff.take(checkout.read(&diff)).unwrap();
+    assert_eq!(held_paths(&diff), ["notes/deploy.txt"]);
+    assert_eq!(diff.held_back()[0].why, "a private key");
+}
+
+#[test]
+fn a_changed_file_whose_rows_hold_a_key_is_held_when_it_is_read_until_a_yes() {
+    let checkout = Checkout::new();
+    checkout.write("a.txt", "one\ntwo\n");
+    let diff = diff_on();
+    diff.take(checkout.read(&diff)).unwrap();
+    let a = id_of(&diff, "a.txt").unwrap();
+    let before = diff.read(std::slice::from_ref(&a), &read_files);
+
+    checkout.write("a.txt", &format!("one\n{KEY}"));
+    let moved = diff.take(checkout.read(&diff)).unwrap();
+    assert!(moved.touched.contains(&a), "a guest with it open gets it again");
+    assert_eq!(state_of(&diff.read(std::slice::from_ref(&a), &read_files)[0]), DiffFileState::Gone, "the read held it and sent nothing of it");
+    assert_eq!(held_paths(&diff), ["a.txt"]);
+    assert!(!diff.may_send(&before[0]), "a read from before the key does not go out either");
+    diff.take(checkout.read(&diff)).unwrap();
+    assert_eq!(id_of(&diff, "a.txt"), None, "it stays held at the next read of the list");
+    let version = diff.held_back()[0].version.clone();
+    assert!(diff.show("a.txt", &version));
+    diff.take(checkout.read(&diff)).unwrap();
+    let a = id_of(&diff, "a.txt").expect("listed after the yes");
+    assert_eq!(state_of(&diff.read(&[a], &read_files)[0]), DiffFileState::Text);
+}
+
+#[test]
+fn a_file_too_large_for_one_frame_goes_as_too_big() {
+    let checkout = Checkout::new();
+    checkout.write("a.txt", "one\ntwo\n");
+    let diff = diff_on();
+    diff.take(checkout.read(&diff)).unwrap();
+    let a = id_of(&diff, "a.txt").unwrap();
+    let huge = |_: &Path, _: &DiffRange, files: &[gitdiff::ChangedFile]| -> Vec<FileDiff> {
+        let row = Row { kind: RowKind::Context, old_line: 1, new_line: 1, text: "\u{1}".repeat(3_000) };
+        let hunk = Hunk { header: "@@ -1 +1 @@".into(), rows: vec![row; 400] };
+        files.iter().map(|file| FileDiff { path: file.path.clone(), state: gitdiff::FileState::Text, version: "v".into(), hunks: vec![hunk.clone()], error: None }).collect()
+    };
+    assert_eq!(state_of(&diff.read(&[a], &huge)[0]), DiffFileState::TooBig);
+}
+
+#[test]
+fn only_a_guest_that_asked_for_the_diff_gets_its_list_and_at_most_sixteen_files_open() {
+    let checkout = Checkout::new();
+    for n in 0..20 {
+        checkout.write(&format!("f{n:02}.txt"), "x\n");
+    }
+    let diff = Arc::new(diff_on());
+    let (older, mut older_queue) = Outbox::new(64);
+    let (newer, mut newer_queue) = Outbox::new(64);
+    let (waiting, mut waiting_queue) = Outbox::new(64);
+    let endpoint = endpoint_id();
+    let allowed = |id, out| Guest { state: ShareGuestState::Allowed, lost: None, out: Some(out), ..lost_guest(id, endpoint, ShareGuestState::Allowed, 0) };
+    let requesting = Guest { state: ShareGuestState::Requesting, ..allowed(3, waiting) };
+    let mut hosted = hosted_of("sh-1", "s-1", vec![allowed(1, older), allowed(2, newer), requesting]);
+    hosted.diff = Some(diff.clone());
+    let moved = diff.take(checkout.read(&diff)).unwrap();
+    hosted.diff_moved(&moved);
+    assert!(older_queue.frames.try_recv().is_err(), "a guest that never asked for the diff is not sent it");
+
+    let ids: Vec<String> = diff.listed().unwrap().files().iter().map(|file| file.id.clone()).collect();
+    hosted.guest_opens_diff(3, &ids);
+    assert!(waiting_queue.frames.try_recv().is_err() && waiting_queue.diff_files.try_recv().is_err(), "a guest that is not let in gets nothing");
+    hosted.guest_opens_diff(2, &ids);
+    assert!(matches!(newer_queue.frames.try_recv(), Ok(Out::DiffList(_))));
+    let mut asked = Vec::new();
+    while let Ok(id) = newer_queue.diff_files.try_recv() {
+        asked.push(id);
+    }
+    assert_eq!(asked, ids[..MAX_OPEN_DIFF_FILES], "past sixteen open files the rest is not taken");
+
+    hosted.diff_moved(&moved);
+    assert!(matches!(newer_queue.frames.try_recv(), Ok(Out::DiffList(_))), "from then on it hears of each new list");
+    assert!(older_queue.frames.try_recv().is_err());
+}

@@ -370,6 +370,10 @@ pub struct ShareCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub tasks: Option<bool>,
+    /// Whether guests see the diff of the session's checkout, as `share.parts` says. Default: no.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub diff: Option<bool>,
     /// Make an invite link for several guests in place of a one-time code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[command(flatten)]
@@ -770,6 +774,15 @@ pub struct ShareView {
     /// Whether guests see the tasks of the session (`share.parts`). Absent from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<bool>,
+    /// Whether guests see the diff of the session's checkout (`share.parts`). Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<bool>,
+    /// The files of the diff held back from guests because they look like keys. `share.diff_show` shows one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff_held: Vec<ShareHeldFile>,
+    /// Why guests see no diff although it is on, such as a checkout that is not a git repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_problem: Option<String>,
     /// Who answers the agent's questions and command approvals (`share.level`). Absent for an agent that never asks (pi) and from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<CommandLevel>,
@@ -786,6 +799,17 @@ pub struct ShareView {
     /// agent never asks, or that it is still in its skip mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level_note: Option<String>,
+}
+
+/// A file of a shared diff that guests do not get until a person says yes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShareHeldFile {
+    /// Where it is in the checkout.
+    pub path: String,
+    /// Why it was held, in words for people: `its name is that of a key file`, `a private key`.
+    pub why: String,
+    /// The file as it is now, for `share.diff_show`. It changes when the file changes.
+    pub version: String,
 }
 
 /// When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person

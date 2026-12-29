@@ -579,6 +579,7 @@ fn diff_changed(state: &mut State, session: &str, fingerprint: String) {
     let previous = state.live.diff.insert(session.to_owned(), fingerprint.clone());
     if previous.is_some_and(|previous| previous != fingerprint) {
         state.hub.publish(Topic::Sessions, "diff.changed", serde_json::json!({ "machine": LOCAL, "session": session, "fingerprint": fingerprint }));
+        crate::share::diff::checkout_moved(state, session);
     }
 }
 

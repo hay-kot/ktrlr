@@ -692,6 +692,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "share.delete_comment",
     "share.send_threads",
     "share.parts",
+    "share.diff_show",
     "share.uninvite",
     "share.extend",
     "share.stop",

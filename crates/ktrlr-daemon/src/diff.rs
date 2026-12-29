@@ -122,6 +122,18 @@ fn changes(inner: &Arc<Inner>, session: &str, dir: &Path, target: &gitdiff::Targ
     Ok((changes, range))
 }
 
+/// The checkout of `session` and what changed in it against `target`, read as the diff ops read it, with their cache. Err says in words for
+/// people why there is nothing to read.
+pub(crate) fn checkout_and_changes(inner: &Arc<Inner>, session: &str, target: &gitdiff::Target) -> Result<(PathBuf, gitdiff::Changes, gitdiff::DiffRange), String> {
+    let (session, dir) = checkout(inner, session).map_err(|e| e.to_string())?;
+    let dir = dir?;
+    match changes(inner, &session, &dir, target) {
+        Ok((changes, range)) => Ok((dir, changes, range)),
+        Err(GitError::NotARepository) => Err(not_a_repository(&dir)),
+        Err(e) => Err(git_error(e).to_string()),
+    }
+}
+
 fn checkout(inner: &Arc<Inner>, reference: &str) -> Result<(String, Result<PathBuf, String>), RpcError> {
     let session = resolve(&inner.state(), reference)?;
     let folder = if session.kind == Kind::Chat {

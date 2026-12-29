@@ -227,6 +227,7 @@ impl Hosted {
             out.push(HostMsg::ChatHistory { lines });
         }
         self.tell_documents_to(&guest.open_documents, out);
+        self.tell_diff_to(&guest.open_diff, guest.reads_diff, out);
         self.tell_threads_to(guest, out);
         self.tell_tasks_to(out);
     }

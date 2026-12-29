@@ -214,6 +214,21 @@ fn uncommitted_lists_tracked_changes_and_untracked_files() {
 }
 
 #[test]
+fn an_untracked_files_diff_from_its_bytes_is_the_one_file_diffs_reads() {
+    let f = clone_of_origin();
+    write(&f.dir, "fresh/new.txt", "a\nb\nc");
+    write(&f.dir, "fresh/blob.bin", "a\0b");
+    let (changes, range) = Repo::new(&f.dir).changes(&target(Base::Uncommitted)).unwrap();
+    for path in ["fresh/new.txt", "fresh/blob.bin"] {
+        let read = Repo::new(&f.dir).file_diffs(&range, &changes.files, &[path.into()]).remove(0);
+        let bytes = std::fs::read(f.dir.join(path)).unwrap();
+        assert_eq!(gitdiff::untracked_file_diff(file(&changes, path), &bytes), read, "{path}");
+    }
+    let big = vec![b'x'; gitdiff::MAX_UNTRACKED_BYTES + 1];
+    assert_eq!(gitdiff::untracked_file_diff(file(&changes, "fresh/new.txt"), &big).state, FileState::Truncated);
+}
+
+#[test]
 fn a_rename_lists_its_old_path_and_diffs_as_a_pure_rename() {
     let f = clone_of_origin();
     git(&f.dir, &["mv", "moved.txt", "renamed.txt"]);

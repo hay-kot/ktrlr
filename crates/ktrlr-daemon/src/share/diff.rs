@@ -1,0 +1,710 @@
+//! The diff guests of a share read: the changed files of the shared session's checkout, against the same target the Code page starts on.
+//! The host makes an id per path for this share, and a guest names a file only by it. An id becomes hunks in one place, `SharedDiff::read`,
+//! when the writer of a guest's link is ready to send them, so a switch, a held file or a change between the request and that moment counts.
+//!
+//! A file that looks like a key is held back, name and all, until a person at the host says yes for the file as it is (`share.diff_show`).
+//! Every changed file is looked at by name, new ones also by their first bytes, when the list is made, and every file by all the rows and
+//! hunk headers a guest would get each time it goes out: a deletion or a context row can carry a key as well as an addition.
+//!
+//! Git runs on a thread of its own (`start_worker`) and in each guest's feed, never under the state lock.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use ::share::MAX_FRAME;
+use ::share::wire::{DiffFileRef, DiffFileState, DiffHunk, DiffRow, DiffRowKind, DiffStatus, HostMsg, MAX_DIFF_ASK, MAX_DIFF_FILES, clean_diff_path};
+use gitdiff::{Base, ChangedFile, Changes, DiffRange, FileDiff, FileState, FileStatus, Repo, RowKind, Target};
+use ktrlr_ops::agent::share::ShareGuestState;
+use tokio::sync::mpsc::{Sender, UnboundedReceiver};
+use tokio::sync::oneshot;
+
+use super::diff_keys::{holds_a_key, named_like_a_key};
+use super::gateway::Outbox;
+use super::{Hosted, Shares, changed};
+use crate::{Inner, State, lock};
+
+/// The most new files whose first bytes are looked at in one read of the list. A new file past it is held as not looked at.
+const MAX_SNIFFED: usize = 2_000;
+/// How much of a new file is looked at when the list is made.
+const SNIFF_BYTES: u64 = 64 * 1024;
+/// The entries one list frame carries, in bytes of JSON.
+const LIST_BUDGET: usize = 512 * 1024;
+/// How long one batch of files may take before the guest is told they cannot be read.
+const READ_WAIT: Duration = Duration::from_secs(20);
+/// The most open files a guest has at once, as for documents.
+pub(super) const MAX_OPEN_DIFF_FILES: usize = ::share::wire::MAX_OPEN_DOCUMENTS;
+
+const NOT_LOOKED_AT: &str = "there were too many new files to look at";
+const UNREADABLE: &str = "it could not be read to look for keys";
+
+/// What guests see: what the Code page shows first, the branch against the default branch, or the uncommitted changes when there is none.
+fn target() -> Target {
+    Target { base: Base::Branch, ..Target::default() }
+}
+
+/// What a person's yes is for: the size and modified time of a file in the checkout. A file that is not there (deleted) shows the lines of
+/// the commit it was taken from, so its version follows `head`.
+fn stamp_of(checkout: &Path, path: &str, head: &str) -> String {
+    let Ok(meta) = std::fs::symlink_metadata(checkout.join(path)) else { return format!("gone-{head}") };
+    let modified = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_nanos());
+    format!("{}-{modified}", meta.len())
+}
+
+fn is_new(file: &ChangedFile) -> bool {
+    matches!(file.status, FileStatus::Added | FileStatus::Untracked)
+}
+
+/// A file held back from guests, for the host's eyes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HeldFile {
+    pub(crate) path: String,
+    pub(crate) why: &'static str,
+    /// The file as it is now. A yes is for this; a file that changes is looked at again.
+    pub(crate) version: String,
+}
+
+/// The diff of one share. The daemon's state, the worker and the feed of each guest hold it. Its lock is never held while git runs or a
+/// file is read.
+pub(crate) struct SharedDiff {
+    session: String,
+    held: Mutex<Held>,
+    /// Asks the worker to read the list again, when a read found a key.
+    nudge: Option<mpsc::Sender<Look>>,
+    share: String,
+}
+
+#[derive(Default)]
+struct Held {
+    on: bool,
+    /// Counts the switches, so a list made before one is told from a list made after it.
+    switches: u64,
+    checkout: Option<PathBuf>,
+    range: Option<DiffRange>,
+    /// The listed files by path, as git named them.
+    files: HashMap<String, Listing>,
+    /// The id of each path that was ever listed since the last switch, so a file that comes back keeps its id.
+    ids: HashMap<String, String>,
+    by_id: HashMap<String, String>,
+    list: Option<Listed>,
+    revision: u64,
+    held_back: BTreeMap<String, HeldFile>,
+    /// The paths and versions a person said yes to.
+    shown: HashSet<(String, String)>,
+    /// What the first bytes of a new file showed, by path, with the version they were read at.
+    sniffed: HashMap<String, (String, Option<&'static str>)>,
+    /// Frames read at `revision`, for the other guests.
+    kept: HashMap<String, HostMsg>,
+    problem: Option<String>,
+}
+
+#[derive(Clone)]
+struct Listing {
+    file: ChangedFile,
+    version: Option<String>,
+}
+
+impl Listing {
+    fn mark(&self) -> impl PartialEq + '_ {
+        (&self.file, &self.version)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct Listed {
+    files: Arc<Vec<DiffFileRef>>,
+    left_out: usize,
+    pub(crate) revision: u64,
+    switches: u64,
+}
+
+#[cfg(test)]
+impl Listed {
+    pub(super) fn files(&self) -> &[DiffFileRef] {
+        &self.files
+    }
+}
+
+/// A read of the checkout, made off every lock.
+pub(super) struct Read {
+    pub(super) checkout: PathBuf,
+    pub(super) changes: Changes,
+    pub(super) range: DiffRange,
+    /// The version of each listed file, and what its first bytes showed for a new one that was looked at now.
+    pub(super) versions: HashMap<String, String>,
+    pub(super) sniffed: HashMap<String, (String, Option<&'static str>)>,
+}
+
+/// What a new read changed.
+#[derive(Default)]
+pub(super) struct Moved {
+    pub(super) list: Option<Listed>,
+    /// Ids whose file changed or went: a guest that has one open gets it again.
+    pub(super) touched: Vec<String>,
+    /// Paths that left the list or were held: the threads on them go from guests.
+    pub(super) gone: Vec<String>,
+    /// Paths whose rows may have moved: their threads are looked for again.
+    pub(super) again: Vec<String>,
+    /// The held files changed, so the host's view must be sent again.
+    pub(super) held_moved: bool,
+}
+
+fn status_of(status: FileStatus) -> DiffStatus {
+    match status {
+        FileStatus::Added | FileStatus::Untracked => DiffStatus::Added,
+        FileStatus::Modified => DiffStatus::Modified,
+        FileStatus::Deleted => DiffStatus::Deleted,
+        FileStatus::Renamed => DiffStatus::Renamed,
+        FileStatus::TypeChanged => DiffStatus::TypeChanged,
+    }
+}
+
+fn gone(id: &str, revision: u64) -> HostMsg {
+    HostMsg::DiffFile { id: id.to_owned(), revision, version: String::new(), state: DiffFileState::Gone, hunks: Vec::new() }
+}
+
+fn state_of(state: FileState) -> DiffFileState {
+    match state {
+        FileState::Text => DiffFileState::Text,
+        FileState::Binary => DiffFileState::Binary,
+        FileState::Truncated => DiffFileState::Truncated,
+        FileState::Gone => DiffFileState::Gone,
+        FileState::Unavailable | FileState::Error => DiffFileState::Unavailable,
+    }
+}
+
+fn hunks_of(diff: &FileDiff) -> Vec<DiffHunk> {
+    let kind = |kind: RowKind| match kind {
+        RowKind::Context => DiffRowKind::Context,
+        RowKind::Addition => DiffRowKind::Addition,
+        RowKind::Deletion => DiffRowKind::Deletion,
+    };
+    diff.hunks
+        .iter()
+        .map(|hunk| DiffHunk {
+            header: hunk.header.clone(),
+            rows: hunk.rows.iter().map(|row| DiffRow { kind: kind(row.kind), old: row.old_line, new: row.new_line, text: row.text.clone() }).collect(),
+        })
+        .collect()
+}
+
+/// Every line of a file that would go to a guest: the rows of each kind and the hunk headers, which git ends with a line of the file.
+fn outgoing_text(diff: &FileDiff) -> String {
+    let lines = diff.hunks.iter().flat_map(|hunk| std::iter::once(hunk.header.as_str()).chain(hunk.rows.iter().map(|row| row.text.as_str())));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// The diffs of `files`, in order: tracked ones through git, untracked ones read here without following a link at any segment.
+pub(super) fn read_files(checkout: &Path, range: &DiffRange, files: &[ChangedFile]) -> Vec<FileDiff> {
+    let tracked: Vec<ChangedFile> = files.iter().filter(|file| file.status != FileStatus::Untracked).cloned().collect();
+    let paths: Vec<String> = tracked.iter().map(|file| file.path.clone()).collect();
+    let mut read = Repo::new(checkout).file_diffs(range, &tracked, &paths).into_iter();
+    files
+        .iter()
+        .map(|file| {
+            if file.status != FileStatus::Untracked {
+                return read.next().unwrap_or_else(|| FileDiff { path: file.path.clone(), state: FileState::Gone, version: String::new(), hunks: Vec::new(), error: None });
+            }
+            let state = |state| FileDiff { path: file.path.clone(), state, version: String::new(), hunks: Vec::new(), error: None };
+            if file.binary {
+                return state(FileState::Binary);
+            }
+            match ktrlr_drive::read_in_folder(checkout, &file.path, gitdiff::MAX_UNTRACKED_BYTES as u64 + 1) {
+                Ok(bytes) => gitdiff::untracked_file_diff(file, &bytes),
+                Err(ktrlr_drive::DriveError::TooLarge { .. }) => state(FileState::Truncated),
+                Err(ktrlr_drive::DriveError::NotFound(_)) => state(FileState::Gone),
+                Err(_) => state(FileState::Unavailable),
+            }
+        })
+        .collect()
+}
+
+/// The first bytes of a new file, read without following a link at its last segment, and never from a pipe. A link in a folder above it
+/// only decides whether the file is held; nothing read here goes to a guest.
+fn sniff(checkout: &Path, path: &str) -> Option<&'static str> {
+    let full = checkout.join(path);
+    let Ok(meta) = std::fs::symlink_metadata(&full) else { return None };
+    if !meta.is_file() {
+        return None;
+    }
+    let mut head = Vec::new();
+    match std::fs::File::open(&full).and_then(|file| file.take(SNIFF_BYTES).read_to_end(&mut head)) {
+        Ok(_) => holds_a_key(&String::from_utf8_lossy(&head)),
+        Err(_) => Some(UNREADABLE),
+    }
+}
+
+impl SharedDiff {
+    pub(super) fn new(share: String, session: String, on: bool, nudge: Option<mpsc::Sender<Look>>) -> SharedDiff {
+        SharedDiff { session, share, held: Mutex::new(Held { on, ..Held::default() }), nudge }
+    }
+
+    pub(super) fn on(&self) -> bool {
+        lock(&self.held).on
+    }
+
+    pub(super) fn session(&self) -> &str {
+        &self.session
+    }
+
+    /// Off forgets every id and every yes, so an id from before a later on opens nothing. Answers whether it changed.
+    pub(super) fn switch(&self, on: bool) -> bool {
+        let mut held = lock(&self.held);
+        if held.on == on {
+            return false;
+        }
+        *held = Held { on, switches: held.switches + 1, revision: held.revision, ..Held::default() };
+        true
+    }
+
+    pub(super) fn problem(&self) -> Option<String> {
+        lock(&self.held).problem.clone()
+    }
+
+    /// Answers whether it changed.
+    pub(super) fn set_problem(&self, problem: Option<String>) -> bool {
+        let mut held = lock(&self.held);
+        let problem = problem.filter(|_| held.on);
+        std::mem::replace(&mut held.problem, problem.clone()) != problem
+    }
+
+    pub(super) fn listed(&self) -> Option<Listed> {
+        lock(&self.held).list.clone()
+    }
+
+    pub(crate) fn held_back(&self) -> Vec<HeldFile> {
+        let held = lock(&self.held);
+        if held.on { held.held_back.values().cloned().collect() } else { Vec::new() }
+    }
+
+    /// The path of listed file `id`, while the diff is on and the file is not held.
+    pub(super) fn path_of(&self, id: &str) -> Option<String> {
+        let held = lock(&self.held);
+        held.by_id.get(id).filter(|path| held.on && held.files.contains_key(*path)).cloned()
+    }
+
+    fn knows(&self, id: &str) -> bool {
+        self.path_of(id).is_some()
+    }
+
+    /// A person said yes to `path` as it is at `version`. Answers whether that was the file held now: a yes for a version
+    /// that changed is a yes to nothing.
+    pub(super) fn show(&self, path: &str, version: &str) -> bool {
+        let mut held = lock(&self.held);
+        if !held.on || held.held_back.get(path).is_none_or(|file| file.version != version) {
+            return false;
+        }
+        held.shown.insert((path.to_owned(), version.to_owned()));
+        true
+    }
+
+    /// The new files whose first bytes must be looked at for `changes`: those not looked at in this version yet, at most `MAX_SNIFFED`.
+    fn to_sniff(&self, changes: &Changes, versions: &HashMap<String, String>) -> Vec<String> {
+        let held = lock(&self.held);
+        let fresh = |file: &&ChangedFile| held.sniffed.get(&file.path).is_none_or(|(at, _)| Some(at) != versions.get(&file.path));
+        changes.files.iter().filter(|file| is_new(file)).filter(fresh).map(|file| file.path.clone()).collect()
+    }
+
+    /// Takes in a new read. None while the diff is off.
+    pub(super) fn take(&self, read: Read) -> Option<Moved> {
+        let mut held = lock(&self.held);
+        if !held.on {
+            return None;
+        }
+        let held = &mut *held;
+        held.checkout = Some(read.checkout);
+        held.range = Some(read.range);
+        held.sniffed.extend(read.sniffed);
+        let mut moved = Moved::default();
+        let mut files = HashMap::new();
+        let mut held_back = BTreeMap::new();
+        let mut listed = Vec::new();
+        let mut left_out = 0;
+        let mut sniffed_count = 0;
+        for file in read.changes.files {
+            let Some(path) = clean_diff_path(&file.path) else {
+                left_out += 1;
+                continue;
+            };
+            let version = read.versions.get(&path).cloned();
+            let shown = |held: &Held| version.as_ref().is_some_and(|version| held.shown.contains(&(path.clone(), version.clone())));
+            let named = || named_like_a_key(&path, file.old_path.as_deref());
+            let held_before = held.held_back.get(&path).filter(|before| Some(&before.version) == version.as_ref()).map(|before| before.why);
+            let why = if shown(held) {
+                None
+            } else if let Some(why) = held_before.or_else(named) {
+                Some(why)
+            } else if is_new(&file) {
+                sniffed_count += 1;
+                match held.sniffed.get(&path) {
+                    Some((at, found)) if Some(at) == version.as_ref() => *found,
+                    _ if sniffed_count > MAX_SNIFFED => Some(NOT_LOOKED_AT),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                held_back.insert(path.clone(), HeldFile { path, why, version: version.unwrap_or_default() });
+                continue;
+            }
+            if listed.len() >= MAX_DIFF_FILES {
+                left_out += 1;
+                continue;
+            }
+            let id = held.ids.entry(path.clone()).or_insert_with_key(|_| free_id(&held.by_id)).clone();
+            held.by_id.insert(id.clone(), path.clone());
+            let entry =
+                DiffFileRef { id, path: path.clone(), old_path: file.old_path.clone(), status: status_of(file.status), additions: file.additions, deletions: file.deletions, binary: file.binary };
+            if let Some(entry) = entry.cleaned() {
+                listed.push(entry);
+                files.insert(path, Listing { file, version });
+            } else {
+                left_out += 1;
+            }
+        }
+        for (path, before) in &held.files {
+            match files.get(path) {
+                None => {
+                    moved.gone.push(path.clone());
+                    moved.touched.extend(held.ids.get(path).cloned());
+                }
+                Some(now) if now.mark() != before.mark() => {
+                    moved.again.push(path.clone());
+                    moved.touched.extend(held.ids.get(path).cloned());
+                }
+                Some(_) => {}
+            }
+        }
+        moved.again.extend(files.keys().filter(|path| !held.files.contains_key(*path)).cloned());
+        moved.held_moved = held.held_back != held_back;
+        held.held_back = held_back;
+        let changed = held.list.as_ref().is_none_or(|list| list.files.as_slice() != listed.as_slice() || list.left_out != left_out) || !moved.touched.is_empty();
+        held.files = files;
+        if changed {
+            held.revision += 1;
+            held.kept.clear();
+            let list = Listed { files: Arc::new(listed), left_out, revision: held.revision, switches: held.switches };
+            held.list = Some(list.clone());
+            moved.list = Some(list);
+        }
+        Some(moved)
+    }
+
+    /// The frames of `ids` as a guest may read them now, one per id. `read_files` runs git, or a test's stand-in. A file whose added
+    /// rows hold a key is held there and then, and its reader is told it is gone. Blocks: call it where that is fine.
+    pub(super) fn read(&self, ids: &[String], read_files: &dyn Fn(&Path, &DiffRange, &[ChangedFile]) -> Vec<FileDiff>) -> Vec<HostMsg> {
+        let (checkout, range, revision, mut out, to_read) = {
+            let held = lock(&self.held);
+            let Some((checkout, range)) = held.checkout.clone().zip(held.range.clone()).filter(|_| held.on) else {
+                return ids.iter().map(|id| gone(id, held.revision)).collect();
+            };
+            let mut out: Vec<Option<HostMsg>> = vec![None; ids.len()];
+            let mut to_read = Vec::new();
+            for (at, id) in ids.iter().enumerate() {
+                match held.by_id.get(id).and_then(|path| held.files.get(path)) {
+                    None => out[at] = Some(gone(id, held.revision)),
+                    Some(listing) => match held.kept.get(&listing.file.path) {
+                        Some(kept) => out[at] = Some(kept.clone()),
+                        None => to_read.push((at, listing.clone())),
+                    },
+                }
+            }
+            (checkout, range, held.revision, out, to_read)
+        };
+        let files: Vec<ChangedFile> = to_read.iter().map(|(_, listing)| listing.file.clone()).collect();
+        let diffs = if files.is_empty() { Vec::new() } else { read_files(&checkout, &range, &files) };
+        let mut found_a_key = false;
+        {
+            let mut held = lock(&self.held);
+            for ((at, listing), diff) in to_read.into_iter().zip(diffs) {
+                let id = &ids[at];
+                let path = &listing.file.path;
+                let version = listing.version.clone().unwrap_or_default();
+                let still = held.on && held.revision == revision && held.by_id.get(id) == Some(path);
+                let shown = held.shown.contains(&(path.clone(), version.clone()));
+                let why = if shown { None } else { holds_a_key(&outgoing_text(&diff)) };
+                if let Some(why) = why.filter(|_| still) {
+                    held.files.remove(path);
+                    held.held_back.insert(path.clone(), HeldFile { path: path.clone(), why, version });
+                    found_a_key = true;
+                    out[at] = Some(gone(id, revision));
+                    continue;
+                }
+                if !still {
+                    out[at] = Some(gone(id, held.revision));
+                    continue;
+                }
+                let msg = HostMsg::DiffFile { id: id.clone(), revision, version: diff.version.clone(), state: state_of(diff.state), hunks: hunks_of(&diff) };
+                // JSON writes some characters as six bytes, so a patch under git's limits can still pass the frame.
+                let msg = if serde_json::to_vec(&msg).is_ok_and(|frame| frame.len() <= MAX_FRAME as usize) {
+                    msg
+                } else {
+                    HostMsg::DiffFile { id: id.clone(), revision, version: String::new(), state: DiffFileState::TooBig, hunks: Vec::new() }
+                };
+                held.kept.insert(path.clone(), msg.clone());
+                out[at] = Some(msg);
+            }
+        }
+        if found_a_key && let Some(nudge) = &self.nudge {
+            let _ = nudge.send(Look::Share(self.share.clone()));
+        }
+        out.into_iter().flatten().collect()
+    }
+
+    /// The rows of listed `path` as they are now, for a thread. Blocks.
+    /// Whether `listed`, queued a while ago, may still go out.
+    pub(super) fn may_list(&self, listed: &Listed) -> bool {
+        let held = lock(&self.held);
+        held.on && held.switches == listed.switches
+    }
+
+    /// Whether `msg`, read a moment ago, may still go out: hunks only while their file is listed and not held, and nothing once the diff is off.
+    pub(super) fn may_send(&self, msg: &HostMsg) -> bool {
+        let held = lock(&self.held);
+        match msg {
+            HostMsg::DiffFile { id, state: DiffFileState::Gone, .. } => held.on && !id.is_empty(),
+            HostMsg::DiffFile { id, .. } => held.on && held.by_id.get(id).is_some_and(|path| held.files.contains_key(path)),
+            _ => true,
+        }
+    }
+}
+
+fn free_id(taken: &HashMap<String, String>) -> String {
+    loop {
+        let id = ktrlr_kernel::random_id("f-");
+        if !taken.contains_key(&id) {
+            return id;
+        }
+    }
+}
+
+/// The list as frames that each stay under `LIST_BUDGET`. An empty list is one frame.
+pub(super) fn list_frames(listed: &Listed) -> Vec<HostMsg> {
+    let total = listed.files.len();
+    let mut frames = Vec::new();
+    let (mut part, mut from, mut size) = (Vec::new(), 0, 0);
+    for (at, file) in listed.files.iter().enumerate() {
+        let bytes = serde_json::to_vec(file).map_or(0, |json| json.len());
+        if !part.is_empty() && size + bytes > LIST_BUDGET {
+            frames.push(HostMsg::DiffFiles { revision: listed.revision, from, total, files: std::mem::take(&mut part), left_out: listed.left_out });
+            (from, size) = (at, 0);
+        }
+        size += bytes;
+        part.push(file.clone());
+    }
+    frames.push(HostMsg::DiffFiles { revision: listed.revision, from, total, files: part, left_out: listed.left_out });
+    frames
+}
+
+/// Files that were read for the writer. The next batch is read once `sent` is dropped, so one batch per guest is under way.
+pub(super) struct ReadFiles {
+    pub(super) msgs: Vec<HostMsg>,
+    pub(super) sent: oneshot::Sender<()>,
+}
+
+/// Reads what `asked` names for one guest, up to `MAX_DIFF_ASK` files at a time, and hands them to the guest's writer. An id leaves
+/// `waiting` before its read, so a change during the read has it sent again.
+pub(super) async fn feed(diff: Arc<SharedDiff>, mut asked: UnboundedReceiver<String>, waiting: Arc<Mutex<HashSet<String>>>, to_writer: Sender<ReadFiles>) {
+    let mut due: VecDeque<String> = VecDeque::new();
+    loop {
+        if due.is_empty() {
+            tokio::select! {
+                id = asked.recv() => match id {
+                    Some(id) => due.push_back(id),
+                    None => return,
+                },
+                () = to_writer.closed() => return,
+            }
+        }
+        while let Ok(id) = asked.try_recv() {
+            due.push_back(id);
+        }
+        let ids: Vec<String> = due.drain(..due.len().min(MAX_DIFF_ASK)).collect();
+        {
+            let mut waiting = lock(&waiting);
+            ids.iter().for_each(|id| {
+                waiting.remove(id);
+            });
+        }
+        let work = tokio::task::spawn_blocking({
+            let (diff, ids) = (diff.clone(), ids.clone());
+            move || diff.read(&ids, &read_files)
+        });
+        let msgs = match tokio::time::timeout(READ_WAIT, work).await {
+            Ok(Ok(msgs)) => msgs,
+            _ => ids.iter().map(|id| HostMsg::DiffFile { id: id.clone(), revision: 0, version: String::new(), state: DiffFileState::Unavailable, hunks: Vec::new() }).collect(),
+        };
+        let (sent, done) = oneshot::channel();
+        if to_writer.send(ReadFiles { msgs, sent }).await.is_err() {
+            return;
+        }
+        let _ = done.await;
+    }
+}
+
+impl Hosted {
+    pub(super) fn shows_diff(&self) -> bool {
+        self.diff.as_ref().is_some_and(|diff| diff.on())
+    }
+
+    /// The list and what the guest has open, for a guest that was let in, came back or fell behind and reads the diff.
+    pub(super) fn tell_diff_to(&self, open: &[String], reads: bool, out: &Outbox) {
+        if !reads {
+            return;
+        }
+        if let Some(listed) = self.diff.as_ref().filter(|diff| diff.on()).and_then(|diff| diff.listed()) {
+            out.push_diff_list(listed);
+            out.push_diff_files(open);
+        }
+    }
+
+    /// Guest `guest` shows `ids`. Ignored, and the link stays, for a guest that is not let in and while the diff is off: a switch
+    /// can cross the request. The first such frame is how the host learns that this guest reads the diff, so it gets the list from then on.
+    /// An id this share does not list gets the answer of a file that went. Past `MAX_OPEN_DIFF_FILES` the rest is not taken.
+    pub(super) fn guest_opens_diff(&mut self, guest: u8, ids: &[String]) {
+        let Some(diff) = self.diff.clone().filter(|diff| diff.on()) else { return };
+        let Some(guest) = self.guests.iter_mut().find(|g| g.id == guest && g.state == ShareGuestState::Allowed) else { return };
+        let Some(out) = guest.out.as_ref() else { return };
+        if !std::mem::replace(&mut guest.reads_diff, true)
+            && let Some(listed) = diff.listed()
+        {
+            out.push_diff_list(listed);
+        }
+        let revision = diff.listed().map_or(0, |listed| listed.revision);
+        let mut asked = Vec::new();
+        for id in ids {
+            if !diff.knows(id) {
+                out.push(gone(id, revision));
+                continue;
+            }
+            if !guest.open_diff.contains(id) {
+                if guest.open_diff.len() >= MAX_OPEN_DIFF_FILES {
+                    continue;
+                }
+                guest.open_diff.push(id.clone());
+            }
+            asked.push(id.clone());
+        }
+        out.push_diff_files(&asked);
+    }
+
+    pub(super) fn guest_closes_diff(&mut self, guest: u8, ids: &[String]) {
+        if let Some(guest) = self.guests.iter_mut().find(|g| g.id == guest) {
+            guest.open_diff.retain(|open| !ids.contains(open));
+        }
+    }
+
+    /// Switches the diff for every guest at once. Answers whether that changed anything.
+    pub(super) fn switch_diff(&mut self, on: bool) -> bool {
+        if !self.diff.as_ref().is_some_and(|diff| diff.switch(on)) {
+            return false;
+        }
+        let about = self.about();
+        for guest in &mut self.guests {
+            guest.open_diff.clear();
+            if let Some(out) = guest.out.as_ref().filter(|_| guest.state == ShareGuestState::Allowed) {
+                out.push(about.clone());
+            }
+        }
+        self.write_sends_again(crate::share::thread_requests::wall_clock());
+        true
+    }
+
+    /// The guests that read the diff hear of what a new read found.
+    pub(super) fn diff_moved(&mut self, moved: &Moved) {
+        let Some(diff) = self.diff.clone() else { return };
+        for guest in self.guests.iter_mut().filter(|g| g.state == ShareGuestState::Allowed && g.reads_diff) {
+            let Some(out) = &guest.out else { continue };
+            if let Some(listed) = &moved.list {
+                out.push_diff_list(listed.clone());
+            }
+            guest.open_diff.retain(|id| diff.knows(id));
+            let again: Vec<String> = moved.touched.iter().filter(|id| guest.open_diff.contains(id)).cloned().collect();
+            out.push_diff_files(&again);
+        }
+    }
+}
+
+/// Whose diff to read again.
+pub(crate) enum Look {
+    Share(String),
+    Session(String),
+}
+
+impl Shares {
+    pub(super) fn look_at_diff(&self, look: Look) {
+        if let Some(tx) = self.diff_tx.as_ref() {
+            let _ = tx.send(look);
+        }
+    }
+
+    pub(super) fn diff_nudge(&self) -> Option<mpsc::Sender<Look>> {
+        self.diff_tx.clone()
+    }
+
+    fn shares_to_read(&self, asked: &[Look]) -> Vec<String> {
+        let wants = |hosted: &Hosted, look: &Look| match look {
+            Look::Share(id) => hosted.id == *id,
+            Look::Session(session) => hosted.session == *session,
+        };
+        self.hosted.values().filter(|hosted| hosted.ended.is_none() && hosted.shows_diff() && asked.iter().any(|look| wants(hosted, look))).map(|hosted| hosted.id.clone()).collect()
+    }
+}
+
+/// The checkout of `session` moved: its shares read their diff again. Called where `diff.changed` goes out.
+pub(crate) fn checkout_moved(state: &State, session: &str) {
+    if state.shares.hosted.values().any(|hosted| hosted.session == session && hosted.shows_diff()) {
+        state.shares.look_at_diff(Look::Session(session.to_owned()));
+    }
+}
+
+/// Starts the thread that reads the diff of each share. It ends when the daemon drops its sender (`shutdown`).
+pub(super) fn start_worker(inner: &Arc<Inner>, looks: mpsc::Receiver<Look>) {
+    let reach = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new().name("share-diff".into()).spawn(move || {
+        while let Ok(first) = looks.recv() {
+            let asked: Vec<Look> = std::iter::once(first).chain(looks.try_iter()).collect();
+            let Some(inner) = reach.upgrade() else { return };
+            let shares = inner.state().shares.shares_to_read(&asked);
+            for share in shares {
+                read_share(&inner, &share);
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("cannot start the share diff thread: {e}");
+    }
+}
+
+/// What `take` needs of a checkout, read off every lock: the version of each file and the first bytes of the new ones not looked at yet.
+pub(super) fn read_of(diff: &SharedDiff, checkout: PathBuf, changes: Changes, range: DiffRange) -> Read {
+    let versions: HashMap<String, String> = changes.files.iter().map(|file| (file.path.clone(), stamp_of(&checkout, &file.path, &changes.head))).collect();
+    let sniffed = diff.to_sniff(&changes, &versions).into_iter().take(MAX_SNIFFED).filter_map(|path| Some((path.clone(), (versions.get(&path)?.clone(), sniff(&checkout, &path))))).collect();
+    Read { checkout, changes, range, versions, sniffed }
+}
+
+fn read_share(inner: &Arc<Inner>, share: &str) {
+    let diff = inner.state().shares.hosted.get(share).and_then(|hosted| hosted.diff.clone());
+    let Some(diff) = diff else { return };
+    let read = crate::diff::checkout_and_changes(inner, diff.session(), &target()).map(|(checkout, changes, range)| read_of(&diff, checkout, changes, range));
+    let mut state = inner.state();
+    let problem = read.as_ref().err().cloned();
+    let mut moved_share = diff.set_problem(problem);
+    if let Ok(read) = read
+        && let Some(moved) = diff.take(read)
+        && let Some(hosted) = state.shares.hosted.get_mut(share)
+    {
+        hosted.diff_moved(&moved);
+        moved_share |= moved.held_moved;
+    }
+    if moved_share {
+        changed(&mut state, vec![share.to_owned()]);
+    }
+}
+
+#[cfg(test)]
+#[path = "diff_tests.rs"]
+mod tests;

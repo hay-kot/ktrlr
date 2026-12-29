@@ -29,8 +29,8 @@ const SECRET_NAMES: &[&str] = &["password", "passwd", "secret", "token", "api_ke
 /// Values that stand in for a secret in examples.
 const PLACEHOLDERS: &[&str] = &["xxx", "***", "<", "${", "$(", "redacted", "changeme", "example", "placeholder", "your_", "your-"];
 
-/// The kind of secret `text` seems to hold, or None.
-pub fn suspect(text: &str) -> Option<&'static str> {
+/// The kind of key `text` holds by the strong rules alone: a private key block, a token of a known issuer, a JSON web token. None otherwise.
+pub fn known_secret(text: &str) -> Option<&'static str> {
     if text.contains("-----BEGIN") && text.contains("PRIVATE KEY") {
         return Some("a private key");
     }
@@ -46,6 +46,16 @@ pub fn suspect(text: &str) -> Option<&'static str> {
         if is_jwt(word) {
             return Some("a JSON web token");
         }
+    }
+    None
+}
+
+/// The kind of secret `text` seems to hold, or None.
+pub fn suspect(text: &str) -> Option<&'static str> {
+    if let Some(kind) = known_secret(text) {
+        return Some(kind);
+    }
+    for word in words(text) {
         if looks_random(word) {
             return Some("a long random string");
         }
@@ -103,7 +113,17 @@ fn assignment(text: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::suspect;
+    use super::{known_secret, suspect};
+
+    #[test]
+    fn known_secret_finds_only_the_strong_rules() {
+        assert_eq!(known_secret("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----"), Some("a private key"));
+        assert_eq!(known_secret("use ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789 for CI"), Some("a GitHub token"));
+        assert_eq!(known_secret("auth eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"), Some("a JSON web token"));
+        assert_eq!(known_secret("blob Zk3pQ9xLm2Vb7Rt5Ws8Yh1Jc4Nd6Fg0Ka"), None);
+        assert_eq!(known_secret("password = hunter2hunter2"), None);
+        assert!(suspect("password=hunter2hunter2").is_some());
+    }
 
     #[test]
     fn tokens_keys_and_assignments_are_suspects() {

@@ -8315,6 +8315,17 @@ fn two_machines_share_parts() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_share_diff_show() {
+    let (c, _server, made) = shared_on_the_remote();
+    let id = made["id"].as_str().unwrap();
+    let as_agent = c.f.machines.local.run_as("s-caller", &["share", "diff_show", id, ".env", "--version", "1-2"]);
+    assert!(!as_agent.status.success() && stderr(&as_agent).contains("only a person at the host"), "the hub refuses an agent's call before it forwards it: {}", stderr(&as_agent));
+    let off = c.f.machines.local.run(&["share", "diff_show", id, ".env", "--version", "1-2"]);
+    assert!(!off.status.success() && stderr(&off).contains("does not show its diff"), "the remote answered for its share: {}", stderr(&off));
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_share_joined_documents() {
     let (c, _server, started) = remote_joining();
     let id = started["id"].as_str().unwrap();

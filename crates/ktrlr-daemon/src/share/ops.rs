@@ -14,7 +14,7 @@ use ktrlr_ops::agent::share::{
     ShareSetRole, ShareSettings, ShareSettingsIn, ShareSettingsOut, ShareShow, ShareState, ShareStop, ShareTyping, ShareTypingIn, ShareTypingOut, ShareUninvite, ShareView, ShareWithdraw,
 };
 use ktrlr_ops::agent::share_commands::{ShareAnswer, ShareLevel};
-use ktrlr_ops::agent::share_documents::{ShareJoinedDocument, ShareJoinedDocuments, ShareParts};
+use ktrlr_ops::agent::share_documents::{ShareDiffShow, ShareJoinedDocument, ShareJoinedDocuments, ShareParts};
 use ktrlr_ops::agent::share_tasks::ShareJoinedTasks;
 use ktrlr_ops::agent::share_threads::{ShareComment, ShareDeleteComment, ShareEditComment, ShareJoinedThread, ShareJoinedThreads, ShareReply, ShareResolve, ShareSendThreads, ShareThreads};
 use ktrlr_ops::core::machines::LOCAL;
@@ -86,6 +86,7 @@ pub fn share_handlers(router: &mut Router) {
     router.bind::<ShareLink>(|ctx, input| link_text(ctx.state, &input));
     router.bind_free::<ShareSetRole>(|inner, caller, input| set_role(inner, caller, &input));
     router.bind::<ShareParts>(|ctx, input| parts::set_parts(ctx.state, ctx.caller, &input));
+    router.bind::<ShareDiffShow>(|ctx, input| parts::show_held(ctx.state, ctx.caller, &input));
     router.bind::<ShareJoinedDocuments>(|ctx, input| joined_documents::list(ctx.state, &input.joined));
     router.bind_free::<ShareJoinedThreads>(|inner, _, input| joined_threads::read(inner, &input));
     router.bind_free::<ShareJoinedThread>(|inner, _, input| joined_threads::act(inner, &input));
@@ -301,6 +302,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
     let documents = project.map(|project| Arc::new(documents::SharedDocuments::new(project, input.documents == Some(true))));
     let tasks = Arc::new(super::tasks::SharedTasks::default());
     tasks.switch(input.tasks == Some(true));
+    let diff = Arc::new(super::diff::SharedDiff::new(id.clone(), conversation.session.clone(), input.diff == Some(true), state.shares.diff_nudge()));
     state.shares.hosted.insert(
         id.clone(),
         Hosted {
@@ -344,6 +346,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             tasks,
             chat_count: 0,
             documents,
+            diff: Some(diff),
             commands: super::answers::Commands::default(),
             threads: Arc::default(),
             thread_rates: std::collections::HashMap::new(),
@@ -355,6 +358,7 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
         },
     );
     state.shares.look_at_documents(documents::Look::Share(id.clone()));
+    state.shares.look_at_diff(super::diff::Look::Share(id.clone()));
     super::tasks::tasks_changed(&mut state, &[]);
     publish_all(&mut state, [id.clone()]);
     let view = state.shares.view(&id).ok_or_else(|| not_found(&id));

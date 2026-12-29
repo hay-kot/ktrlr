@@ -26,7 +26,8 @@ impl Hosted {
     pub(super) fn about(&self) -> HostMsg {
         let documents = self.shows_documents().then_some(SharePart::Documents);
         let tasks = self.tasks.on().then_some(SharePart::Tasks);
-        HostMsg::About { session: self.session_name.clone(), parts: PARTS.into_iter().chain(documents).chain(tasks).collect() }
+        let diff = self.shows_diff().then_some(SharePart::Diff);
+        HostMsg::About { session: self.session_name.clone(), parts: PARTS.into_iter().chain(documents).chain(tasks).chain(diff).collect() }
     }
 
     pub(super) fn rename(&mut self, name: &str) {

@@ -24,6 +24,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
 
 use super::Source;
+use super::diff;
 use super::documents::{self, Listed, SharedDocuments, list_frames};
 use super::images::{ImageCache, LinkImages, NOT_AVAILABLE, prepare};
 use super::proposals::words_of;
@@ -182,6 +183,17 @@ pub(crate) enum Report {
         guest: u8,
         id: String,
     },
+    /// The guest opens files of the diff by the ids the host gave it, or closes them, by the same rule.
+    OpenDiffFiles {
+        share: String,
+        guest: u8,
+        ids: Vec<String>,
+    },
+    CloseDiffFiles {
+        share: String,
+        guest: u8,
+        ids: Vec<String>,
+    },
     /// The guest takes a proposal of its own back.
     Withdraw {
         share: String,
@@ -319,6 +331,8 @@ pub(crate) enum Out {
     },
     /// The list of documents, cut into frames by the writer too.
     Documents(Listed),
+    /// The list of the diff's files, by the same rule.
+    DiffList(diff::Listed),
     /// Frames about the tasks, which the writer reads when each one's turn comes.
     Tasks(Arc<SharedTasks>, Vec<TaskFrame>),
     /// The threads on a document from the given one on, which the writer reads when their turn comes.
@@ -359,6 +373,9 @@ pub(crate) struct Outbox {
     /// that asks and does not read costs no more than its ids.
     documents: mpsc::UnboundedSender<String>,
     documents_waiting: Arc<Mutex<HashSet<String>>>,
+    /// Files of the diff to read and send, by id, by the rule of `documents`.
+    diff_files: mpsc::UnboundedSender<String>,
+    diff_waiting: Arc<Mutex<HashSet<String>>>,
     /// The documents whose threads are queued, so a guest that opens one again and again has one list wait.
     threads_waiting: Arc<Mutex<HashSet<String>>>,
     last: Option<oneshot::Sender<Option<HostMsg>>>,
@@ -375,6 +392,8 @@ pub(crate) struct Queue {
     queued: Arc<Mutex<HashSet<String>>>,
     pub(crate) documents: mpsc::UnboundedReceiver<String>,
     documents_waiting: Arc<Mutex<HashSet<String>>>,
+    pub(crate) diff_files: mpsc::UnboundedReceiver<String>,
+    diff_waiting: Arc<Mutex<HashSet<String>>>,
     threads_waiting: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -398,6 +417,8 @@ impl Outbox {
         let queued = Arc::<Mutex<HashSet<String>>>::default();
         let (documents, asked) = mpsc::unbounded_channel();
         let documents_waiting = Arc::<Mutex<HashSet<String>>>::default();
+        let (diff_files, diff_asked) = mpsc::unbounded_channel();
+        let diff_waiting = Arc::<Mutex<HashSet<String>>>::default();
         let threads_waiting = Arc::<Mutex<HashSet<String>>>::default();
         let outbox = Outbox {
             frames,
@@ -406,11 +427,13 @@ impl Outbox {
             queued: queued.clone(),
             documents,
             documents_waiting: documents_waiting.clone(),
+            diff_files,
+            diff_waiting: diff_waiting.clone(),
             threads_waiting: threads_waiting.clone(),
             last: Some(last),
             link: None,
         };
-        (outbox, Queue { frames: rx, last: final_frame, behind, images: images_rx, queued, documents: asked, documents_waiting, threads_waiting })
+        (outbox, Queue { frames: rx, last: final_frame, behind, images: images_rx, queued, documents: asked, documents_waiting, diff_files: diff_asked, diff_waiting, threads_waiting })
     }
 
     fn queue(&self, out: Out) {
@@ -435,6 +458,20 @@ impl Outbox {
     pub(crate) fn push_document(&self, id: &str) {
         if crate::lock(&self.documents_waiting).insert(id.to_owned()) {
             let _ = self.documents.send(id.to_owned());
+        }
+    }
+
+    pub(crate) fn push_diff_list(&self, listed: diff::Listed) {
+        self.queue(Out::DiffList(listed));
+    }
+
+    /// Has the writer read and send files `ids` of the diff, by the rule of `push_document`.
+    pub(crate) fn push_diff_files(&self, ids: &[String]) {
+        let mut waiting = crate::lock(&self.diff_waiting);
+        for id in ids {
+            if waiting.insert(id.clone()) {
+                let _ = self.diff_files.send(id.clone());
+            }
         }
     }
 
@@ -490,11 +527,12 @@ pub(crate) fn serve(
     timing: Timing,
     images: Arc<ImageCache>,
     documents: Option<Arc<SharedDocuments>>,
+    diff: Option<Arc<diff::SharedDiff>>,
 ) -> Outbox {
     let (mut outbox, queue) = Outbox::new(GUEST_QUEUE);
     outbox.link = Some(link.handle.clone());
     let GuestLink { handle, writer, reader } = link;
-    runtime.spawn(write_loop(writer, handle.clone(), queue, reports.clone(), share.to_owned(), guest, timing, images, documents, guard.clone()));
+    runtime.spawn(write_loop(writer, handle.clone(), queue, reports.clone(), share.to_owned(), guest, timing, images, documents, diff, guard.clone()));
     runtime.spawn(read_loop(reader, handle, reports, share.to_owned(), guest, timing, guard));
     outbox
 }
@@ -545,6 +583,7 @@ fn frames_of(out: Out, documents: Option<&SharedDocuments>, threads_waiting: &Mu
         Out::Msg(msg) => vec![Due::Msg(msg)],
         Out::Snapshot { rows, status } => snapshot_frames(rows, status).into_iter().map(Due::Msg).collect(),
         Out::Documents(listed) => list_frames(&listed).into_iter().map(Due::Msg).collect(),
+        Out::DiffList(listed) => diff::list_frames(&listed).into_iter().map(Due::Msg).collect(),
         Out::Tasks(tasks, frames) => frames.into_iter().map(|frame| Due::Tasks(tasks.clone(), frame)).collect(),
     }
 }
@@ -573,6 +612,7 @@ async fn write_loop(
     timing: Timing,
     cache: Arc<ImageCache>,
     documents: Option<Arc<SharedDocuments>>,
+    diff: Option<Arc<diff::SharedDiff>>,
     _guard: Guard,
 ) {
     let mut finished: Option<Option<HostMsg>> = None;
@@ -597,12 +637,20 @@ async fn write_loop(
         let asked = std::mem::replace(&mut queue.documents, mpsc::unbounded_channel().1);
         tokio::spawn(documents::feed(documents, asked, queue.documents_waiting.clone(), read_tx));
     }
+    let (diff_tx, mut diff_read) = mpsc::channel(1);
+    if let Some(diff) = diff.clone() {
+        let asked = std::mem::replace(&mut queue.diff_files, mpsc::unbounded_channel().1);
+        tokio::spawn(diff::feed(diff, asked, queue.diff_waiting.clone(), diff_tx));
+    }
     let mut document_under_way: Option<oneshot::Sender<()>> = None;
+    let mut diff_under_way: Option<oneshot::Sender<()>> = None;
     // The list its frames were cut from last.
     let mut listing: Option<Listed> = None;
+    let mut diff_listing: Option<diff::Listed> = None;
     'frames: loop {
         // What the last round sent is out, so the next document may be read.
         drop(document_under_way.take());
+        drop(diff_under_way.take());
         // Frames first: an image never goes ahead of a row or a snapshot queued before it, and a snapshot's images wait for all its frames.
         let due = tokio::select! {
             biased;
@@ -615,6 +663,9 @@ async fn write_loop(
                     if let Out::Documents(listed) = &out {
                         listing = Some(listed.clone());
                     }
+                    if let Out::DiffList(listed) = &out {
+                        diff_listing = Some(listed.clone());
+                    }
                     frames_of(out, documents.as_deref(), &queue.threads_waiting)
                 }
                 None => break 'frames,
@@ -623,6 +674,10 @@ async fn write_loop(
                 document_under_way = Some(sent);
                 // The documents can go off between the read and this moment.
                 if documents.as_ref().is_some_and(|documents| documents.may_send(&msg)) { vec![Due::Msg(msg)] } else { Vec::new() }
+            }
+            Some(diff::ReadFiles { msgs, sent }) = diff_read.recv() => {
+                diff_under_way = Some(sent);
+                msgs.into_iter().map(Due::Msg).collect()
             }
             Some((id, outcome)) = prepared.recv() => vec![Due::Msg(link_images.finish(&cache, id, outcome))],
             image = queue.images.recv() => match image {
@@ -639,6 +694,14 @@ async fn write_loop(
             let may_list = || documents.as_ref().zip(listing.as_ref()).is_some_and(|(documents, listing)| documents.may_list(listing));
             if matches!(msg, HostMsg::Documents { .. }) && !may_list() {
                 break;
+            }
+            // The diff can go off, and a file be held, between the read or the queue and this moment.
+            let may_list_diff = || diff.as_ref().zip(diff_listing.as_ref()).is_some_and(|(diff, listing)| diff.may_list(listing));
+            if matches!(msg, HostMsg::DiffFiles { .. }) && !may_list_diff() {
+                break;
+            }
+            if matches!(msg, HostMsg::DiffFile { .. }) && !diff.as_ref().is_some_and(|diff| diff.may_send(&msg)) {
+                continue;
             }
             if !documents.as_ref().is_none_or(|documents| documents.may_send_threads(&msg)) {
                 continue;
@@ -748,11 +811,13 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
     // Documents have a budget of their own, so a guest that reads many cannot use up what chat and typing need.
     let mut document_budget = Budget::new(timing);
     let mut thread_budget = Budget::new(timing);
+    let mut diff_budget = Budget::new(timing);
     loop {
         let broke = match reader.recv::<GuestMsg>().await {
             Ok(msg) => {
                 let budget = match &msg {
                     GuestMsg::OpenDocument { .. } | GuestMsg::CloseDocument { .. } => &mut document_budget,
+                    GuestMsg::OpenDiffFiles { .. } | GuestMsg::CloseDiffFiles { .. } => &mut diff_budget,
                     msg if msg.thread_request().is_some() => &mut thread_budget,
                     _ => &mut budget,
                 };
@@ -761,7 +826,15 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
                 } else {
                     match msg {
                         GuestMsg::Hello { .. } => true,
-                        GuestMsg::OpenDiffFiles { .. } | GuestMsg::CloseDiffFiles { .. } | GuestMsg::StartDiffThread { .. } | GuestMsg::SendDiffThreads { .. } => true,
+                        GuestMsg::StartDiffThread { .. } | GuestMsg::SendDiffThreads { .. } => true,
+                        GuestMsg::OpenDiffFiles { ids } => {
+                            report_in_order(&reports, Report::OpenDiffFiles { share: share.clone(), guest, ids }).await;
+                            continue;
+                        }
+                        GuestMsg::CloseDiffFiles { ids } => {
+                            report_in_order(&reports, Report::CloseDiffFiles { share: share.clone(), guest, ids }).await;
+                            continue;
+                        }
                         GuestMsg::Propose { id, text } => {
                             report_in_order(&reports, Report::Propose { share: share.clone(), guest, id, text }).await;
                             continue;
@@ -1335,7 +1408,7 @@ mod tests {
     fn start(rt: &ShareRuntime, wired: &mut Wired, timing: Timing) -> (Outbox, std::sync::mpsc::Receiver<Report>, mpsc::Receiver<()>) {
         let (reports, received) = std::sync::mpsc::sync_channel(REPORTS);
         let (guard, drained) = mpsc::channel(1);
-        (serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, timing, Arc::default(), None), received, drained)
+        (serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, timing, Arc::default(), None, None), received, drained)
     }
 
     #[test]
@@ -1351,7 +1424,7 @@ mod tests {
         let mut wired = wired(&rt);
         let (reports, _received) = std::sync::mpsc::sync_channel(REPORTS);
         let (guard, _drained) = mpsc::channel(1);
-        let outbox = serve(&rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, Timing::default(), Arc::default(), Some(documents.clone()));
+        let outbox = serve(&rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, Timing::default(), Arc::default(), Some(documents.clone()), None);
         let mut next = || {
             let frame = rt.block_on(async { timeout(test_support::PATIENCE, wired.guest.recv::<Value>()).await }).expect("a frame in time").expect("the link stays open");
             HostMsg::from_frame(frame).unwrap().expect("a known frame")
@@ -1371,7 +1444,7 @@ mod tests {
     fn start_with_images(rt: &ShareRuntime, wired: &mut Wired, cache: ImageCache) -> Outbox {
         let (reports, _received) = std::sync::mpsc::sync_channel(REPORTS);
         let (guard, _drained) = mpsc::channel(1);
-        serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, Timing::default(), Arc::new(cache), None)
+        serve(rt, "sh-1", 1, wired.host.take().unwrap(), reports, guard, Timing::default(), Arc::new(cache), None, None)
     }
 
     /// Frames from the guest's end until `last` is an image frame with the id `until`.

@@ -92,6 +92,7 @@ const BY_SHARE: &[&str] = &[
     "share.remove",
     "share.role",
     "share.parts",
+    "share.diff_show",
     "share.uninvite",
     "share.link",
     "share.typing",
@@ -314,6 +315,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "share.create" => share_create(inner, params),
         "share.role" => share_role(inner, caller, params),
         "share.parts" => share_parts(inner, caller, params),
+        "share.diff_show" => share_diff_show(inner, caller, params),
         _ if BY_SHARE.contains(&method) => by_reference(inner, method, "share", params),
         _ if BY_JOINED.contains(&method) => by_reference(inner, method, "joined", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
@@ -440,13 +442,25 @@ fn share_parts(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -
     let there = params.get("share").and_then(Value::as_str).is_some_and(|reference| matches!(split(inner, reference), (Target::There(_), _)));
     if there {
         let given = params.as_object_mut().and_then(|map| map.remove("on_behalf_of")).and_then(|by| serde_json::from_value(by).ok());
-        if ["documents", "tasks"].iter().any(|part| params.get(part).and_then(Value::as_bool) == Some(true))
+        if ["documents", "tasks", "diff"].iter().any(|part| params.get(part).and_then(Value::as_bool) == Some(true))
             && let Err(e) = crate::share::person_shows_more(&inner.state(), caller, given.as_ref())
         {
             return Routed::Done(Err(e));
         }
     }
     by_reference(inner, "share.parts", "share", params)
+}
+
+/// `share.diff_show` of another machine's share, by the rule of `share_parts`: a yes shows more, so only a person here may ask for it.
+fn share_diff_show(inner: &Arc<Inner>, caller: Option<&Caller>, mut params: Value) -> Routed {
+    let there = params.get("share").and_then(Value::as_str).is_some_and(|reference| matches!(split(inner, reference), (Target::There(_), _)));
+    if there {
+        let given = params.as_object_mut().and_then(|map| map.remove("on_behalf_of")).and_then(|by| serde_json::from_value(by).ok());
+        if let Err(e) = crate::share::person_shows_more(&inner.state(), caller, given.as_ref()) {
+            return Routed::Done(Err(e));
+        }
+    }
+    by_reference(inner, "share.diff_show", "share", params)
 }
 
 /// Replaces the `on_behalf_of` of a decision bound for another machine with what this hub vouches for, so a caller cannot choose the

@@ -7,6 +7,8 @@
 mod about;
 pub(crate) mod answers;
 mod chat;
+pub(crate) mod diff;
+mod diff_keys;
 mod documents;
 mod gateway;
 pub(crate) mod guest;
@@ -36,7 +38,7 @@ use std::time::{Duration, Instant};
 use ::share::wire::{EndReason, GuestId, HostMsg, PROTOCOL_VERSION, Row, Status};
 use ::share::{Code, EndpointConfig, EndpointId, LinkError, ShareEndpoint, ShareRuntime, Task};
 use ktrlr_ops::agent::conversation::{ConversationStatus, Item, MessageFrom};
-use ktrlr_ops::agent::share::{ProposalState, ShareCodeOff, ShareDecider, ShareEditors, ShareEndReason, ShareEnded, ShareGuest, ShareGuestState, ShareRole, ShareState, ShareView};
+use ktrlr_ops::agent::share::{ProposalState, ShareCodeOff, ShareDecider, ShareEditors, ShareEndReason, ShareEnded, ShareGuest, ShareGuestState, ShareHeldFile, ShareRole, ShareState, ShareView};
 use ktrlr_proto::Topic;
 use serde_json::json;
 
@@ -331,6 +333,10 @@ struct Guest {
     asked_at: u64,
     /// The documents the guest has open: it gets each again when it changes. It asks for them anew on a new link.
     open_documents: Vec<String>,
+    /// The files of the diff the guest has open, by id, by the same rule.
+    open_diff: Vec<String>,
+    /// The guest asked for a file of the diff once: it knows the diff, so it gets the list and the threads on it. An older guest never does.
+    reads_diff: bool,
 }
 
 impl Guest {
@@ -415,6 +421,8 @@ struct Hosted {
     documents: Option<Arc<SharedDocuments>>,
     /// The tasks of the session, on or off.
     tasks: Arc<tasks::SharedTasks>,
+    /// The diff of the session's checkout, on or off. None for a chat, which has none.
+    diff: Option<Arc<diff::SharedDiff>>,
     /// Who answers the agent, and the share's ids for its asks.
     commands: answers::Commands,
     /// The comment threads on the documents. Only memory: the share's end drops them.
@@ -563,6 +571,12 @@ impl Hosted {
             documents_problem: self.documents.as_ref().and_then(|documents| documents.problem()),
             documents_project: self.documents.as_ref().map(|documents| documents.project_id()),
             tasks: Some(self.tasks.on()),
+            diff: self.diff.as_ref().map(|diff| diff.on()),
+            diff_held: self
+                .diff
+                .as_ref()
+                .map_or_else(Vec::new, |diff| diff.held_back().into_iter().map(|file| ShareHeldFile { path: file.path, why: file.why.to_owned(), version: file.version }).collect()),
+            diff_problem: self.diff.as_ref().and_then(|diff| diff.problem()),
             level: Some(self.level()),
             levels: self.levels(),
             skip_mode: self.skip_mode_label(),
@@ -621,6 +635,8 @@ pub(crate) struct Shares {
     role_tx: Option<mpsc::Sender<RoleWork>>,
     /// To the `share-documents` thread, by the same rule.
     documents_tx: Option<mpsc::Sender<Look>>,
+    /// To the `share-diff` thread, by the same rule.
+    diff_tx: Option<mpsc::Sender<diff::Look>>,
     /// Wakes the `share-tasks` thread. None before `start` and after `shutdown`.
     tasks_tx: Option<mpsc::SyncSender<()>>,
     /// To the `share-threads` thread, by the same rule.
@@ -653,6 +669,7 @@ impl Shares {
             role_work: Vec::new(),
             role_tx: None,
             documents_tx: None,
+            diff_tx: None,
             tasks_tx: None,
             threads_tx: None,
             thread_looks: HashSet::new(),
@@ -1149,6 +1166,7 @@ impl Shares {
                 } else {
                     guest.lost = Some(Lost { was: guest.state, at: now });
                     guest.open_documents.clear();
+                    guest.open_diff.clear();
                     guest.state = ShareGuestState::Lost;
                 }
                 vec![share]
@@ -1172,6 +1190,18 @@ impl Shares {
             Report::CloseDocument { share, guest, id } => {
                 if let Some(hosted) = self.hosted.get_mut(&share) {
                     hosted.guest_closes(guest, &id);
+                }
+                Vec::new()
+            }
+            Report::OpenDiffFiles { share, guest, ids } => {
+                if let Some(hosted) = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()) {
+                    hosted.guest_opens_diff(guest, &ids);
+                }
+                Vec::new()
+            }
+            Report::CloseDiffFiles { share, guest, ids } => {
+                if let Some(hosted) = self.hosted.get_mut(&share) {
+                    hosted.guest_closes_diff(guest, &ids);
                 }
                 Vec::new()
             }
@@ -1259,7 +1289,7 @@ impl Shares {
             return Vec::new();
         };
         hosted.next_guest = id;
-        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone(), hosted.documents.clone());
+        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone(), hosted.documents.clone(), hosted.diff.clone());
         hosted.guests.push(Guest {
             id,
             name: proposals::guest_name(&peer.name, Some(host).filter(|host| !host.is_empty())),
@@ -1279,6 +1309,8 @@ impl Shares {
             from_link: peer.from_link,
             asked_at: now,
             open_documents: Vec::new(),
+            open_diff: Vec::new(),
+            reads_diff: false,
         });
         vec![hosted.id.clone()]
     }
@@ -1354,7 +1386,7 @@ impl Shares {
             return Vec::new();
         }
         let (id, role) = (hosted.guests[at].id, hosted.guests[at].role);
-        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone(), hosted.documents.clone());
+        let out = gateway::serve(&engine.runtime, &hosted.id, id, link, engine.reports.clone(), guard, engine.timing, hosted.images.clone(), hosted.documents.clone(), hosted.diff.clone());
         if was == ShareGuestState::Allowed
             && let Some(conversation) = conversation
         {
@@ -1641,6 +1673,7 @@ pub(crate) fn shutdown(inner: &Arc<Inner>) {
         state.shares.abort_joined();
         state.shares.role_tx = None;
         state.shares.documents_tx = None;
+        state.shares.diff_tx = None;
         state.shares.tasks_tx = None;
         state.shares.threads_tx = None;
         state.shares.engine.take()
@@ -1655,6 +1688,7 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     let (tx, rx) = mpsc::sync_channel(gateway::REPORTS);
     let (role_tx, role_rx) = mpsc::channel();
     let (documents_tx, documents_rx) = mpsc::channel();
+    let (diff_tx, diff_rx) = mpsc::channel();
     let (tasks_tx, tasks_rx) = mpsc::sync_channel(1);
     let (threads_tx, threads_rx) = mpsc::channel();
     let passes = {
@@ -1662,12 +1696,14 @@ pub(crate) fn start(inner: &Arc<Inner>) {
         state.shares.reports = Some(tx);
         state.shares.role_tx = Some(role_tx);
         state.shares.documents_tx = Some(documents_tx);
+        state.shares.diff_tx = Some(diff_tx);
         state.shares.tasks_tx = Some(tasks_tx);
         state.shares.threads_tx = Some(threads_tx);
         state.shares.passes.clone()
     };
     start_role_worker(inner, role_rx);
     documents::start_worker(inner, documents_rx);
+    diff::start_worker(inner, diff_rx);
     tasks::start_worker(inner, tasks_rx);
     thread_requests::start_worker(inner, threads_rx);
     let reach = Arc::downgrade(inner);
@@ -1820,7 +1856,7 @@ mod tests {
         }
     }
 
-    fn endpoint_id() -> EndpointId {
+    pub(super) fn endpoint_id() -> EndpointId {
         let rt = ShareRuntime::start().unwrap();
         rt.block_on(async { ShareEndpoint::bind(&EndpointConfig::new(None).loopback()).await.unwrap().id() })
     }
@@ -1867,6 +1903,7 @@ mod tests {
             chat_count: 0,
             session_name: "address-form".into(),
             documents: None,
+            diff: None,
             commands: answers::Commands::default(),
             threads: Arc::default(),
             thread_rates: HashMap::new(),
@@ -1898,6 +1935,8 @@ mod tests {
             from_link: None,
             asked_at: 0,
             open_documents: Vec::new(),
+            open_diff: Vec::new(),
+            reads_diff: false,
         }
     }
 
@@ -1977,6 +2016,8 @@ mod tests {
             from_link: None,
             asked_at: 0,
             open_documents: Vec::new(),
+            open_diff: Vec::new(),
+            reads_diff: false,
         };
         let hosted = hosted_of("sh-1", "s-1", vec![guest]);
         let mut shares = Shares::new(None);
@@ -3578,6 +3619,8 @@ mod tests {
             from_link: None,
             asked_at: 0,
             open_documents: Vec::new(),
+            open_diff: Vec::new(),
+            reads_diff: false,
         });
         hosted.tell_all_to(2);
         queue

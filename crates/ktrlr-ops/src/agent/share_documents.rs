@@ -24,6 +24,10 @@ pub struct SharePartsIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub tasks: Option<bool>,
+    /// Whether guests see the diff of the session's checkout, as the Code page shows it first: changed files inside the checkout only, new files that look like keys held back until a person says yes (`share.diff_show`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub diff: Option<bool>,
     /// The agent this call is made for, when a program forwards an agent's call. It only ever names an agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(skip)]
@@ -35,8 +39,8 @@ impl Validate for SharePartsIn {
         if self.share.trim().is_empty() {
             return Err(invalid("give the share's id"));
         }
-        if self.documents.is_none() && self.tasks.is_none() {
-            return Err(invalid("say what to switch: documents or tasks, true or false"));
+        if self.documents.is_none() && self.tasks.is_none() && self.diff.is_none() {
+            return Err(invalid("say what to switch: documents, tasks or diff, true or false"));
         }
         if self.on_behalf_of.as_ref().is_some_and(|by| by.kind != ShareDeciderKind::Agent || by.name.trim().is_empty()) {
             return Err(invalid("on_behalf_of names an agent: {\"kind\": \"agent\", \"name\": \"...\"}"));
@@ -56,10 +60,60 @@ impl Op for ShareParts {
         summary: "Switch what guests of a share see besides the conversation",
         guidance: "documents true shows every guest, viewers too, all Markdown and HTML documents in the Drive project of the session's repo; false takes the list away at once, and a document a guest has open gets no more changes. \
                    tasks true shows every guest the title, state, text and comments of the tasks assigned to the session and of everything under them, as written, and of an epic above them the title; it follows the tasks as they change. false takes them away. \
-                   What a guest read before, it has seen. Only a person switches either on for a share that runs: an agent session's call fails with kind conflict, and may switch them off. A call that fails switches nothing. Answers the share. Fails with kind conflict for a share that has ended and for documents true when the session has no repo. \
+                   diff true shows every guest the changed files of the session's checkout against the branch's base, as the Code page shows them first, and their hunks; a guest cannot ask for another branch or file. A file whose name or added lines look like a key is held back until a person calls share.diff_show, and diff_held of the share lists it. false takes the diff away. \
+                   What a guest read before, it has seen. Only a person switches any of them on for a share that runs: an agent session's call fails with kind conflict, and may switch them off. A call that fails switches nothing. Answers the share. Fails with kind conflict for a share that has ended and for documents true when the session has no repo. \
                    Sharing is off by default and not usable yet.",
     };
     type In = SharePartsIn;
+    type Out = ShareView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ShareDiffShowIn {
+    /// The share's id, `sh-1a2b3c4d`, or with its machine, `box/sh-1a2b3c4d`.
+    #[arg(index = 1)]
+    pub share: String,
+    /// The held file, as `diff_held` of the share names it.
+    #[arg(index = 2)]
+    pub path: String,
+    /// The file's `version` from `diff_held`: the yes is for the file as it was then.
+    #[arg(long)]
+    pub version: String,
+    /// The agent this call is made for, when a program forwards an agent's call. It only ever names an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub on_behalf_of: Option<ShareDecider>,
+}
+
+impl Validate for ShareDiffShowIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.share.trim().is_empty() {
+            return Err(invalid("give the share's id"));
+        }
+        if self.path.trim().is_empty() || self.version.trim().is_empty() {
+            return Err(invalid("give the held file's path and version, as diff_held of the share names them"));
+        }
+        if self.on_behalf_of.as_ref().is_some_and(|by| by.kind != ShareDeciderKind::Agent || by.name.trim().is_empty()) {
+            return Err(invalid("on_behalf_of names an agent: {\"kind\": \"agent\", \"name\": \"...\"}"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ShareDiffShow;
+
+impl Op for ShareDiffShow {
+    const SPEC: Spec = Spec {
+        name: "share.diff_show",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Show guests a file of the shared diff that was held back as a possible key",
+        guidance: "Says yes for one file of diff_held, as it is at the version given. Guests then get it like any other changed file. A file that changed since gets a new version and is looked at again, so the call fails with kind conflict, and diff_held shows the new version. \
+                   Only a person may say yes: an agent session's call fails with kind conflict. Fails with kind not_found for a file that is not held. Answers the share. \
+                   Sharing is off by default and not usable yet.",
+    };
+    type In = ShareDiffShowIn;
     type Out = ShareView;
 }
 

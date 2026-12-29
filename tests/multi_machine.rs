@@ -176,6 +176,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("share.remove", "the id carries the machine (`box/sh-1a2b3c4d`); the hub routes it"),
     ("share.role", "the id carries the machine (`box/sh-1a2b3c4d`); the hub routes it"),
     ("share.parts", "the id carries the machine (`box/sh-1a2b3c4d`); the hub routes it"),
+    ("share.diff_show", "the id carries the machine (`box/sh-1a2b3c4d`); the hub routes it"),
     ("share.uninvite", "the id carries the machine (`box/sh-1a2b3c4d`); the hub routes it"),
     ("share.link", "the id carries the machine (`box/sh-1a2b3c4d`); the hub routes it"),
     ("share.typing", "the id carries the machine (`box/sh-1a2b3c4d`); the hub routes it"),

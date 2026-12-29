@@ -621,6 +621,22 @@ fn untracked_patch(path: &Path) -> Result<String, NoPatch> {
     Ok(additions_patch(&String::from_utf8_lossy(&content)))
 }
 
+/// The diff of untracked `file` from its bytes, which the caller read: a reader that must not follow links reads them its own way. The limits
+/// are those of `file_diffs`.
+pub fn untracked_file_diff(file: &ChangedFile, content: &[u8]) -> FileDiff {
+    let patch = if content[..content.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
+        Err(NoPatch::Binary)
+    } else if content.len() > MAX_PATCH_BYTES {
+        Err(NoPatch::TooLarge)
+    } else {
+        Ok(additions_patch(&String::from_utf8_lossy(content)))
+    };
+    file_diff_of(file, patch)
+}
+
+/// The most bytes of an untracked file `untracked_file_diff` takes; read one more to tell a file past it.
+pub const MAX_UNTRACKED_BYTES: usize = MAX_PATCH_BYTES;
+
 fn additions_patch(content: &str) -> String {
     if content.is_empty() {
         return String::new();
