@@ -123,6 +123,9 @@ pub struct JoinedView {
     /// Counts the changes of the tasks: the list, a text or a comment.
     #[serde(default)]
     pub tasks_revision: u64,
+    /// Counts the changes of the diff's list and of the files the guest's daemon holds.
+    #[serde(default)]
+    pub diff_revision: u64,
     /// The chat lines this guest may read, oldest first.
     #[serde(default)]
     pub chat: Vec<super::chat::ChatLine>,
@@ -228,7 +231,7 @@ impl JoinedView {
 
     /// An older host names no parts and has the three that came first. Documents and tasks came later, so a host that has them says so.
     pub fn has_part(&self, word: &str) -> bool {
-        (self.parts.is_empty() && !matches!(word, "documents" | "tasks")) || self.parts.iter().any(|part| part == word)
+        (self.parts.is_empty() && !matches!(word, "documents" | "diff" | "tasks")) || self.parts.iter().any(|part| part == word)
     }
 
     pub fn host_name(&self) -> String {
@@ -299,6 +302,8 @@ struct Entry {
     document_news: u64,
     /// Counts the changes of its threads, and the same gaps.
     thread_news: u64,
+    /// Counts the changes of the diff's list and of its files the host sent, and the same gaps.
+    diff_news: u64,
 }
 
 impl Entry {
@@ -367,6 +372,7 @@ impl Joined {
             stamp: 0,
             document_news: 0,
             thread_news: 0,
+            diff_news: 0,
         });
         self.moves += 1;
         entry.moved = self.moves;
@@ -398,6 +404,7 @@ impl Joined {
             entry.missed = Some(entry.stamp);
             entry.document_news += 1;
             entry.thread_news += 1;
+            entry.diff_news += 1;
             // The gap can have lost a newer version of these, which they would cover on top of the next read.
             entry.pending.clear();
         }
@@ -511,6 +518,18 @@ impl Joined {
 
     pub fn thread_news(&self, id: &str) -> u64 {
         self.items.get(id).map_or(0, |entry| entry.thread_news)
+    }
+
+    /// The host sent the diff's list or a file of it (`share.joined.diff`).
+    pub fn diff_came(&mut self, id: &str) {
+        if let Some(entry) = self.items.get_mut(id) {
+            entry.diff_news += 1;
+            self.changes += 1;
+        }
+    }
+
+    pub fn diff_news(&self, id: &str) -> u64 {
+        self.items.get(id).map_or(0, |entry| entry.diff_news)
     }
 
     /// A row of `share.row`: it applies at once when the rows are held, else it waits for the read.

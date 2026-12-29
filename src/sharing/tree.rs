@@ -43,12 +43,13 @@ pub enum Part {
     Chat,
     People,
     Documents,
+    Diff,
     Tasks,
 }
 
 impl Part {
     /// In the order the tree lists them.
-    pub const ALL: [Part; 5] = [Part::Agent, Part::Chat, Part::People, Part::Documents, Part::Tasks];
+    pub const ALL: [Part; 6] = [Part::Agent, Part::Chat, Part::People, Part::Documents, Part::Diff, Part::Tasks];
 
     pub fn word(self) -> &'static str {
         match self {
@@ -56,6 +57,7 @@ impl Part {
             Part::Chat => "chat",
             Part::People => "people",
             Part::Documents => "documents",
+            Part::Diff => "diff",
             Part::Tasks => "tasks",
         }
     }
@@ -71,6 +73,7 @@ impl Part {
             Part::Chat => "Chat".to_owned(),
             Part::People => "People".to_owned(),
             Part::Documents => "Documents".to_owned(),
+            Part::Diff => "Diff".to_owned(),
             Part::Tasks => "Tasks".to_owned(),
         }
     }
@@ -105,7 +108,7 @@ impl Entry {
             Part::Agent => self.waiting,
             Part::Chat => self.unread,
             Part::People => self.asking,
-            Part::Documents | Part::Tasks => 0,
+            Part::Documents | Part::Diff | Part::Tasks => 0,
         }
     }
 }
@@ -139,6 +142,7 @@ fn hosted_entry(share: &Share, facts: impl Fn(&str) -> Option<SessionFacts>) -> 
             .into_iter()
             .filter(|part| match part {
                 Part::Documents => share.documents == Some(true),
+                Part::Diff => share.diff == Some(true),
                 Part::Tasks => share.tasks == Some(true),
                 Part::Agent | Part::Chat | Part::People => true,
             })
@@ -488,6 +492,7 @@ impl ShareTree {
                     _ if part == Part::Chat => ui::icon(Icon::Message, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
                     _ if part == Part::People => ui::icon(Icon::User, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
                     _ if part == Part::Documents => ui::icon(Icon::Folder, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
+                    _ if part == Part::Diff => ui::icon(Icon::GitBranch, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
                     _ if part == Part::Tasks => ui::icon(Icon::IssueClosed, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
                     Some((path, tint)) => ui::program_mark(path, *tint, sidebar_icons::ROW_ICON, c("foreground")),
                     None => ui::icon(Icon::Chat, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),

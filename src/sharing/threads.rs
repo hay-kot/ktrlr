@@ -20,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::daemon;
+use crate::diff_view::data::Side as DiffSide;
 use crate::drive_view::{Quoted, quoted};
 use crate::markdown::Body;
 use crate::sessions::calls::SessionCalls;
@@ -76,6 +77,76 @@ impl Source {
     }
 }
 
+/// A row of a file of the diff: the side it counts on and its line there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiffRow {
+    pub side: DiffSide,
+    pub line: u32,
+}
+
+impl DiffRow {
+    fn wire(self) -> Value {
+        json!({ "side": if self.side == DiffSide::Deletions { "old" } else { "new" }, "line": self.line })
+    }
+
+    fn label(self) -> String {
+        if self.side == DiffSide::Deletions { format!("old L{}", self.line) } else { format!("L{}", self.line) }
+    }
+}
+
+/// What the stream and the card say of rows `start` to `end`: `L12-14`, `old L7`.
+pub fn rows_label(start: DiffRow, end: DiffRow) -> String {
+    match (start == end, start.side == end.side) {
+        (true, _) => start.label(),
+        (false, true) => format!("{}-{}", start.label(), end.line),
+        (false, false) => format!("{} to {}", start.label(), end.label()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WireSide {
+    New,
+    Old,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+struct WirePoint {
+    side: WireSide,
+    line: u32,
+}
+
+impl WirePoint {
+    fn row(self) -> DiffRow {
+        DiffRow { side: if self.side == WireSide::Old { DiffSide::Deletions } else { DiffSide::Additions }, line: self.line }
+    }
+}
+
+/// The rows of a file of the diff a thread is about, from `start` to `end` of one hunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+struct Span {
+    start: WirePoint,
+    end: WirePoint,
+}
+
+/// The rows of a shown thread on the diff, as the diff pane tints them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffMark {
+    pub path: String,
+    pub start: DiffRow,
+    pub end: DiffRow,
+    pub active: bool,
+}
+
+/// What the diff pane is asked to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadsEvent {
+    /// A card on the diff was clicked: bring its first row into view.
+    ShowRow { path: String, row: DiffRow },
+}
+
+impl EventEmitter<ThreadsEvent> for Threads {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
@@ -117,6 +188,12 @@ struct Thread {
     line: u32,
     #[serde(default)]
     outdated: bool,
+    /// The rows of a thread on the diff.
+    #[serde(default)]
+    span: Option<Span>,
+    /// The file of the diff a thread on it is on: its path for the host, the host's id of it for a guest.
+    #[serde(default)]
+    file: Option<String>,
     by: By,
     #[serde(default)]
     resolved_by: Option<By>,
@@ -145,8 +222,24 @@ struct GuestSend {
 }
 
 impl Board {
-    /// None while the host's list is on its way.
-    fn of(source: &Source, document: &str, answer: &Value) -> Option<Board> {
+    /// None while the host's list is on its way. The host answers the threads on the diff per file, each entry with the revision and the
+    /// count of the whole diff, so they make one board.
+    fn of(source: &Source, document: &str, diff: bool, answer: &Value) -> Option<Board> {
+        if diff && let Source::Hosted(_) = source {
+            let entries: Vec<&Value> = answer["documents"].as_array().into_iter().flatten().filter(|one| one["diff"] == true).collect();
+            let mut threads: Vec<Thread> = Vec::new();
+            for entry in &entries {
+                let file = entry["document"].as_str().unwrap_or_default();
+                let read = entry["threads"].as_array().into_iter().flatten().filter_map(|thread| serde_json::from_value::<Thread>(thread.clone()).ok());
+                threads.extend(read.map(|thread| Thread { file: thread.file.clone().or_else(|| Some(file.to_owned())), ..thread }));
+            }
+            let first = entries.first().copied().unwrap_or(&Value::Null);
+            return Some(Board::diff(threads, first));
+        }
+        if diff && answer["listed"] == true {
+            let threads = answer["threads"].as_array().into_iter().flatten().filter_map(|thread| serde_json::from_value(thread.clone()).ok()).collect();
+            return Some(Board::diff(threads, answer));
+        }
         let one = match source {
             Source::Hosted(_) => match answer["documents"].as_array().into_iter().flatten().find(|one| one["document"] == document) {
                 Some(one) => one,
@@ -164,6 +257,18 @@ impl Board {
             send: serde_json::from_value(one["send"].clone()).ok(),
             threads,
         })
+    }
+
+    /// The threads on the diff, file by file and down each file.
+    fn diff(mut threads: Vec<Thread>, one: &Value) -> Board {
+        threads.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
+        let unsent = threads.iter().filter(|thread| thread.resolved_by.is_none() && !thread.sent).count();
+        Board {
+            revision: one["revision"].as_u64().unwrap_or(0),
+            to_send: one["to_send"].as_u64().map_or(unsent, |count| count as usize),
+            send: serde_json::from_value(one["send"].clone()).ok(),
+            threads,
+        }
     }
 
     fn thread(&self, id: &str) -> Option<&Thread> {
@@ -186,10 +291,11 @@ struct Rights {
 }
 
 impl Rights {
-    fn of(source: &Source) -> Rights {
+    /// `diff`: the rights on the threads of the diff, which the host has while guests see the diff.
+    fn of(source: &Source, diff: bool) -> Rights {
         match source {
             Source::Hosted(share) => daemon::with_shares(|shares| {
-                let on = shares.get(share).filter(|share| !share.is_over() && share.documents == Some(true));
+                let on = shares.get(share).filter(|share| !share.is_over() && if diff { share.diff == Some(true) } else { share.documents == Some(true) });
                 on.map_or_else(Rights::default, |share| Rights { comment: true, send: true, host: true, live: true, agent: share.agent.clone(), ..Rights::default() })
             }),
             Source::Joined(share) => daemon::with_joined(|joined| {
@@ -338,26 +444,27 @@ struct Pick {
     settled: Settled,
 }
 
+/// What a new thread is on.
+#[derive(Clone, Debug, PartialEq)]
+enum Anchor {
+    /// These words of the document, which start on this line of the file.
+    Text { quote: String, line: u32 },
+    /// Rows `start` to `end` of a file of the diff. `file` names it as the daemon does (the path for the host, the host's id for a guest),
+    /// and `version` is the file's diff the person read.
+    Diff { file: String, path: String, version: String, start: DiffRow, end: DiffRow },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Writing {
-    /// A new thread on these words of the document, which start on this line of the file.
-    Start {
-        quote: String,
-        line: u32,
-    },
-    Reply {
-        thread: String,
-    },
-    Edit {
-        thread: String,
-        comment: String,
-    },
+    Start(Anchor),
+    Reply { thread: String },
+    Edit { thread: String, comment: String },
 }
 
 impl Writing {
     fn thread(&self) -> Option<&str> {
         match self {
-            Writing::Start { .. } => None,
+            Writing::Start(_) => None,
             Writing::Reply { thread } | Writing::Edit { thread, .. } => Some(thread),
         }
     }
@@ -376,6 +483,7 @@ struct Composer {
 
 enum Act {
     Start { quote: String, line: u32, text: String },
+    StartDiff { file: String, version: String, start: DiffRow, end: DiffRow, text: String },
     Reply { thread: String, text: String },
     Edit { thread: String, comment: String, text: String },
     Delete { thread: String, comment: String },
@@ -383,11 +491,15 @@ enum Act {
     Send { seen: u64 },
 }
 
-/// The op that does `act` on `document`: the host's own, or the one that asks the host.
-fn call_for(source: &Source, document: &str, act: Act) -> (&'static str, Value) {
+/// The op that does `act` on `document`, or on the diff: the host's own, or the one that asks the host.
+fn call_for(source: &Source, document: &str, diff: bool, act: Act) -> (&'static str, Value) {
     match source {
         Source::Hosted(share) => match act {
             Act::Start { quote, line, text } => ("share.comment", json!({ "share": share, "document": document, "quote": quote, "line": line, "text": text })),
+            Act::StartDiff { file, version, start, end, text } => {
+                ("share.comment", json!({ "share": share, "document": file, "diff": true, "diff_version": version, "start": start.wire(), "end": end.wire(), "text": text }))
+            }
+            Act::Send { seen } if diff => ("share.send_threads", json!({ "share": share, "diff": true, "seen": seen })),
             Act::Reply { thread, text } => ("share.reply", json!({ "thread": thread, "text": text })),
             Act::Edit { thread, comment, text } => ("share.edit_comment", json!({ "thread": thread, "comment": comment, "text": text })),
             Act::Delete { thread, comment } => ("share.delete_comment", json!({ "thread": thread, "comment": comment })),
@@ -397,6 +509,10 @@ fn call_for(source: &Source, document: &str, act: Act) -> (&'static str, Value) 
         Source::Joined(joined) => {
             let mut params = match act {
                 Act::Start { quote, line, text } => json!({ "act": "start", "quote": quote, "line": line, "text": text }),
+                Act::StartDiff { file, version, start, end, text } => {
+                    json!({ "act": "start_diff", "file": file, "diff_version": version, "start": start.wire(), "end": end.wire(), "text": text })
+                }
+                Act::Send { seen } if diff => json!({ "act": "send_diff", "seen": seen }),
                 Act::Reply { thread, text } => json!({ "act": "reply", "thread": thread, "text": text }),
                 Act::Edit { thread, comment, text } => json!({ "act": "edit", "thread": thread, "comment": comment, "text": text }),
                 Act::Delete { thread, comment } => json!({ "act": "delete", "thread": thread, "comment": comment }),
@@ -404,7 +520,9 @@ fn call_for(source: &Source, document: &str, act: Act) -> (&'static str, Value) 
                 Act::Send { seen } => json!({ "act": "send", "seen": seen }),
             };
             params["joined"] = json!(joined);
-            params["document"] = json!(document);
+            if !diff {
+                params["document"] = json!(document);
+            }
             ("share.joined_thread", params)
         }
     }
@@ -434,8 +552,12 @@ struct Note {
 pub struct Threads {
     source: Source,
     calls: Arc<dyn SessionCalls>,
-    /// The open document as the daemon names it: its path in the host's project, or the id a guest has.
+    /// The open document as the daemon names it: its path in the host's project, or the id a guest has. Empty for the diff.
     document: Option<String>,
+    /// The threads are those of the diff, not of a document.
+    diff: bool,
+    /// The path of each file of the diff by the host's id, for a guest.
+    diff_files: HashMap<String, String>,
     reader: Option<Reader>,
     board: Option<Board>,
     /// Where the words of each thread are in the text, by the thread's id.
@@ -482,6 +604,8 @@ impl Threads {
             source,
             calls,
             document: None,
+            diff: false,
+            diff_files: HashMap::new(),
             reader: None,
             board: None,
             places: HashMap::new(),
@@ -535,10 +659,30 @@ impl Threads {
 
     /// Shows the threads of `document`. What was being written on another one goes with it.
     pub fn open(&mut self, document: Option<&str>, cx: &mut Context<Self>) {
-        if self.document.as_deref() == document {
+        if self.document.as_deref() == document && !self.diff {
             return;
         }
-        self.document = document.map(str::to_owned);
+        self.show(document.map(str::to_owned), false, cx);
+    }
+
+    /// Shows the threads of the diff of the share's session, of every file of it.
+    pub fn open_diff(&mut self, cx: &mut Context<Self>) {
+        if self.diff && self.document.is_some() {
+            return;
+        }
+        self.show(Some(String::new()), true, cx);
+    }
+
+    /// The path of each file of the diff by the id the host gave it, as the guest's list says.
+    pub fn set_diff_files(&mut self, files: HashMap<String, String>, cx: &mut Context<Self>) {
+        if self.diff_files != files {
+            self.diff_files = files;
+            cx.notify();
+        }
+    }
+
+    fn show(&mut self, document: Option<String>, diff: bool, cx: &mut Context<Self>) {
+        (self.document, self.diff) = (document, diff);
         (self.reader, self.board, self.asked, self.failed) = (None, None, None, None);
         (self.pick, self.composer, self.active, self.deleting, self.note) = (None, None, None, None, None);
         self.busy.clear();
@@ -595,19 +739,21 @@ impl Threads {
     pub fn follow(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(document) = self.document.clone().filter(|_| self.source.has_threads()) else { return };
-        let now = (self.source.news(), Rights::of(&self.source).live);
+        let now = (self.source.news(), self.rights().live);
         if self.reading || (self.asked == Some(now) && self.failed.is_none()) {
             return;
         }
         self.reading = true;
         self.asked = Some(now);
-        let (calls, source, asked) = (self.calls.clone(), self.source.clone(), document.clone());
+        let (calls, source, asked, diff) = (self.calls.clone(), self.source.clone(), document.clone(), self.diff);
         let read = cx.background_executor().spawn(async move {
-            let answer = match &source {
-                Source::Hosted(share) => calls.lifecycle("share.threads", json!({ "share": share, "document": document })),
-                Source::Joined(joined) => calls.lifecycle("share.joined_threads", json!({ "joined": joined, "document": document })),
+            let answer = match (&source, diff) {
+                (Source::Hosted(share), true) => calls.lifecycle("share.threads", json!({ "share": share, "diff": true })),
+                (Source::Joined(joined), true) => calls.lifecycle("share.joined_threads", json!({ "joined": joined, "diff": true })),
+                (Source::Hosted(share), false) => calls.lifecycle("share.threads", json!({ "share": share, "document": document })),
+                (Source::Joined(joined), false) => calls.lifecycle("share.joined_threads", json!({ "joined": joined, "document": document })),
             };
-            answer.map(|answer| Board::of(&source, &document, &answer))
+            answer.map(|answer| Board::of(&source, &document, diff, &answer))
         });
         cx.spawn(async move |this, cx| {
             let answer = read.await;
@@ -676,16 +822,62 @@ impl Threads {
 
     /// Opens the box for a new comment on the selected words. Answers whether there were any.
     pub fn comment_on_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let rights = Rights::of(&self.source);
+        let rights = self.rights();
         if !rights.comment || !rights.live || self.typing(window, cx) {
             return false;
         }
         let (Some(reader), Some(pick)) = (&self.reader, &self.pick) else { return false };
         let Some(at) = pick.settled.shown_at(reader.state.read(cx)) else { return false };
-        let writing = Writing::Start { quote: pick.quoted.quote.clone(), line: pick.quoted.lines.0 + reader.body_line - 1 };
+        let writing = Writing::Start(Anchor::Text { quote: pick.quoted.quote.clone(), line: pick.quoted.lines.0 + reader.body_line - 1 });
         let float = Float::at(at, pick.settled.above);
         self.write_on(writing, "", Some(float), window, cx);
         true
+    }
+
+    /// Opens the box for a new thread on rows `start` to `end` of the file of the diff at `path`, whose diff the person read at `version`.
+    /// Answers why it cannot.
+    pub fn comment_on_rows(&mut self, path: &str, start: DiffRow, end: DiffRow, version: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let rights = self.rights();
+        if !self.diff || !rights.comment {
+            return Err("You can read the diff, not comment on it".to_owned());
+        }
+        if let Some(held) = rights.held() {
+            return Err(held.to_string());
+        }
+        let file = match &self.source {
+            Source::Hosted(_) => path.to_owned(),
+            Source::Joined(_) => self.diff_files.iter().find(|(_, listed)| *listed == path).map(|(id, _)| id.clone()).ok_or("The host no longer lists this file")?,
+        };
+        if fits(self.room.get()) {
+            if self.width.hidden() {
+                self.width.toggle();
+            }
+        } else {
+            self.covers = true;
+        }
+        self.write_on(Writing::Start(Anchor::Diff { file, path: path.to_owned(), version: version.to_owned(), start, end }), "", None, window, cx);
+        Ok(())
+    }
+
+    /// The rows of the open threads on the diff, each with whether its card is the active one. A resolved thread marks its rows only while
+    /// it is the active one, and so does an outdated one, whose rows may now be others.
+    pub fn diff_marks(&self) -> Vec<DiffMark> {
+        let Some(board) = self.board.as_ref().filter(|_| self.diff) else { return Vec::new() };
+        let shown = board.threads.iter().map(|thread| (thread, self.active.as_deref() == Some(&thread.id))).filter(|(thread, active)| (thread.resolved_by.is_none() && !thread.outdated) || *active);
+        let mut marks: Vec<DiffMark> =
+            shown.filter_map(|(thread, active)| Some(DiffMark { path: self.path_of(thread.file.as_deref()?), start: thread.span?.start.row(), end: thread.span?.end.row(), active })).collect();
+        if let Some(Writing::Start(Anchor::Diff { path, start, end, .. })) = self.composer.as_ref().map(|composer| &composer.writing) {
+            marks.push(DiffMark { path: path.clone(), start: *start, end: *end, active: true });
+        }
+        marks
+    }
+
+    fn path_of(&self, file: &str) -> String {
+        self.diff_files.get(file).cloned().unwrap_or_else(|| file.to_owned())
+    }
+
+    fn rights(&self) -> Rights {
+        Rights::of(&self.source, self.diff)
     }
 
     fn write_on(&mut self, writing: Writing, text: &str, float: Option<Float>, window: &mut Window, cx: &mut Context<Self>) {
@@ -717,7 +909,8 @@ impl Threads {
         (composer.error, composer.saving) = (None, true);
         let number = composer.number;
         let act = match composer.writing.clone() {
-            Writing::Start { quote, line } => Act::Start { quote, line, text },
+            Writing::Start(Anchor::Text { quote, line }) => Act::Start { quote, line, text },
+            Writing::Start(Anchor::Diff { file, version, start, end, .. }) => Act::StartDiff { file, version, start, end, text },
             Writing::Reply { thread } => Act::Reply { thread, text },
             Writing::Edit { thread, comment } => Act::Edit { thread, comment, text },
         };
@@ -734,7 +927,7 @@ impl Threads {
     /// Makes the call for `act` away from this thread, then `done` with its answer unless another document was opened meanwhile.
     fn run(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, Result<Value, RpcError>, &mut Window, &mut Context<Self>) + 'static) {
         let Some(document) = self.document.clone() else { return };
-        let (op, params) = call_for(&self.source, &document, act);
+        let (op, params) = call_for(&self.source, &document, self.diff, act);
         let calls = self.calls.clone();
         let call = cx.background_executor().spawn(async move { calls.lifecycle(op, params) });
         cx.spawn_in(window, async move |this, cx| {
@@ -755,7 +948,7 @@ impl Threads {
 
     /// A change of one thread or comment, named by `key` while it is on its way. A refusal is the column's last line.
     fn change(&mut self, key: String, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        if !Rights::of(&self.source).live || !self.busy.insert(key.clone()) {
+        if !self.rights().live || !self.busy.insert(key.clone()) {
             return;
         }
         self.note = None;
@@ -769,7 +962,7 @@ impl Threads {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rights = Rights::of(&self.source);
+        let rights = self.rights();
         let Some(board) = self.board.as_ref().filter(|board| self.can_send(board, &rights)) else { return };
         let act = Act::Send { seen: board.revision };
         self.sending = true;
@@ -797,6 +990,10 @@ impl Threads {
     fn go_to(&mut self, id: &str, cx: &mut Context<Self>) {
         self.active = Some(id.to_owned());
         self.covers = false;
+        let on_diff = self.board.as_ref().and_then(|board| board.thread(id)).filter(|_| self.diff).and_then(|thread| Some((thread.file.as_deref()?, thread.span?)));
+        if let Some((file, span)) = on_diff {
+            cx.emit(ThreadsEvent::ShowRow { path: self.path_of(file), row: span.start.row() });
+        }
         if let (Some(reader), Some(thread)) = (&self.reader, self.board.as_ref().and_then(|board| board.thread(id))) {
             let state = reader.state.clone();
             let range = self.in_reader(reader, thread, &state.read(cx).rendered_text());
@@ -812,7 +1009,7 @@ impl Threads {
         if !self.source.has_threads() {
             return Empty.into_any_element();
         }
-        let rights = Rights::of(&self.source);
+        let rights = self.rights();
         let none = Board::default();
         let board = self.board.as_ref().unwrap_or(&none);
         let open = board.threads.iter().filter(|thread| thread.resolved_by.is_none()).count();
@@ -851,6 +1048,7 @@ impl Threads {
                 (Some(held), _) => held,
                 (_, Some("waiting")) => format!("Waiting for {}", rights.host_name).into(),
                 _ if self.sending || waits == Some("sending") => "On its way".into(),
+                _ if board.to_send == 0 && self.diff => format!("Nothing new for {agent}: select rows to comment on them").into(),
                 _ if board.to_send == 0 => format!("Nothing new for {agent}: select text to comment on it").into(),
                 _ => format!("Send {} to {agent}", crate::confirm::count(board.to_send, "thread")).into(),
             };
@@ -885,11 +1083,11 @@ impl Threads {
     /// What floats over the reader: the Comment button at a selection, or the box a new comment is written in.
     pub fn overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(composer) = &self.composer {
-            let Writing::Start { quote, line } = &composer.writing else { return None };
+            let Writing::Start(Anchor::Text { quote, line }) = &composer.writing else { return None };
             let editor = self.editor(composer, cx);
             return Some(comment_box::floating(composer.float?, &BOX, Some(format!("L{line}")), first_line(quote), editor, |this: &mut Self| this.composer.as_mut()?.float.as_mut(), cx));
         }
-        let rights = Rights::of(&self.source);
+        let rights = self.rights();
         let (reader, pick) = (self.reader.as_ref()?, self.pick.as_ref().filter(|_| rights.comment && rights.live)?);
         let at = pick.settled.shown_at(reader.state.read(cx))?;
         let button = selection_button::Float { id: "share-thread-pick", icon: Icon::Message, label: "Comment", tip: "Everyone in the share sees it (C)" };
@@ -906,7 +1104,7 @@ impl Threads {
     fn editor(&self, composer: &Composer, cx: &mut Context<Self>) -> Div {
         composer.input.update(cx, |input, _| input.set_editor_style(ui::input_style()));
         let (save, verb) = match composer.writing {
-            Writing::Start { .. } => ("Comment", "comment"),
+            Writing::Start(_) => ("Comment", "comment"),
             Writing::Reply { .. } => ("Reply", "reply"),
             Writing::Edit { .. } => ("Save", "save"),
         };
@@ -938,9 +1136,14 @@ impl Threads {
         if !self.shows_column() {
             return None;
         }
-        let rights = Rights::of(&self.source);
+        let rights = self.rights();
         let mut cards: Vec<AnyElement> = Vec::new();
         let threads = self.board.as_ref().map_or(&[][..], |board| &board.threads);
+        if let Some(composer) = self.composer.as_ref() {
+            if let Writing::Start(Anchor::Diff { path, start, end, .. }) = &composer.writing {
+                cards.push(card().debug_selector(|| "share-thread-new".into()).child(diff_place(path, *start, *end)).child(self.editor(composer, cx)).into_any_element());
+            }
+        }
         // The thread or comment of this box was deleted: its words stay until the person closes it.
         if let Some(composer) = self.composer.as_ref().filter(|composer| !self.has_place(composer, threads)) {
             let why = div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child("The comment was deleted while you wrote");
@@ -962,6 +1165,7 @@ impl Threads {
         let list = if cards.is_empty() {
             let (title, body) = match (&self.board, rights.comment) {
                 (None, _) if self.failed.is_none() => (ui::load::LOADING, None),
+                (_, true) if self.diff => ("No comments yet", Some("Select rows of the diff to comment on them.".into())),
                 (_, true) => ("No comments yet", Some("Select text to comment on it.".into())),
                 _ => ("No comments yet", None),
             };
@@ -984,7 +1188,7 @@ impl Threads {
 
     fn has_place(&self, composer: &Composer, threads: &[Thread]) -> bool {
         match &composer.writing {
-            Writing::Start { .. } => true,
+            Writing::Start(_) => true,
             Writing::Reply { thread } => threads.iter().any(|one| one.id == *thread),
             Writing::Edit { thread, comment } => threads.iter().any(|one| one.id == *thread && one.comments.iter().any(|one| one.id == *comment && !one.deleted)),
         }
@@ -1030,15 +1234,22 @@ impl Threads {
         let active = self.active.as_deref() == Some(thread.id.as_str());
         let writing = self.composer.as_ref().filter(|composer| composer.writing.thread() == Some(thread.id.as_str()));
         let go = thread.id.clone();
-        let place = div()
-            .flex()
-            .items_center()
-            .gap(z(8.0))
-            .min_w_0()
-            .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(first_line(&thread.quote)))
-            .when(thread.outdated, |d| d.child(ui::chip("Outdated", None, Tone::Neutral)))
-            .when(resolved.is_some(), |d| d.child(ui::chip("Resolved", None, Tone::Neutral)))
-            .child(div().flex_none().font_family(ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(format!("L{}", thread.line)));
+        let on_diff = thread.file.as_deref().zip(thread.span).filter(|_| self.diff);
+        let place = match on_diff {
+            Some((file, span)) => diff_place(&self.path_of(file), span.start.row(), span.end.row()),
+            None => div()
+                .flex()
+                .items_center()
+                .gap(z(8.0))
+                .min_w_0()
+                .child(div().flex_1().min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(first_line(&thread.quote)))
+                .when(thread.outdated, |d| d.child(ui::chip("Outdated", None, Tone::Neutral)))
+                .when(resolved.is_some(), |d| d.child(ui::chip("Resolved", None, Tone::Neutral)))
+                .child(div().flex_none().font_family(ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(format!("L{}", thread.line))),
+        };
+        let place = place
+            .when(on_diff.is_some() && thread.outdated, |d| d.child(ui::chip("Outdated", None, Tone::Neutral)))
+            .when(on_diff.is_some() && resolved.is_some(), |d| d.child(ui::chip("Resolved", None, Tone::Neutral)));
         let tip = resolved.map(|by| format!("Resolved by {}", shown_name(&by.name)));
         let editing = writing.is_some_and(|composer| matches!(composer.writing, Writing::Edit { .. }));
         let hidden = if editing || self.whole.contains(&thread.id) { 0 } else { thread.comments.len().saturating_sub(COMMENTS) };
@@ -1091,7 +1302,7 @@ impl Threads {
                 .items_center()
                 .child(hold(link(("share-thread-reply", ix), "Reply"), held.is_some()).debug_selector(move || format!("share-thread-reply-{ix}")).on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    if Rights::of(&this.source).live {
+                    if this.rights().live {
                         this.write_on(Writing::Reply { thread: reply.clone() }, "", None, window, cx);
                     }
                 })))
@@ -1198,6 +1409,17 @@ impl Threads {
             })));
         Some(ui::hover_only(row, "share-comment").into_any_element())
     }
+}
+
+/// The heading of a thread on the diff: the file and its rows.
+fn diff_place(path: &str, start: DiffRow, end: DiffRow) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(z(8.0))
+        .min_w_0()
+        .child(div().flex_1().min_w_0().truncate().font_family(ui::mono()).text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(path.to_owned()))
+        .child(div().flex_none().font_family(ui::mono()).text_size(z(tokens::text::CAPTION)).text_color(c("dim")).child(rows_label(start, end)))
 }
 
 /// Whether the text and the column have room side by side in `room`.

@@ -103,6 +103,19 @@ impl Purpose {
     }
 }
 
+/// A share's Diff pane: the share's threads beside the stream in place of the review, on the session's branch diff, which no one switches.
+struct ShareMode {
+    /// The app's id of the share, with its machine.
+    id: String,
+    threads: Entity<crate::sharing::threads::Threads>,
+    /// A guest's pane reads the host's diff through its daemon: no more lines, no viewed marks, no editor. It names the files by the
+    /// host's ids, which the threads need.
+    guest: Option<Arc<crate::sharing::diff::SharedDiffSource>>,
+}
+
+/// Why a share's Diff pane writes no review comment.
+const SHARED_REVIEW: &str = "Comments here are the share's: select rows to start one";
+
 /// The one comment box that is open.
 struct Composer {
     purpose: Purpose,
@@ -278,6 +291,11 @@ pub struct DiffView {
     refs: Vec<String>,
     /// The last read of the refs failed: the next daemon news reads them again.
     refs_failed: bool,
+    share: Option<ShareMode>,
+    /// Files one read asks for (`DiffSource::window`).
+    window: usize,
+    /// The stream items the list showed last.
+    visible: std::ops::Range<usize>,
     focus: FocusHandle,
     _watch: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -341,6 +359,37 @@ impl DiffView {
     }
 
     pub fn new(session: String, target: Target, source: Arc<dyn DiffSource>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(session, target, source, None, window, cx)
+    }
+
+    /// A share's Diff pane on `session`'s branch diff, as guests see it, with the threads of `share` beside it. `guest` is the source a
+    /// guest's pane reads through.
+    pub fn shared(
+        session: String,
+        source: Arc<dyn DiffSource>,
+        share: crate::sharing::threads::Source,
+        calls: Arc<dyn crate::sessions::calls::SessionCalls>,
+        guest: Option<Arc<crate::sharing::diff::SharedDiffSource>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let home = cx.focus_handle();
+        let id = match &share {
+            crate::sharing::threads::Source::Hosted(id) | crate::sharing::threads::Source::Joined(id) => id.clone(),
+        };
+        let threads = cx.new(|cx| crate::sharing::threads::Threads::new(share, calls, home.clone(), cx));
+        threads.update(cx, |threads, cx| threads.open_diff(cx));
+        let mut view = Self::build(session, Target::default(), source, Some(ShareMode { id, threads: threads.clone(), guest }), window, cx);
+        view.focus = home;
+        view._subscriptions.push(cx.observe(&threads, |_, _, cx| cx.notify()));
+        view._subscriptions.push(cx.subscribe(&threads, |this, _, event: &crate::sharing::threads::ThreadsEvent, cx| match event {
+            crate::sharing::threads::ThreadsEvent::ShowRow { path, row } => this.show_row(path, (row.side, row.line), cx),
+        }));
+        view
+    }
+
+    fn build(session: String, target: Target, source: Arc<dyn DiffSource>, share: Option<ShareMode>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let files_per_read = source.window();
         let list = ListState::new(0, ListAlignment::Top, px(800.0));
         let weak = cx.entity().downgrade();
         list.set_scroll_handler(move |event, _, cx| {
@@ -508,15 +557,76 @@ impl DiffView {
             ref_picker,
             refs: Vec::new(),
             refs_failed: false,
+            window: files_per_read,
+            share,
+            visible: 0..0,
             focus: cx.focus_handle(),
             _watch: watch,
             _subscriptions: subscriptions,
         };
         view.refresh(cx);
-        view.read_reviews(cx);
-        view.read_branches(cx);
+        if view.share.is_none() {
+            view.read_reviews(cx);
+            view.read_branches(cx);
+        }
         view.sync_pickers(cx);
         view
+    }
+
+    /// The threads beside a share's pane.
+    pub fn share_threads(&self) -> Option<Entity<crate::sharing::threads::Threads>> {
+        self.share.as_ref().map(|share| share.threads.clone())
+    }
+
+    /// Why a share's pane shows no diff now: guests no longer see it. The pane stays, so a person sees it went.
+    fn share_off(&self) -> Option<&'static str> {
+        let share = self.share.as_ref()?;
+        let on = match share.guest {
+            Some(_) => crate::daemon::with_joined(|joined| joined.get(&share.id).is_some_and(|view| view.has_part("diff"))),
+            None => crate::daemon::with_shares(|shares| shares.get(&share.id).is_some_and(|hosted| hosted.diff == Some(true))),
+        };
+        (!on).then_some(if share.guest.is_some() { "The host no longer shares the diff" } else { "Guests no longer see the diff" })
+    }
+
+    fn is_guest(&self) -> bool {
+        self.share.as_ref().is_some_and(|share| share.guest.is_some())
+    }
+
+    /// Brings the row `coord` of the file at `path` into view, the file read and opened first.
+    fn show_row(&mut self, path: &str, coord: (Side, u32), cx: &mut Context<Self>) {
+        let Some(file) = self.files().iter().position(|f| f.path == path) else { return };
+        if self.folded.remove(path) {
+            self.rebuild(cx);
+        }
+        self.reveal(file, cx);
+        if let Some(ix) = self.row_item(file, coord) {
+            self.list.scroll_to(ListOffset { item_ix: ix.saturating_sub(2), offset_in_item: px(0.0) });
+            cx.notify();
+        }
+    }
+
+    /// Where in the stream row `coord` of file `file` is drawn.
+    fn row_item(&self, file: usize, coord: (Side, u32)) -> Option<usize> {
+        let path = self.path_of(file)?;
+        let rows = |h: usize| self.loaded.get(path).and_then(|d| d.hunks.get(h)).map(|h| &h.rows);
+        let on = |h: usize, r: usize| rows(h).and_then(|rows| rows.get(r)).is_some_and(|row| stream::on_line(row, coord.0, coord.1));
+        self.items.iter().position(|item| match *item {
+            Item::Row(f, h, r) => f == file && on(h, r),
+            Item::Pair(f, h, old, new) => f == file && [old, new].into_iter().flatten().any(|r| on(h, r)),
+            _ => false,
+        })
+    }
+
+    /// Which of the share's threads cover row `r` of hunk `h` of the file at `path`: None, or whether one of them is the active one.
+    fn thread_tint(&self, marks: &[crate::sharing::threads::DiffMark], path: &str, h: usize, r: usize) -> Option<bool> {
+        let rows = &self.loaded.get(path)?.hunks.get(h)?.rows;
+        let at = |row: crate::sharing::threads::DiffRow| rows.iter().position(|one| stream::on_line(one, row.side, row.line));
+        marks
+            .iter()
+            .filter(|mark| mark.path == path)
+            .filter(|mark| at(mark.start).zip(at(mark.end)).is_some_and(|(from, to)| (from.min(to)..=from.max(to)).contains(&r)))
+            .map(|mark| mark.active)
+            .reduce(|a, b| a || b)
     }
 
     fn read_branches(&mut self, cx: &mut Context<Self>) {
@@ -615,8 +725,11 @@ impl DiffView {
     /// A pane restored with the window reads before the daemon is up: a failed read tries again on its next news, which
     /// the daemon's answer to the app's connect is.
     fn on_daemon_news(&mut self, cx: &mut Context<Self>) {
-        if crate::daemon::diff_changes(&self.session) != self.seen || self.error.is_some() {
+        if self.source.news(&self.session) != self.seen || self.error.is_some() {
             self.refresh(cx);
+        }
+        if self.share.is_some() {
+            return;
         }
         if crate::daemon::review_changes(&self.session) != self.reviews_seen || self.reviews_failed {
             self.on_review_changed(cx);
@@ -636,7 +749,7 @@ impl DiffView {
             self.error = Some("This pane names no session.".into());
             return;
         }
-        self.seen = crate::daemon::diff_changes(&self.session);
+        self.seen = self.source.news(&self.session);
         self.read += 1;
         let read = self.read;
         let (source, session, target) = (self.source.clone(), self.session.clone(), self.target.clone());
@@ -752,13 +865,22 @@ impl DiffView {
         if self.isolate.as_ref().is_some_and(|p| !paths.contains(p.as_str())) {
             self.isolate = None;
         }
-        let mut windows: Vec<usize> = changes.files.iter().enumerate().filter(|(_, f)| self.loaded.contains_key(&f.path)).map(|(i, _)| i / stream::WINDOW).collect();
+        let window = self.window;
+        // A guest's daemon holds only a few files: reading again every file read before would push out those on screen.
+        let mut windows: Vec<usize> = if self.is_guest() {
+            stream::windows_of(&self.items, self.visible.clone(), window)
+        } else {
+            changes.files.iter().enumerate().filter(|(_, f)| self.loaded.contains_key(&f.path)).map(|(i, _)| i / window).collect()
+        };
         // The file the stream starts with, which the rail's order may take from any window.
-        windows.extend(stream::file_order(&changes.files, self.tree, &HashSet::new()).first().map(|f| f / stream::WINDOW));
+        windows.extend(stream::file_order(&changes.files, self.tree, &HashSet::new()).first().map(|f| f / window));
         windows.sort_unstable();
         windows.dedup();
         self.commits = changes.commits.iter().rev().cloned().collect();
         self.commits_of_branch = changes.branch_available;
+        if let Some((share, guest)) = self.share.as_ref().and_then(|share| Some((share.threads.clone(), share.guest.clone()?))) {
+            share.update(cx, |threads, cx| threads.set_diff_files(guest.paths(), cx));
+        }
         self.changes = Some(changes);
         self.asked.clear();
         // The list may have changed under the index.
@@ -787,13 +909,14 @@ impl DiffView {
     }
 
     fn read_visible(&mut self, visible: std::ops::Range<usize>, cx: &mut Context<Self>) {
-        for window in stream::windows_of(&self.items, visible) {
+        self.visible = visible.clone();
+        for window in stream::windows_of(&self.items, visible, self.window) {
             self.read_window(window, cx);
         }
     }
 
     fn read_window(&mut self, window: usize, cx: &mut Context<Self>) {
-        let paths: Vec<String> = self.files().iter().skip(window * stream::WINDOW).take(stream::WINDOW).map(|f| f.path.clone()).collect();
+        let paths: Vec<String> = self.files().iter().skip(window * self.window).take(self.window).map(|f| f.path.clone()).collect();
         if paths.is_empty() || !self.asked.insert(window) {
             return;
         }
@@ -913,6 +1036,9 @@ impl DiffView {
         {
             extras.composer = Some((file, At::Header));
             items = stream_of(&extras);
+        }
+        if self.is_guest() {
+            items.retain(|item| !matches!(item, Item::Expand(..)));
         }
         let place = anchor.and_then(|(item, path)| {
             let file = files.iter().position(|f| Some(&f.path) == path.as_ref())?;
@@ -1134,9 +1260,9 @@ impl DiffView {
         self.query = query;
         self.current = None;
         self.shown_match = None;
-        // A search looks in every file, so the files not read yet are read now.
-        if !self.query.is_empty() {
-            for window in 0..self.files().len().div_ceil(stream::WINDOW) {
+        // A search looks in every file, so the files not read yet are read now. A guest's daemon holds only a few: it searches what it read.
+        if !self.query.is_empty() && !self.is_guest() {
+            for window in 0..self.files().len().div_ceil(self.window) {
                 self.read_window(window, cx);
             }
         }
@@ -1260,7 +1386,7 @@ impl DiffView {
             self.isolate = Some(path);
             self.rebuild(cx);
         }
-        self.read_window(file / stream::WINDOW, cx);
+        self.read_window(file / self.window, cx);
         self.cursor = Some(file);
         if let Some(ix) = self.items.iter().position(|i| *i == Item::Header(file)) {
             self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.0) });
@@ -1565,7 +1691,7 @@ impl DiffView {
     fn focus_walk(&mut self, cx: &mut Context<Self>) {
         self.walk_pending = true;
         if let Some(file) = self.walk.and_then(|at| self.cards.get(at)).and_then(|c| self.files().iter().position(|f| Some(&f.path) == c.comment.path.as_ref())) {
-            self.read_window(file / stream::WINDOW, cx);
+            self.read_window(file / self.window, cx);
             if self.isolate.as_ref().is_some_and(|only| self.path_of(file) != Some(only.as_str())) {
                 self.isolate = self.path_of(file).map(str::to_owned);
                 self.rebuild(cx);
@@ -1781,6 +1907,9 @@ impl DiffView {
 
     /// Opens a box for a new comment on lines `start` to `end` of one side of a file the person has read.
     fn open_lines(&mut self, path: &str, side: Side, start: u32, end: u32, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.share.is_some() {
+            return Err(SHARED_REVIEW.into());
+        }
         let version = self.loaded.get(path).filter(|d| d.state == "text" && !d.version.is_empty()).map(|d| d.version.clone()).ok_or_else(|| format!("{path} is not read yet"))?;
         let (start, end) = (start.min(end), start.max(end));
         self.selection = Some(Selection { path: path.to_owned(), side, anchor: start, head: end, dragging: false });
@@ -1791,6 +1920,9 @@ impl DiffView {
     /// Opens a box for a comment on a whole file. A file comment has no rows, so a binary file or one not read yet takes one
     /// too; a folded file opens so the box shows under its header.
     fn open_file_note(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.share.is_some() {
+            return Err(SHARED_REVIEW.into());
+        }
         if !self.files().iter().any(|f| f.path == path) {
             return Err(format!("{path} is not in this diff"));
         }
@@ -1994,6 +2126,18 @@ impl DiffView {
         let Some(sel) = self.selection.as_mut().filter(|s| s.dragging) else { return };
         sel.dragging = false;
         let (path, side, (from, to)) = (sel.path.clone(), sel.side, sel.span());
+        if let Some(share) = &self.share {
+            let threads = share.threads.clone();
+            let version = self.loaded.get(&path).filter(|d| d.state == "text").map(|d| d.version.clone()).unwrap_or_default();
+            let (start, end) = (crate::sharing::threads::DiffRow { side, line: from }, crate::sharing::threads::DiffRow { side, line: to });
+            let started = threads.update(cx, |threads, cx| threads.comment_on_rows(&path, start, end, &version, window, cx));
+            self.selection = None;
+            if let Err(e) = started {
+                cx.emit(DiffEvent::Toast(json!({ "title": "Couldn't start a comment", "body": e, "level": "error" })));
+            }
+            cx.notify();
+            return;
+        }
         if let Err(e) = self.open_lines(&path, side, from, to, window, cx) {
             self.selection = None;
             self.review_error = Some(format!("Couldn't start a comment: {e}"));
@@ -2646,13 +2790,13 @@ impl DiffView {
                     let Some(row) = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).and_then(|h| h.rows.get(r)) else { return div().into_any_element() };
                     let rows = &self.loaded[&file.path].hunks[h].rows;
                     let text = self.text_hook(ix, &at, Column::Unified, &row.text, cx);
-                    diff_row(row, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, 0)), Some(self.row_hook(&file.path, rows, r, cx)), Some(text), flow).into_any_element()
+                    diff_row(row, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, 0)), Some(self.row_hook(&file.path, h, rows, r, cx)), Some(text), flow).into_any_element()
                 }
                 Item::Pair(_, h, old, new) => {
                     let rows = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).map(|h| &h.rows);
                     // A row on both sides was searched once, as side 0.
                     let side = |r: Option<usize>, s: u8| r.and_then(|r| Some((rows?.get(r)?, marked(self.row_spans(&file.path, h, r), &self.marks_of(ix, if old == new { 0 } else { s })))));
-                    let mut hook = |r: Option<usize>| r.and_then(|r| Some(self.row_hook(&file.path, rows.filter(|rows| r < rows.len())?, r, cx)));
+                    let mut hook = |r: Option<usize>| r.and_then(|r| Some(self.row_hook(&file.path, h, rows.filter(|rows| r < rows.len())?, r, cx)));
                     let hooks = [hook(old), hook(new)];
                     let texts = [(old, Column::Old), (new, Column::New)].map(|(r, column)| {
                         let row = rows?.get(r?)?;
@@ -2666,14 +2810,17 @@ impl DiffView {
 
     /// What a row does with the pointer: a button down on its line numbers starts a selection (with Cmd, or Ctrl off macOS,
     /// it opens the file there in the editor instead), and moving over it with the button down extends one.
-    fn row_hook(&self, path: &str, rows: &[Row], r: usize, cx: &mut Context<Self>) -> RowHook {
+    fn row_hook(&self, path: &str, h: usize, rows: &[Row], r: usize, cx: &mut Context<Self>) -> RowHook {
         let coord = row_coord(&rows[r]);
         let line = editor_line(rows, r);
         let view = cx.entity().downgrade();
+        let thread = self.share.as_ref().and_then(|share| self.thread_tint(&share.threads.read(cx).diff_marks(), path, h, r));
+        // The file is on the host's machine, not this one.
+        let guest = self.is_guest();
         let down: Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)> = {
             let (view, path) = (view.clone(), path.to_owned());
             Rc::new(move |event, window, cx| {
-                let edit = event.modifiers.secondary(cx);
+                let edit = event.modifiers.secondary(cx) && !guest;
                 view.update(cx, |this, cx| if edit { this.open_in_editor(&path, Some(line), cx) } else { this.drag_start(&path, coord, window, cx) }).ok();
             })
         };
@@ -2683,7 +2830,7 @@ impl DiffView {
                 view.update(cx, |this, cx| this.drag_over(&path, coord, cx)).ok();
             })
         };
-        RowHook { down, over, selected: self.selection.as_ref().is_some_and(|s| s.covers(path, coord)) }
+        RowHook { down, over, selected: self.selection.as_ref().is_some_and(|s| s.covers(path, coord)), thread }
     }
 
     fn row_spans(&self, path: &str, h: usize, r: usize) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
@@ -2728,10 +2875,10 @@ impl DiffView {
                     .child(file.path.clone()),
             )
             .child(counts(file, 12.0))
-            .child(self.file_comment_button(key, f, file, cx))
-            .child(self.edit_button(f, file, cx))
-            .child(self.file_menu_button(key, f, cx))
-            .child(self.viewed_box(f, &file.path, cx))
+            .when(self.share.is_none(), |d| d.child(self.file_comment_button(key, f, file, cx)))
+            .when(!self.is_guest(), |d| d.child(self.edit_button(f, file, cx)))
+            .when(self.share.is_none(), |d| d.child(self.file_menu_button(key, f, cx)))
+            .when(!self.is_guest(), |d| d.child(self.viewed_box(f, &file.path, cx)))
     }
 
     /// Comment on the whole file: the same box as a line comment, drawn under the header.
@@ -2960,8 +3107,7 @@ impl DiffView {
                 cx.notify();
             })))
             // In a narrow pane the pickers and the search field give way, down to what still reads, so the toggles and Send stay on screen.
-            .child(div().w(z(150.0)).min_w(z(120.0)).child(self.base_picker.clone()))
-            .child(div().w(z(240.0)).min_w(z(100.0)).child(self.ref_picker.clone()))
+            .when(self.share.is_none(), |d| d.child(div().w(z(150.0)).min_w(z(120.0)).child(self.base_picker.clone())).child(div().w(z(240.0)).min_w(z(100.0)).child(self.ref_picker.clone())))
             .when_some(fallback.zip(self.changes.as_ref().map(|c| c.resolved.base)), |d, (why, read)| {
                 // The pickers keep what was asked; the chip says what was read instead, and why on hover.
                 let why = SharedString::from(why);
@@ -2986,7 +3132,7 @@ impl DiffView {
                         .child(div().text_color(c(FileChange::Deleted.count_token(removed))).child(format!("-{removed}")))
                 })
             })
-            .child(self.commits_toggle(cx))
+            .when(self.share.is_none(), |d| d.child(self.commits_toggle(cx)))
             .child(
                 ui::icon_button("diff-wrap", Icon::Wrap, wrap)
                     .debug_selector(|| "diff-wrap".to_owned())
@@ -2999,7 +3145,10 @@ impl DiffView {
                     .tooltip(move |_, cx| cx.new(|_| ui::Tip(if split { "Side by side: show one column" } else { "One column: show side by side" }.into())).into())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
             )
-            .child(self.send_control(cx))
+            .child(match &self.share {
+                Some(share) => share.threads.update(cx, |threads, cx| threads.controls(cx)),
+                None => self.send_control(cx).into_any_element(),
+            })
     }
 
     /// Send, split as Hive's: the pill sends to the agent, the chevron opens the other ways. It fades and says why when nothing can go.
@@ -3147,23 +3296,26 @@ impl DiffView {
             .border_color(c("border"))
             .text_size(z(tokens::text::BODY))
             .text_color(c("muted"))
-            .child(
-                div()
-                    .id("diff-hide-viewed")
-                    .debug_selector(|| "diff-hide-viewed".to_owned())
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .gap(z(8.0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_hide_viewed(cx)))
-                    .child(div().flex_1().child(format!("{viewed} of {} viewed", files.len())))
-                    .child("Hide viewed")
-                    .child(ui::Switch::new("diff-hide-viewed-switch", hide).label("Hide viewed").on_change({
-                        let view = cx.entity();
-                        move |_, _, cx| view.update(cx, |this, cx| this.toggle_hide_viewed(cx))
-                    })),
-            )
+            .when(self.is_guest(), |d| d.child(div().flex_1().child(crate::confirm::count(files.len(), "file"))))
+            .when(!self.is_guest(), |d| {
+                d.child(
+                    div()
+                        .id("diff-hide-viewed")
+                        .debug_selector(|| "diff-hide-viewed".to_owned())
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .gap(z(8.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_hide_viewed(cx)))
+                        .child(div().flex_1().child(format!("{viewed} of {} viewed", files.len())))
+                        .child("Hide viewed")
+                        .child(ui::Switch::new("diff-hide-viewed-switch", hide).label("Hide viewed").on_change({
+                            let view = cx.entity();
+                            move |_, _, cx| view.update(cx, |this, cx| this.toggle_hide_viewed(cx))
+                        })),
+                )
+            })
             .child(
                 sidebar_icons::header_button("diff-tree", if tree { Icon::List } else { Icon::Folder })
                     .debug_selector(|| "diff-tree".to_owned())
@@ -3224,11 +3376,14 @@ impl DiffView {
                     }
                 }
             }));
-        self.rail.panel("diff-rail-edge", |v: &mut Self| &mut v.rail, cx).id("diff-rail").flex().flex_col().child(self.overview_row(cx)).child(rows).child(footer)
+        self.rail.panel("diff-rail-edge", |v: &mut Self| &mut v.rail, cx).id("diff-rail").flex().flex_col().when(self.share.is_none(), |d| d.child(self.overview_row(cx))).child(rows).child(footer)
     }
 
     fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let message = |text: String| div().flex_1().child(ui::empty_state(text, None)).into_any_element();
+        if let Some(why) = self.share_off() {
+            return div().flex_1().debug_selector(|| "share-diff-off".into()).child(ui::empty_state(why, None)).into_any_element();
+        }
         let Some(changes) = &self.changes else {
             return match self.error.clone() {
                 Some(e) => div().flex_1().child(ui::failed_note("diff-failed", e.into(), ui::Place::Pane, None)).into_any_element(),
@@ -3419,6 +3574,8 @@ struct RowHook {
     down: Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>,
     over: Rc<dyn Fn(&mut App)>,
     selected: bool,
+    /// A thread of the share covers the row: Some(true) when its card is the active one.
+    thread: Option<bool>,
 }
 
 impl RowHook {
@@ -3444,6 +3601,7 @@ impl RowHook {
                     over(cx);
                 }
             })
+            .when_some(self.thread, |d, active| d.child(div().absolute().inset_0().bg(c(if active { "comment_mark_active" } else { "comment_mark" }))))
             .when(self.selected, |d| d.child(div().absolute().inset_0().bg(c("row_step"))).child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(c("focus"))))
     }
 }
@@ -3598,9 +3756,14 @@ impl Render for DiffView {
         } else {
             body
         };
+        let body = match &self.share {
+            Some(share) => share.threads.update(cx, |threads, cx| threads.beside(div().flex().flex_1().min_w_0().h_full().child(body), true, cx)).into_any_element(),
+            None => body,
+        };
         let mut keys = KeyContext::default();
         keys.add("View");
-        keys.set("view", VIEW);
+        // A share's pane takes none of the review's keys, which would write into the session's own review.
+        keys.set("view", if self.share.is_some() { crate::sharing::diff::VIEW } else { VIEW });
         div()
             .id("diff-view")
             .size_full()
@@ -3610,7 +3773,7 @@ impl Render for DiffView {
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
             .child(self.toolbar(cx))
-            .children(self.commit_bar(cx))
+            .children(self.commit_bar(cx).filter(|_| self.share.is_none()))
             .children(menu)
             .children(file_menu)
             .children(note)
@@ -3651,6 +3814,9 @@ impl Render for DiffView {
             )
     }
 }
+
+#[cfg(test)]
+mod share_tests;
 
 #[cfg(test)]
 mod tests {

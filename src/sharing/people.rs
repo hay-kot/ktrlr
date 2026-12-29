@@ -10,7 +10,7 @@ use gpui::*;
 
 use super::commands::Level;
 use super::dialog::{countdown, invite_left_words};
-use super::state::{DeciderKind, Guest, GuestState, Invite, InviteOff, MAX_GUESTS, Role, Share, ends_in_words, initials_of, shown_name};
+use super::state::{DeciderKind, Guest, GuestState, HeldFile, Invite, InviteOff, MAX_GUESTS, Role, Share, ends_in_words, initials_of, shown_name};
 use super::{JoinedView, Shares};
 use crate::conversation_view::space;
 use crate::daemon;
@@ -34,6 +34,7 @@ const ROLE_LIST: f32 = 260.0;
 const EXTEND: &str = "extend";
 const DOCUMENTS: &str = "documents";
 const TASKS: &str = "tasks";
+const DIFF: &str = "diff";
 const COPY_LINK: &str = "copy-link";
 const TURN_OFF_LINK: &str = "turn-off-link";
 
@@ -63,6 +64,13 @@ pub enum PeopleEvent {
     ShowDocuments(bool),
     /// Shows the guests the tasks of the session, or takes them away.
     ShowTasks(bool),
+    /// Shows the guests the diff of the session, or takes it away.
+    ShowDiff(bool),
+    /// Shows the guests one diff file held back because it looks like a key. `version` is the content the host saw.
+    ShowHeld {
+        path: String,
+        version: String,
+    },
     Extend,
     /// The window asks before it runs `share.stop`.
     Stop,
@@ -104,6 +112,8 @@ pub struct PeopleView {
     answering: BTreeSet<u8>,
     /// Other clicks that wait for the news, by the call they made.
     calls: BTreeSet<&'static str>,
+    /// Held files whose Show to guests was clicked, as path and version, until the news or the wait ends.
+    held_shown: BTreeSet<(String, String)>,
     /// Counts the copies that reached the clipboard; Copied shows while the newest one is fresh.
     copies: u32,
     copied: Option<u32>,
@@ -148,6 +158,7 @@ impl PeopleView {
             errors: HashMap::new(),
             answering: BTreeSet::new(),
             calls: BTreeSet::new(),
+            held_shown: BTreeSet::new(),
             copies: 0,
             copied: None,
             scroll: ScrollHandle::new(),
@@ -431,10 +442,36 @@ impl PeopleView {
         };
         let documents = share.documents.map(|on| switch(DOCUMENTS, "Documents", on, PeopleEvent::ShowDocuments).into_any_element());
         let tasks = share.tasks.map(|on| with_tasks_tip("share-people-tasks-row", switch(TASKS, "Tasks", on, PeopleEvent::ShowTasks)).into_any_element());
-        // Room for two lines, so the rows under it stay when the words change with a switch.
-        let about =
-            div().min_h(z(2.0 * ABOUT_LINE)).child(also_see_words(share.documents.map(|on| (share.documents_project.as_deref(), on)), share.tasks == Some(true), share.documents_problem.as_deref()));
-        row("share-people-also-see".to_owned(), tile(Icon::Folder), words("Guests also see", about), vec![part_switches(documents.into_iter().chain(tasks))])
+        let diff = share.diff.map(|on| switch(DIFF, "Diff", on, PeopleEvent::ShowDiff).into_any_element());
+        // Room for three lines, so the rows under it stay when the words change with a switch.
+        let about = div().min_h(z(3.0 * ABOUT_LINE)).child(also_see_words(
+            share.documents.map(|on| (share.documents_project.as_deref(), on)),
+            share.tasks == Some(true),
+            share.diff,
+            share.documents_problem.as_deref(),
+            share.diff_problem.as_deref(),
+        ));
+        row("share-people-also-see".to_owned(), tile(Icon::Folder), words("Guests also see", about), vec![part_switches(documents.into_iter().chain(tasks).chain(diff))])
+    }
+
+    /// One row for a diff file held back from guests: its path, why it is held, and the button that shows it.
+    fn held_row(&mut self, n: usize, file: &HeldFile, cx: &mut Context<Self>) -> AnyElement {
+        let key = (file.path.clone(), file.version.clone());
+        let button = Button::new(SharedString::from(format!("share-people-held-show-{n}")), "Show to guests", ButtonKind::Secondary).compact().disabled(self.held_shown.contains(&key)).on_click(
+            cx.listener(move |this, _, _, cx| {
+                if !this.held_shown.insert(key.clone()) {
+                    return;
+                }
+                cx.emit(PeopleEvent::ShowHeld { path: key.0.clone(), version: key.1.clone() });
+                let key = key.clone();
+                this.release_later(cx, move |this| {
+                    this.held_shown.remove(&key);
+                });
+            }),
+        );
+        let path = div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).font_family(ui::mono()).child(file.path.clone());
+        let words = div().flex().flex_col().flex_1().min_w_0().gap(z(TEXT_GAP)).child(path).child(line(format!("share-people-held-why-{n}"), file.why.clone(), c("dim")));
+        row(format!("share-people-held-{n}"), tile(Icon::Document), words, vec![button.into_any_element()])
     }
 
     fn hosted_body(&mut self, share: &Share, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -444,8 +481,11 @@ impl PeopleView {
             rows.push(self.guest_row(share, guest, window, cx));
         }
         rows.push(self.invite_row(share, cx));
-        if share.documents.is_some() || share.tasks.is_some() {
+        if share.documents.is_some() || share.tasks.is_some() || share.diff.is_some() {
             rows.push(self.also_see_row(share, cx));
+        }
+        for (n, file) in share.diff_held.iter().enumerate() {
+            rows.push(self.held_row(n, file, cx));
         }
         rows.extend(self.commands_row(share, window, cx));
         let ends = share.ends_in(self.now).map(ends_in_words);
@@ -630,11 +670,16 @@ fn own_role_words(view: &JoinedView) -> String {
 }
 
 /// What guests read besides the conversation now. The project is named: it is all of its documents, not only this conversation's.
-/// `documents` is the project and whether they are on, None without a project.
-pub fn also_see_words(documents: Option<(Option<&str>, bool)>, tasks: bool, problem: Option<&str>) -> String {
+/// `documents` is the project and whether they are on, None without a project. `diff` is None from an older daemon, which says nothing of it.
+pub fn also_see_words(documents: Option<(Option<&str>, bool)>, tasks: bool, diff: Option<bool>, problem: Option<&str>, diff_problem: Option<&str>) -> String {
     const TASKS: &str = "the tasks of this session";
     let project = |project: Option<&str>| project.map_or("the project", |project| project.split_once("/drive/").map_or(project, |(_, name)| name)).to_owned();
-    match (documents, problem) {
+    let diff_words = match (diff, diff_problem) {
+        (Some(true), Some(why)) => format!(" They see no diff: {why}"),
+        (Some(true), None) => " Guests can read the diff.".to_owned(),
+        _ => String::new(),
+    };
+    let documents_words = match (documents, problem) {
         (Some((_, true)), Some(problem)) if tasks => format!("Guests can read {TASKS}. They see no documents: {problem}"),
         (Some((_, true)), Some(problem)) => format!("On, but guests see no documents: {problem}"),
         (Some((of, true)), None) if tasks => format!("Guests can read all documents of {}, also new ones, and {TASKS}.", project(of)),
@@ -642,7 +687,8 @@ pub fn also_see_words(documents: Option<(Option<&str>, bool)>, tasks: bool, prob
         _ if tasks => format!("Guests can read {TASKS}."),
         (Some((of, false)), _) => format!("Guests see no documents of {} and no tasks.", project(of)),
         (None, _) => "Guests see no tasks.".to_owned(),
-    }
+    };
+    documents_words + &diff_words
 }
 
 /// The switches of "Guests also see", one under the other, so the words beside them keep their room.
@@ -884,15 +930,20 @@ mod tests {
         assert_eq!(asked(&host, cx), [PeopleEvent::ShowDocuments(false)], "a second click before the news asks nothing");
 
         assert!(!drawn(cx, "share-people-tasks"), "an older daemon has no tasks to switch");
+        assert!(!drawn(cx, "share-people-diff"), "an older daemon has no diff to switch");
 
         let mut chat = share("sh-chat", json!(null));
         chat["tasks"] = json!(false);
+        chat["diff"] = json!(true);
         daemon::apply_share_for_test(chat);
         let (host, cx) = open(cx, "local/sh-chat");
         assert!(!drawn(cx, "share-people-documents"), "a chat without a project has only tasks");
         click(cx, "share-people-tasks");
         click(cx, "share-people-tasks");
         assert_eq!(asked(&host, cx), [PeopleEvent::ShowTasks(true)]);
+        click(cx, "share-people-diff");
+        click(cx, "share-people-diff");
+        assert_eq!(asked(&host, cx), [PeopleEvent::ShowDiff(false)], "a second click before the news asks nothing");
 
         daemon::apply_share_for_test(share("sh-none", json!(null)));
         let (_, cx) = open(cx, "local/sh-none");
@@ -908,8 +959,27 @@ mod tests {
             (web(false), false, None, "Guests see no documents of acme/web and no tasks."),
             (None, false, None, "Guests see no tasks."),
         ] {
-            assert_eq!(also_see_words(documents, tasks, problem), words);
+            assert_eq!(also_see_words(documents, tasks, None, problem, None), words, "an older daemon says nothing of the diff");
+            assert_eq!(also_see_words(documents, tasks, Some(false), problem, None), words, "a diff that is off adds nothing");
+            assert_eq!(also_see_words(documents, tasks, Some(true), problem, None), format!("{words} Guests can read the diff."));
+            assert_eq!(also_see_words(documents, tasks, Some(true), problem, Some("no git here")), format!("{words} They see no diff: no git here"));
         }
+    }
+
+    #[gpui::test]
+    fn a_held_diff_file_shows_its_reason_and_its_button_shows_it_to_guests_once(cx: &mut TestAppContext) {
+        let mut share = hosted("sh-held", json!([]));
+        share["diff"] = json!(true);
+        share["diff_held"] = json!([{ "path": ".env", "why": "looks like a key", "version": "v1" }, { "path": "deploy.pem", "why": "looks like a key", "version": "v2" }]);
+        daemon::apply_share_for_test(share);
+        let (host, cx) = open(cx, "local/sh-held");
+        assert!(drawn(cx, "share-people-held-why-0") && drawn(cx, "share-people-held-1"), "each held file has a row with its reason");
+        click(cx, "share-people-held-show-1");
+        click(cx, "share-people-held-show-1");
+        assert_eq!(asked(&host, cx), [PeopleEvent::ShowHeld { path: "deploy.pem".to_owned(), version: "v2".to_owned() }], "a second click before the news asks nothing");
+
+        news(&host, cx, hosted("sh-held", json!([])));
+        assert!(!drawn(cx, "share-people-held-0"), "once shown, the file leaves the list");
     }
 
     #[gpui::test]

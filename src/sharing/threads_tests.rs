@@ -4,8 +4,9 @@ use gpui::{AppContext as _, Entity, ParentElement as _, Styled as _, TestAppCont
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
-use super::{Act, Letters, Source, call_for, refused_send};
+use super::{Act, Board, DiffRow, Letters, Source, call_for, refused_send, rows_label};
 use crate::daemon;
+use crate::diff_view::data::Side as DiffSide;
 use crate::sessions::calls::SessionCalls;
 use crate::sharing::documents::DocumentsView;
 
@@ -149,12 +150,56 @@ fn a_quote_whose_second_line_is_far_away_marks_the_first() {
 #[test]
 fn each_action_is_one_call_of_the_host_or_one_to_the_host() {
     let (hosted, joined) = (Source::Hosted("box/sh-1".into()), Source::Joined("local/sj-1".into()));
-    let resolve = |source, reopen| call_for(source, "a.md", Act::Resolve { thread: "box/k3".into(), reopen });
+    let resolve = |source, reopen| call_for(source, "a.md", false, Act::Resolve { thread: "box/k3".into(), reopen });
     assert_eq!(resolve(&hosted, true), ("share.resolve", json!({ "thread": "box/k3", "reopen": true })));
     assert_eq!(resolve(&joined, true), ("share.joined_thread", json!({ "joined": "local/sj-1", "document": "a.md", "act": "reopen", "thread": "box/k3" })));
     assert_eq!(resolve(&joined, false).1["act"], "resolve");
-    assert_eq!(call_for(&hosted, "a.md", Act::Send { seen: 4 }), ("share.send_threads", json!({ "share": "box/sh-1", "document": "a.md", "seen": 4 })));
-    assert_eq!(call_for(&hosted, "a.md", Act::Delete { thread: "k3".into(), comment: "c1".into() }), ("share.delete_comment", json!({ "thread": "k3", "comment": "c1" })));
+    assert_eq!(call_for(&hosted, "a.md", false, Act::Send { seen: 4 }), ("share.send_threads", json!({ "share": "box/sh-1", "document": "a.md", "seen": 4 })));
+    assert_eq!(call_for(&hosted, "a.md", false, Act::Delete { thread: "k3".into(), comment: "c1".into() }), ("share.delete_comment", json!({ "thread": "k3", "comment": "c1" })));
+}
+
+#[test]
+fn a_comment_on_rows_of_the_diff_and_its_send_name_the_diff_not_a_document() {
+    let (hosted, joined) = (Source::Hosted("box/sh-1".into()), Source::Joined("local/sj-1".into()));
+    let (start, end) = (DiffRow { side: DiffSide::Additions, line: 12 }, DiffRow { side: DiffSide::Deletions, line: 7 });
+    let act = || Act::StartDiff { file: "src/form.rs".into(), version: "v1".into(), start, end, text: "why?".into() };
+    let wire = (json!({ "side": "new", "line": 12 }), json!({ "side": "old", "line": 7 }));
+    assert_eq!(
+        call_for(&hosted, "", true, act()),
+        ("share.comment", json!({ "share": "box/sh-1", "document": "src/form.rs", "diff": true, "diff_version": "v1", "start": wire.0, "end": wire.1, "text": "why?" }))
+    );
+    assert_eq!(
+        call_for(&joined, "", true, act()),
+        ("share.joined_thread", json!({ "joined": "local/sj-1", "act": "start_diff", "file": "src/form.rs", "diff_version": "v1", "start": wire.0, "end": wire.1, "text": "why?" }))
+    );
+    assert_eq!(call_for(&hosted, "", true, Act::Send { seen: 4 }), ("share.send_threads", json!({ "share": "box/sh-1", "diff": true, "seen": 4 })));
+    assert_eq!(call_for(&joined, "", true, Act::Send { seen: 4 }), ("share.joined_thread", json!({ "joined": "local/sj-1", "act": "send_diff", "seen": 4 })));
+    assert_eq!(call_for(&joined, "", true, Act::Resolve { thread: "box/k3".into(), reopen: false }).1.get("document"), None, "a thread on the diff names no document");
+}
+
+#[test]
+fn the_hosts_threads_on_the_diff_make_one_board_file_by_file() {
+    let thread = |id: &str, line: u32| json!({ "id": id, "quote": "+x", "line": line, "span": { "start": { "side": "new", "line": line }, "end": { "side": "new", "line": line + 1 } }, "by": { "kind": "host" }, "comments": [] });
+    let answer = json!({ "documents": [
+        { "document": "b.rs", "diff": true, "revision": 9, "to_send": 3, "threads": [thread("k2", 4)] },
+        { "document": "a.rs", "diff": true, "revision": 9, "to_send": 3, "threads": [thread("k3", 8), thread("k1", 2)] },
+        { "document": "plan.md", "revision": 2, "to_send": 1, "threads": [thread("k9", 1)] },
+    ] });
+    let board = Board::of(&Source::Hosted("local/sh-1".into()), "", true, &answer).unwrap();
+    assert_eq!(board.threads.iter().map(|thread| thread.id.as_str()).collect::<Vec<_>>(), ["k1", "k3", "k2"], "a document's threads are not the diff's");
+    assert_eq!((board.revision, board.to_send), (9, 3));
+    assert_eq!(board.threads[0].file.as_deref(), Some("a.rs"));
+    let none = Board::of(&Source::Joined("local/sj-1".into()), "", true, &json!({ "listed": false, "threads": [] }));
+    assert_eq!(none, None, "the guest waits for the host's list");
+}
+
+#[test]
+fn rows_read_as_lines_of_the_side_they_count_on() {
+    let row = |side, line| DiffRow { side, line };
+    assert_eq!(rows_label(row(DiffSide::Additions, 12), row(DiffSide::Additions, 12)), "L12");
+    assert_eq!(rows_label(row(DiffSide::Additions, 12), row(DiffSide::Additions, 14)), "L12-14");
+    assert_eq!(rows_label(row(DiffSide::Deletions, 7), row(DiffSide::Deletions, 9)), "old L7-9");
+    assert_eq!(rows_label(row(DiffSide::Deletions, 7), row(DiffSide::Additions, 9)), "old L7 to L9");
 }
 
 #[test]

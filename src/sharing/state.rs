@@ -6,6 +6,14 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::Value;
 
+/// A diff file the daemon holds back from guests until the host says yes. `version` names the content the host saw.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct HeldFile {
+    pub path: String,
+    pub why: String,
+    pub version: String,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShareState {
@@ -419,6 +427,15 @@ pub struct Share {
     /// Whether guests see the tasks of the session. None from an older daemon.
     #[serde(default)]
     pub tasks: Option<bool>,
+    /// Whether guests see the diff of the session's changes. None from an older daemon.
+    #[serde(default)]
+    pub diff: Option<bool>,
+    /// The diff files held back from guests because they look like keys, until the host shows them.
+    #[serde(default)]
+    pub diff_held: Vec<HeldFile>,
+    /// Why guests see no diff although it is on.
+    #[serde(default)]
+    pub diff_problem: Option<String>,
     /// Who answers the agent. None from an older daemon, and for an agent that never asks.
     #[serde(default)]
     pub level: Option<super::commands::Level>,
@@ -514,8 +531,10 @@ impl Share {
         self.asking() + self.waiting_messages()
     }
 
+    /// What the share asks of the host: guests who ask to get in and diff files that wait for a yes.
     pub fn asking(&self) -> usize {
-        self.guests.iter().filter(|g| g.state == GuestState::Requesting).count()
+        let held = if self.is_over() { 0 } else { self.diff_held.len() };
+        self.guests.iter().filter(|g| g.state == GuestState::Requesting).count() + held
     }
 
     /// Messages that wait for an answer, but not those of a guest who is gone.
@@ -1112,6 +1131,17 @@ mod tests {
         assert!(!with(json!({})).unwrap().need_yes(), "while the agent asks there is nothing to say yes to");
         let older: Share = serde_json::from_value(json!({ "id": "sh-1", "session": "s-1", "agent": "codex" })).unwrap();
         assert_eq!(older.editors, None);
+    }
+
+    #[test]
+    fn held_diff_files_count_toward_what_the_share_asks_until_it_is_over() {
+        let mut share: Share =
+            serde_json::from_value(json!({ "id": "sh-1", "session": "s-1", "agent": "codex", "state": "live", "diff_held": [{ "path": ".env", "why": "looks like a key", "version": "v1" }] }))
+                .unwrap();
+        assert_eq!(share.diff_held, [HeldFile { path: ".env".into(), why: "looks like a key".into(), version: "v1".into() }]);
+        assert_eq!(share.asking(), 1);
+        share.state = ShareState::Ended;
+        assert_eq!(share.asking(), 0, "an ended share asks nothing");
     }
 
     fn editor_share(approval_on: Option<&str>, proposals: Value) -> Value {

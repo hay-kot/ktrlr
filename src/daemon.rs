@@ -1284,6 +1284,10 @@ impl Shared {
         } else if kind == "share.joined.document" {
             let id = data["joined"].as_str().map(|id| crate::sharing::state::qualify(data["machine"].as_str().unwrap_or("local"), id));
             self.joined.document_came(id.as_deref().unwrap_or_default());
+        } else if kind == "share.joined.diff" {
+            if let Some(id) = data["joined"].as_str() {
+                self.joined.diff_came(&crate::sharing::state::qualify(data["machine"].as_str().unwrap_or("local"), id));
+            }
         } else if kind == "share.joined.thread" {
             if let Some(id) = data["joined"].as_str() {
                 self.joined.threads_changed(&crate::sharing::state::qualify(data["machine"].as_str().unwrap_or("local"), id));

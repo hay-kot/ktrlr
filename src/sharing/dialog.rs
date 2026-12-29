@@ -247,6 +247,8 @@ pub struct ShareDialog {
     documents: bool,
     /// Whether guests see the tasks of the session.
     tasks: bool,
+    /// Whether guests see the diff of the session. Off until the host says so: a diff can hold more than the conversation shows.
+    diff: bool,
     /// A call is on its way: the primary says so and takes no click.
     working: Option<&'static str>,
     failure: Option<Failure>,
@@ -317,6 +319,7 @@ impl ShareDialog {
             project,
             documents: true,
             tasks: true,
+            diff: false,
             working: None,
             failure: None,
             now: Instant::now(),
@@ -484,7 +487,8 @@ impl ShareDialog {
         self.working = Some("Creating...");
         self.failure = None;
         let (role, link) = (self.picked_role(cx), self.picked_link(cx));
-        let mut input = json!({ "session": self.session, "agent": self.agent, "ends": self.picked_ends(cx).wire(), "history": self.history, "tasks": self.tasks, "link": link.json() });
+        let mut input =
+            json!({ "session": self.session, "agent": self.agent, "ends": self.picked_ends(cx).wire(), "history": self.history, "tasks": self.tasks, "diff": self.diff, "link": link.json() });
         if role != Role::Participant {
             input["role"] = json!(role.word());
         }
@@ -963,10 +967,11 @@ impl ShareDialog {
         };
         let documents = self.project.is_some().then(|| switch("share-documents", "Documents", self.documents, |this, on| this.documents = on).into_any_element());
         let tasks = people::with_tasks_tip("share-tasks-row", switch("share-tasks", "Tasks", self.tasks, |this, on| this.tasks = on)).into_any_element();
-        let about = people::also_see_words(self.project.as_deref().map(|project| (Some(project), self.documents)), self.tasks, None);
-        // Room for two lines, so the card keeps its height when the words change.
-        let about = div().min_h(z(2.0 * ui::setting::ABOUT_LINE)).child(about).into_any_element();
-        ui::setting::row("Guests also see", Some(about), people::part_switches(documents.into_iter().chain([tasks]))).into_any_element()
+        let diff = switch("share-diff", "Diff", self.diff, |this, on| this.diff = on).into_any_element();
+        let about = people::also_see_words(self.project.as_deref().map(|project| (Some(project), self.documents)), self.tasks, Some(self.diff), None, None);
+        // Room for three lines, so the card keeps its height when the words change.
+        let about = div().min_h(z(3.0 * ui::setting::ABOUT_LINE)).child(about).into_any_element();
+        ui::setting::row("Guests also see", Some(about), people::part_switches(documents.into_iter().chain([tasks, diff]))).into_any_element()
     }
 
     /// The invite link: cut short with Copy beside it, how it stands with Turn off beside that, and who asks. The link never shows
@@ -1357,7 +1362,7 @@ mod tests {
         click(cx, "share-primary");
         assert_eq!(
             *created.lock().unwrap(),
-            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "tasks": true, "link": { "uses": 1, "expires": "one_hour" } })],
+            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "tasks": true, "diff": false, "link": { "uses": 1, "expires": "one_hour" } })],
             "Share, then Create invite link: nothing to pick for one guest"
         );
         draw(cx);
@@ -1367,7 +1372,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_form_shares_the_documents_and_the_tasks_unless_they_are_switched_off(cx: &mut TestAppContext) {
+    fn the_form_shares_the_documents_and_the_tasks_unless_they_are_switched_off_and_the_diff_only_when_switched_on(cx: &mut TestAppContext) {
         assert_eq!(super::project_of(&json!({ "repo": "acme/web" })).as_deref(), Some("acme/web"));
         assert_eq!(super::project_of(&json!({ "repo": "acme/web", "workspace": "local/workspace/ops" })), None, "an agent workspace has documents of its own");
         assert_eq!(super::project_of(&json!({ "repo": "" })), None, "a chat has no project");
@@ -1383,11 +1388,12 @@ mod tests {
             if off {
                 click(cx, "share-documents-switch");
                 click(cx, "share-tasks-switch");
+                click(cx, "share-diff-switch");
             }
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
             let sent = created.lock().unwrap()[0].clone();
-            assert_eq!((&sent["documents"], &sent["tasks"]), (&json!(!off), &json!(!off)));
+            assert_eq!((&sent["documents"], &sent["tasks"], &sent["diff"]), (&json!(!off), &json!(!off), &json!(off)));
         }
     }
 
@@ -1406,7 +1412,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             *created.lock().unwrap(),
-            [json!({ "session": "s-1", "agent": "claude", "ends": "4h", "history": false, "tasks": true, "role": "viewer", "link": { "uses": 3, "expires": "ten_minutes" } })]
+            [json!({ "session": "s-1", "agent": "claude", "ends": "4h", "history": false, "tasks": true, "diff": false, "role": "viewer", "link": { "uses": 3, "expires": "ten_minutes" } })]
         );
     }
 
@@ -1463,7 +1469,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             *created.lock().unwrap(),
-            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "tasks": true, "role": "viewer", "link": { "uses": 1, "expires": "one_hour" } })],
+            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "tasks": true, "diff": false, "role": "viewer", "link": { "uses": 1, "expires": "one_hour" } })],
             "a pick leaves the keyboard on the dialog, so Enter makes the link"
         );
     }

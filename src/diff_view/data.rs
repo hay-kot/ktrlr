@@ -494,6 +494,14 @@ impl std::fmt::Display for ReadFailure {
 }
 
 pub trait DiffSource: Send + Sync + 'static {
+    /// Rises when the diff may have changed: the view reads it again then.
+    fn news(&self, session: &str) -> u64 {
+        crate::daemon::diff_changes(session)
+    }
+    /// How many files one read asks for.
+    fn window(&self) -> usize {
+        super::stream::WINDOW
+    }
     fn changes(&self, session: &str, target: &Target) -> Result<Changes, String>;
     fn files(&self, session: &str, target: &Target, paths: &[String]) -> Result<Vec<FileDiff>, String>;
     /// Lines `from` to `to` of `path`'s newer side, every one as context.

@@ -88,7 +88,7 @@ fn forms(content: &Content) -> Vec<(&'static str, Form)> {
                 crate::drive_view::VIEW => &[("project", Qualified)],
                 crate::run_view::VIEW => &[("run", Bare)],
                 crate::workspace_view::VIEW => &[("workspace", Qualified)],
-                crate::sharing::chat_view::VIEW | crate::sharing::people::VIEW | crate::sharing::documents::VIEW | crate::sharing::tasks::VIEW => &[("share", Qualified)],
+                crate::sharing::chat_view::VIEW | crate::sharing::people::VIEW | crate::sharing::documents::VIEW | crate::sharing::diff::VIEW | crate::sharing::tasks::VIEW => &[("share", Qualified)],
                 _ => &[],
             };
             let machine = if props["file"].is_string() { MachineWord } else { Machine };

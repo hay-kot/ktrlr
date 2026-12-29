@@ -1135,6 +1135,8 @@ pub struct AppWindow {
     people_views: HashMap<String, (Entity<crate::sharing::people::PeopleView>, Subscription)>,
     /// The Documents view of each pane that shows one, by pane.
     document_views: HashMap<String, Entity<crate::sharing::documents::DocumentsView>>,
+    /// The Diff pane of a share, by pane, with the share it shows.
+    share_diff_views: HashMap<String, (Entity<crate::diff_view::DiffView>, String, Subscription)>,
     shared_tasks_views: HashMap<String, Entity<crate::sharing::tasks::TasksPane>>,
     /// By pane, the Chat panes of shares.
     chat_views: HashMap<String, (Entity<crate::sharing::chat_view::ChatView>, Subscription)>,
@@ -1473,6 +1475,7 @@ impl AppWindow {
             guest_views: HashMap::new(),
             people_views: HashMap::new(),
             document_views: HashMap::new(),
+            share_diff_views: HashMap::new(),
             shared_tasks_views: HashMap::new(),
             chat_views: HashMap::new(),
             left_joined: Default::default(),
@@ -2610,6 +2613,7 @@ impl AppWindow {
         self.sync_guest_views(window, cx);
         self.sync_people_views(window, cx);
         self.sync_document_views(cx);
+        self.sync_share_diff_views(window, cx);
         self.sync_shared_tasks_views(cx);
         self.sync_chat_views(window, cx);
         let conversations = self.view_blocks(crate::conversation_view::VIEW);
@@ -5923,7 +5927,7 @@ impl AppWindow {
         }
         let inbox = || self.inbox_views.get(pane).map(|(v, _)| v.focus_handle(cx));
         let flow = || self.flow_views.get(pane).map(|v| v.focus_handle(cx));
-        let diff = || self.diff_views.get(pane).map(|(v, _)| v.focus_handle(cx));
+        let diff = || self.diff_views.get(pane).map(|(v, _)| v).or_else(|| self.share_diff_views.get(pane).map(|(v, _, _)| v)).map(|v| v.focus_handle(cx));
         let conversation = || self.conversation_views.get(pane).map(|(v, _)| v.read(cx).focus_target(cx));
         let needs_you = || self.needs_you_views.get(pane).map(|(v, _)| v.focus_handle(cx));
         let chat = || self.chat_views.get(pane).map(|(v, _)| v.read(cx).focus_target(cx));
@@ -6129,7 +6133,7 @@ impl AppWindow {
         let focused = self.model.focused_pane().filter(|_| shows_tabs).and_then(|pane| {
             let drive = self.drive_views.get(&pane).map(|(v, _)| SidebarFold::of(v));
             let flow = self.flow_views.get(&pane).map(SidebarFold::of);
-            let diff = self.diff_views.get(&pane).map(|(v, _)| SidebarFold::of(v));
+            let diff = self.diff_views.get(&pane).map(|(v, _)| v).or_else(|| self.share_diff_views.get(&pane).map(|(v, _, _)| v)).map(SidebarFold::of);
             let documents = self.document_views.get(&pane).map(SidebarFold::of);
             let tasks = self.shared_tasks_views.get(&pane).map(SidebarFold::of);
             drive.or(flow).or(diff).or(documents).or(tasks)
@@ -22501,6 +22505,16 @@ mod tests {
         assert!(!drawn(cx, "share-tree-local/sj-p1-tasks") && drawn(cx, "share-tasks-off"), "switched off: the row goes, and the pane stays and says so");
         let answer = view.update_in(cx, |this, window, cx| this.run_as("share.show", json!({ "share": "local/sh-1", "part": "tasks" }), false, window, cx));
         assert!(answer["error"].is_string(), "the host's guests see no tasks: {answer}");
+        crate::daemon::apply_joined_for_test("local", showing(json!(["agent", "chat", "people", "diff"])));
+        view.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        click(cx, "share-tree-local/sj-p1-diff");
+        assert_eq!(view.read_with(cx, |this, _| this.share_diff_views.values().map(|(_, share, _)| share.clone()).collect::<Vec<_>>()), ["local/sj-p1"], "Diff opens the share's diff pane");
+        assert!(!drawn(cx, "share-diff-off"));
+        crate::daemon::apply_joined_for_test("local", showing(json!(["agent", "chat", "people"])));
+        view.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        assert!(!drawn(cx, "share-tree-local/sj-p1-diff") && drawn(cx, "share-diff-off"), "switched off: the row goes, and the pane stays and says so");
         let mut with_tasks = listed["shares"][0].clone();
         with_tasks["tasks"] = json!(true);
         crate::daemon::apply_share_for_test(with_tasks);

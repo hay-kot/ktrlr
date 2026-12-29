@@ -102,6 +102,8 @@ pub enum Note {
     NoLines,
     Binary,
     Truncated,
+    /// Too big for the host to send to a guest.
+    TooBig,
     Unavailable,
     Gone,
     Error(String),
@@ -114,6 +116,7 @@ impl Note {
             Note::NoLines => "Renamed, no content changes.".into(),
             Note::Binary => "Binary file, not shown.".into(),
             Note::Truncated => "Too large to show: over 20,000 changed lines.".into(),
+            Note::TooBig => "Too large to share.".into(),
             Note::Unavailable => "Nothing to show: not a regular file.".into(),
             Note::Gone => "No longer changed: it went back to the base since the list was read.".into(),
             Note::Error(e) => format!("Couldn't read this file: {e}"),
@@ -126,7 +129,9 @@ fn note_of(diff: &FileDiff) -> Option<Note> {
         "text" if diff.hunks.is_empty() => Some(Note::NoLines),
         "text" => None,
         "binary" => Some(Note::Binary),
+        "loading" => Some(Note::Loading),
         "truncated" => Some(Note::Truncated),
+        "too_big" => Some(Note::TooBig),
         "unavailable" => Some(Note::Unavailable),
         "gone" => Some(Note::Gone),
         _ => Some(Note::Error(diff.error.clone().unwrap_or_else(|| format!("unknown state {:?}", diff.state)))),
@@ -240,7 +245,7 @@ pub struct Extras {
     pub composer: Option<(usize, At)>,
 }
 
-fn on_line(row: &Row, side: Side, line: u32) -> bool {
+pub fn on_line(row: &Row, side: Side, line: u32) -> bool {
     match side {
         Side::Additions => row.new_line == line,
         Side::Deletions => row.old_line == line,
@@ -326,10 +331,10 @@ pub fn items_with(
     items
 }
 
-/// The windows of `WINDOW` files that the items in `visible` belong to.
-pub fn windows_of(items: &[Item], visible: Range<usize>) -> Vec<usize> {
+/// The windows of `window` files that the items in `visible` belong to.
+pub fn windows_of(items: &[Item], visible: Range<usize>, window: usize) -> Vec<usize> {
     let end = visible.end.min(items.len());
-    let mut windows: Vec<usize> = items.get(visible.start.min(end)..end).unwrap_or_default().iter().map(|i| i.file() / WINDOW).collect();
+    let mut windows: Vec<usize> = items.get(visible.start.min(end)..end).unwrap_or_default().iter().map(|i| i.file() / window).collect();
     windows.dedup();
     windows
 }
@@ -629,9 +634,9 @@ mod tests {
     #[test]
     fn the_visible_items_name_their_read_windows() {
         let items = [Item::Header(0), Item::Gap(199), Item::Header(200), Item::Header(450)];
-        assert_eq!(windows_of(&items, 0..2), [0]);
-        assert_eq!(windows_of(&items, 1..4), [0, 1, 2]);
-        assert_eq!(windows_of(&items, 3..9), [2], "a range past the end stops at the end");
+        assert_eq!(windows_of(&items, 0..2, WINDOW), [0]);
+        assert_eq!(windows_of(&items, 1..4, WINDOW), [0, 1, 2]);
+        assert_eq!(windows_of(&items, 3..9, WINDOW), [2], "a range past the end stops at the end");
     }
 
     #[test]

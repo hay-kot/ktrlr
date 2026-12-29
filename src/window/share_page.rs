@@ -4,6 +4,7 @@
 use super::*;
 use crate::settings::z;
 use crate::sharing::chat_view::{self, ChatEvent, ChatView};
+use crate::sharing::diff::{self as share_diff, SharedDiffSource};
 use crate::sharing::documents::{self, DocumentsView};
 use crate::sharing::owners::{self, Claim};
 use crate::sharing::people::{self, PeopleEvent, PeopleView};
@@ -40,12 +41,14 @@ pub(super) struct StoppedShare {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Kind {
-    /// `project` is the Drive project whose documents the guests see, while they see any, and `tasks` whether they see the session's tasks.
+    /// `project` is the Drive project whose documents the guests see, while they see any, and `tasks` and `diff` whether they see the
+    /// session's tasks and its diff.
     Hosted {
         session: String,
         agent: String,
         project: Option<String>,
         tasks: bool,
+        diff: bool,
     },
     Joined {
         agent: String,
@@ -86,6 +89,7 @@ fn kind_of(share: &str) -> Option<Kind> {
             agent: s.agent.clone(),
             project: s.documents_project.clone().filter(|_| s.documents == Some(true)),
             tasks: s.tasks == Some(true),
+            diff: s.diff == Some(true),
         });
         hosted.or_else(|| joined.get(share).map(|view| Kind::Joined { agent: view.agent_name() }))
     })
@@ -97,7 +101,8 @@ fn has(share: &str, kind: &Kind, part: Part) -> bool {
         (Part::Agent | Part::Chat | Part::People, _) => true,
         (Part::Documents, Kind::Hosted { project, .. }) => project.is_some(),
         (Part::Tasks, Kind::Hosted { tasks, .. }) => *tasks,
-        (Part::Documents | Part::Tasks, Kind::Joined { .. }) => crate::daemon::with_joined(|joined| joined.get(share).is_some_and(|view| view.has_part(part.word()))),
+        (Part::Diff, Kind::Hosted { diff, .. }) => *diff,
+        (Part::Documents | Part::Diff | Part::Tasks, Kind::Joined { .. }) => crate::daemon::with_joined(|joined| joined.get(share).is_some_and(|view| view.has_part(part.word()))),
     }
 }
 
@@ -112,6 +117,7 @@ fn shows(share: &str, kind: &Kind, part: Part, content: Option<&Content>) -> boo
         (Part::People, _) => view == people::VIEW && props["share"] == share,
         (Part::Documents, Kind::Hosted { project, .. }) => view == crate::drive_view::VIEW && props["share"] == share && project.as_deref().is_some_and(|project| props["project"] == project),
         (Part::Documents, Kind::Joined { .. }) => view == documents::VIEW && props["share"] == share,
+        (Part::Diff, _) => view == share_diff::VIEW && props["share"] == share,
         // The pane keeps what the person filters by in its props, so any Tasks view in the share's space is this part.
         (Part::Tasks, Kind::Hosted { .. }) => view == crate::tasks_view::VIEW,
         (Part::Tasks, Kind::Joined { .. }) => view == tasks::VIEW && props["share"] == share,
@@ -317,6 +323,7 @@ impl AppWindow {
             // The host reads its own project where it always does: in the Drive view, here with the threads the guests see.
             (Part::Documents, Kind::Hosted { project, .. }) => Content::View { view: crate::drive_view::VIEW.to_owned(), props: json!({ "project": project, "share": share }) },
             (Part::Documents, Kind::Joined { .. }) => Content::View { view: documents::VIEW.to_owned(), props: json!({ "share": share }) },
+            (Part::Diff, _) => Content::View { view: share_diff::VIEW.to_owned(), props: json!({ "share": share }) },
             (Part::Tasks, Kind::Hosted { session, .. }) => Content::View { view: crate::tasks_view::VIEW.to_owned(), props: json!({ "query": format!("session:{session}") }) },
             (Part::Tasks, Kind::Joined { .. }) => Content::View { view: tasks::VIEW.to_owned(), props: json!({ "share": share }) },
         };
@@ -384,6 +391,38 @@ impl AppWindow {
         }
     }
 
+    /// The Diff pane of a share: the host's reads the session's own diff, a guest's the host's through its daemon. A pane whose share
+    /// changed its kind or is gone is built again.
+    pub(super) fn sync_share_diff_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panes: Vec<(String, String)> = self.view_blocks(share_diff::VIEW).into_iter().filter_map(|(id, props)| Some((id, props["share"].as_str()?.to_owned()))).collect();
+        self.share_diff_views.retain(|id, (_, share, _)| panes.iter().any(|(pane, shown)| pane == id && shown == share));
+        for (pane, share) in panes {
+            if self.share_diff_views.contains_key(&pane) {
+                continue;
+            }
+            let calls = self.session_calls.clone();
+            let view = match kind_of(&share) {
+                Some(Kind::Hosted { session, .. }) => {
+                    let source: Arc<dyn crate::diff_view::data::DiffSource> = if cfg!(test) { Arc::new(crate::diff_view::data::NoDaemon) } else { Arc::new(crate::diff_view::data::DaemonSource) };
+                    let threads = crate::sharing::threads::Source::Hosted(share.clone());
+                    cx.new(|cx| crate::diff_view::DiffView::shared(session, source, threads, calls, None, window, cx))
+                }
+                Some(Kind::Joined { .. }) => {
+                    let guest = Arc::new(SharedDiffSource::new(share.clone(), calls.clone()));
+                    let threads = crate::sharing::threads::Source::Joined(share.clone());
+                    cx.new(|cx| crate::diff_view::DiffView::shared(share.clone(), guest.clone(), threads, calls, Some(guest), window, cx))
+                }
+                None => continue,
+            };
+            let events = cx.subscribe_in(&view, window, |this, _, event: &crate::diff_view::DiffEvent, window, cx| {
+                if let crate::diff_view::DiffEvent::Toast(notification) = event {
+                    this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+                }
+            });
+            self.share_diff_views.insert(pane, (view, share, events));
+        }
+    }
+
     pub(super) fn sync_document_views(&mut self, cx: &mut Context<Self>) {
         let panes: Vec<(String, String)> = self.view_blocks(documents::VIEW).into_iter().filter_map(|(id, props)| Some((id, props["share"].as_str()?.to_owned()))).collect();
         self.document_views.retain(|id, view| panes.iter().any(|(pane, share)| pane == id && view.read(cx).share() == share));
@@ -445,6 +484,11 @@ impl AppWindow {
             PeopleEvent::TurnOffLink => self.share_call("share.uninvite", json!({ "share": share }), window, cx),
             PeopleEvent::ShowDocuments(on) => self.share_call("share.parts", json!({ "share": share, "documents": on }), window, cx),
             PeopleEvent::ShowTasks(on) => self.share_call("share.parts", json!({ "share": share, "tasks": on }), window, cx),
+            PeopleEvent::ShowDiff(on) => self.share_call("share.parts", json!({ "share": share, "diff": on }), window, cx),
+            PeopleEvent::ShowHeld { path, version } => {
+                let detail = "It was held back because it looks like a key. Guests can read it once it shows, and they may keep a copy. A change to the file holds it back again.";
+                self.ask(&format!("Show {path} to guests?"), detail, "Show to guests", "share.diff_show", json!({ "share": share, "path": path, "version": version }), window, cx)
+            }
             PeopleEvent::Extend => self.run("share.extend", json!({ "share": share }), window, cx),
             PeopleEvent::Stop => self.ask_to_stop_share(share, window, cx),
             PeopleEvent::Leave => self.leave_joined(share, window, cx),
