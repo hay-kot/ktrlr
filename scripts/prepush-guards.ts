@@ -105,6 +105,14 @@ export function listed(rust: string, name: string): Map<string, number> {
   return new Map([...body.matchAll(/^\s*\(?\s*"([^"]+)",(?: (\d+),)?/gm)].map(m => [m[1], Number(m[2] ?? 0)]));
 }
 
+/** The strings of a Rust `const name: &[&str] = &[...]` list. */
+export function stringList(rust: string, name: string): Map<string, number> {
+  const start = rust.indexOf(`const ${name}:`);
+  if (start < 0) throw new Error(`no const ${name}: the Rust test moved, update scripts/prepush-guards.ts`);
+  const body = rust.slice(start, rust.indexOf("];", start));
+  return new Map([...body.matchAll(/"([^"]+)"/g)].map(m => [m[1], 0]));
+}
+
 /** Whether the guide names `op`, as the_guide_names_every_ktrl_op in crates/ktrl/tests/guide.rs reads it. */
 export function guideNames(guide: string, op: string): boolean {
   const words = guide.split(/\s+/);
@@ -119,7 +127,7 @@ export function guideNames(guide: string, op: string): boolean {
 /** The places a catalog op must appear in that cargo tests of other crates check. */
 export function opProblems(ops: CatalogOp[], guide: string, twoMachines: string, multiMachine: string): string[] {
   const pending = listed(twoMachines, "PENDING");
-  const addressed = new Map([...listed(multiMachine, "ADDRESSED"), ...listed(multiMachine, "OPS_WITHOUT_MACHINE")]);
+  const addressed = new Map([...listed(multiMachine, "ADDRESSED"), ...listed(multiMachine, "OPS_WITHOUT_MACHINE"), ...stringList(multiMachine, "RUN_ADDRESSED")]);
   return ops.flatMap(op => {
     const problems: string[] = [];
     if (!guideNames(guide, op.name)) problems.push(`${op.name}: name it in defaults/AGENTS.md, under "The ktrl daemon"`);

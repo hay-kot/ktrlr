@@ -31,11 +31,15 @@ describe("kitchen-sink stub", () => {
 describe("op lists", () => {
   const op = (name: string, properties = {}) => ({ name, layer: "core", toolset: "t", effect: "read", summary: "", guidance: "", input_schema: { properties } });
   const twoMachines = 'const PENDING: &[(&str, &str)] = &[\n    ("a.pending", "why"),\n];\nfn two_machines_task_show() {}\nfn two_machines_drive_table() {}\n';
-  const multiMachine = 'const ADDRESSED: &[(&str, &str)] = &[\n    ("task.show", "its id"),\n];\nconst OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[\n    (\n        "a.pending",\n        "why",\n    ),\n];\n';
+  const multiMachine = 'const ADDRESSED: &[(&str, &str)] = &[\n    ("task.show", "its id"),\n];\nconst OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[\n    (\n        "a.pending",\n        "why",\n    ),\n];\nconst RUN_ADDRESSED: &[&str] = &[\n    "run.show",\n];\n';
 
   test("an op in every list passes, by its name, its command or a list of verbs", () => {
     const ops = [op("task.show"), op("drive.table", { machine: {} }), op("a.pending")];
     expect(opProblems(ops, "`ktrl task\nlist|show <id>`, `ktrl drive table` and a.pending", twoMachines, multiMachine)).toEqual([]);
+  });
+
+  test("an op that a run route names passes the machine rule", () => {
+    expect(opProblems([op("run.show")], "", twoMachines, multiMachine).filter(p => p.includes("takes no machine"))).toEqual([]);
   });
 
   test("names each list that a new op is missing from", () => {
