@@ -13,7 +13,7 @@ use sessions::Kind;
 use sessions::view::{AGENT_ADAPTER_LABEL, AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_SESSION_LABEL, AGENT_VARIANT_LABEL, AGENT_WRAPPER_LABEL, ROLE_LABEL, Role, SESSION_LABEL, TERMINAL_LABEL};
 
 use crate::Inner;
-use crate::terminals::{is_shell, own_shell_in_front};
+use crate::terminals::{foreground, is_shell, own_shell_in_front};
 
 /// The labels that make a terminal an agent's. A plain terminal keeps the session's and the tab's.
 const AGENT_LABELS: &[&str] = &[AGENT_SESSION_LABEL, AGENT_COMMAND_LABEL, AGENT_DRIVER_LABEL, AGENT_ADAPTER_LABEL, AGENT_VARIANT_LABEL, AGENT_WRAPPER_LABEL];
@@ -68,13 +68,6 @@ impl AgentsInFront {
     fn suspended(&self, address: &str) -> bool {
         self.programs.get(address).is_some_and(|(pid, started)| crate::platform::alive(*pid) && (started.is_none() || crate::platform::started_at(*pid) == *started))
     }
-}
-
-fn foreground(t: &Terminal) -> Option<(String, u32)> {
-    let foreground = t.extra.get("foreground")?;
-    let name = foreground.get("name")?.as_str()?.to_owned();
-    let pid = foreground.get("pid")?.as_u64().and_then(|pid| u32::try_from(pid).ok())?;
-    Some((name, pid))
 }
 
 enum HandOver {

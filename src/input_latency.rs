@@ -4,9 +4,9 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 const SLOW: Duration = Duration::from_millis(250);
@@ -14,6 +14,12 @@ const SLOW: Duration = Duration::from_millis(250);
 /// blamed on an old key.
 const EXPIRY: Duration = Duration::from_secs(5);
 const REPORT_INTERVAL: Duration = Duration::from_secs(10);
+/// A key with no echo for this long has the CPU time of its terminal's program measured, before anyone knows it for a stall:
+/// at `SLOW` the program may be done with what kept it.
+const MEASURE_AFTER: Duration = Duration::from_millis(50);
+const MEASURE_WINDOW_MS: u64 = 200;
+/// A stall's line waits this long for the measurement of its key, then goes without: the daemon can be what is slow.
+const MEASURE_PATIENCE: Duration = Duration::from_secs(1);
 /// A terminal counts as busy while it printed within this time.
 const BUSY_WINDOW: Duration = Duration::from_secs(2);
 /// Terminals that have not printed for this long leave the table, so closed ones do not pile up.
@@ -179,6 +185,45 @@ pub(crate) struct Open {
     /// no stall for it.
     expects_output: bool,
     told: bool,
+    /// Asked for once.
+    cpu: Option<Arc<Measurement>>,
+}
+
+/// An answer that the daemon still owes, or gave. An answer of None: it could not say.
+#[derive(Debug, Default)]
+struct Measurement {
+    answer: Mutex<Option<Option<Measured>>>,
+    answered: Condvar,
+}
+
+impl Measurement {
+    fn settle(&self, answer: Option<Measured>) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+        self.answered.notify_all();
+    }
+
+    fn wait(&self, patience: Duration) -> Option<Measured> {
+        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner);
+        let (answer, _) = self.answered.wait_timeout_while(answer, patience, |answer| answer.is_none()).unwrap_or_else(PoisonError::into_inner);
+        answer.clone().flatten()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Measured {
+    cpu: ProgramCpu,
+    /// The latest that the window can have started, from the key. Past the stall, the numbers say nothing about it: the
+    /// daemon asks the core first, which can wait for the same thing as the key.
+    from: Duration,
+}
+
+/// The CPU time that the program in front of a terminal used while a key waited for its echo. About all of the window: the
+/// program was busy. Next to none: it waited, for the key itself (something before it held the key) or for something else.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct ProgramCpu {
+    program: String,
+    cpu_ms: u64,
+    window_ms: u64,
 }
 
 /// The frame a key went out as on its connection, and that connection's count of frames written: the core has the key
@@ -224,7 +269,7 @@ pub(crate) fn opened(trace: Trace, handed_on: Option<HandedOn>, source: Option<S
             old.expects_output |= expects_output;
             return;
         }
-        *open = Some(Open { trace, handed_on, source, expects_output, told: false });
+        *open = Some(Open { trace, handed_on, source, expects_output, told: false, cpu: None });
     });
 }
 
@@ -315,12 +360,132 @@ fn stall_of(open: &Open, now: Instant, written: Option<u64>, presented: Option<O
     Ok((age >= SLOW && !open.told).then_some(stall))
 }
 
+/// The address of the terminal whose program to measure for the open input at `now`.
+fn measure_now(open: &Open, now: Instant) -> Option<String> {
+    let age = now.saturating_duration_since(open.trace.started);
+    let waits_for_echo = open.expects_output && open.trace.stamps[Phase::Applied as usize].is_none();
+    if open.cpu.is_some() || !waits_for_echo || !(MEASURE_AFTER..EXPIRY).contains(&age) {
+        return None;
+    }
+    open.source.as_ref().map(|source| format!("{}/{}", source.machine, source.terminal))
+}
+
+/// Asks the terminal's daemon what its program uses now. None when that daemon cannot say.
+fn measure(address: &str, key: Instant, call: impl FnOnce(&str, serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError>) -> Option<Measured> {
+    match call("debug.terminal_cpu", serde_json::json!({"terminal": address, "window_ms": MEASURE_WINDOW_MS})) {
+        Ok(reply) => {
+            let cpu: ProgramCpu = serde_json::from_value(reply).ok()?;
+            let from = key.elapsed().saturating_sub(Duration::from_millis(cpu.window_ms));
+            Some(Measured { cpu, from })
+        }
+        Err(e) => {
+            tracing::debug!(error = %e.message, "cannot measure the program of a key that waits");
+            None
+        }
+    }
+}
+
+/// One measurement at a time: a daemon that answers late must not gather a call for each key. The turn ends with its thread,
+/// also when that never started.
+struct MeasuringTurn;
+
+static MEASURING: AtomicBool = AtomicBool::new(false);
+
+impl MeasuringTurn {
+    fn take() -> Option<Self> {
+        (!MEASURING.swap(true, Ordering::AcqRel)).then_some(MeasuringTurn)
+    }
+}
+
+impl Drop for MeasuringTurn {
+    fn drop(&mut self) {
+        MEASURING.store(false, Ordering::Release);
+    }
+}
+
+/// Measures on a thread of its own, so neither the watch nor a stall's line waits longer than it wants to for the daemon.
+fn start_measuring(address: String, key: Instant, measurement: Arc<Measurement>, turn: MeasuringTurn) {
+    let run = {
+        let measurement = Arc::clone(&measurement);
+        move || {
+            let _turn = turn;
+            measurement.settle(measure(&address, key, crate::daemon::call));
+        }
+    };
+    if std::thread::Builder::new().name("program-cpu".into()).spawn(run).is_err() {
+        measurement.settle(None);
+    }
+}
+
+/// An input that is not on screen, as the watch found it.
+struct Stalled {
+    open: Open,
+    stall: Stall,
+    open_ms: u64,
+    since_present_ms: Option<u64>,
+    presents_missed_for_ms: Option<u64>,
+    presents_missed: Option<u64>,
+    env: Environment,
+    suppressed: u32,
+}
+
+impl Stalled {
+    /// Writes the line, after at most `patience` for the measurement.
+    fn log(&self, patience: Duration) {
+        let Stalled { open, env, .. } = self;
+        let ms = |phase: Phase| open.trace.stamps[phase as usize].map(|at| at.saturating_duration_since(open.trace.started).as_millis() as u64);
+        let source = open.source.as_ref();
+        let measured = open.cpu.as_ref().and_then(|cpu| cpu.wait(patience));
+        let measured = measured.as_ref();
+        tracing::warn!(
+            surface = ?open.trace.surface,
+            stall = self.stall.as_str(),
+            open_ms = self.open_ms,
+            write_queued_ms = ms(Phase::WriteQueued),
+            applied_ms = ms(Phase::Applied),
+            rendered_ms = ms(Phase::Rendered),
+            since_present_ms = self.since_present_ms,
+            presents_missed_for_ms = self.presents_missed_for_ms,
+            presents_missed = self.presents_missed,
+            load_1m = env.load_1m,
+            memory_pressure = env.memory_pressure,
+            busy_terminals = env.busy_terminals,
+            suppressed = self.suppressed,
+            terminal = source.map(|s| s.terminal.as_str()),
+            machine = source.map(|s| s.machine.as_str()),
+            agent = source.map(|s| s.agent),
+            program = measured.map(|m| m.cpu.program.as_str()),
+            program_cpu_ms = measured.map(|m| m.cpu.cpu_ms),
+            program_cpu_window_ms = measured.map(|m| m.cpu.window_ms),
+            program_cpu_from_ms = measured.map(|m| m.from.as_millis() as u64),
+            "input not on screen while the UI thread is free"
+        );
+    }
+}
+
+/// Writes the lines of stalls off the watch thread, which must not wait for a measurement.
+fn stall_logger() -> &'static Sender<Stalled> {
+    static LOGGER: OnceLock<Sender<Stalled>> = OnceLock::new();
+    LOGGER.get_or_init(|| {
+        let (sender, stalls) = mpsc::channel::<Stalled>();
+        // Without the thread, the sends fail and nothing is logged; the app still runs.
+        let _ = std::thread::Builder::new().name("input-stalls".into()).spawn(move || stalls.into_iter().for_each(|stalled| stalled.log(MEASURE_PATIENCE)));
+        sender
+    })
+}
+
 /// Called by the watch thread at each look while the UI thread is free: logs, once, an input that has not reached the
 /// screen in `SLOW`, and says where it stands. A pause of the UI thread has its own line.
 pub(crate) fn look_for_stall() {
     let now = Instant::now();
+    let mut to_measure = None;
     let stalled = with_open(|slot| {
         let open = slot.as_mut()?;
+        if let Some(address) = measure_now(open, now)
+            && let Some(turn) = MeasuringTurn::take()
+        {
+            to_measure = Some((address, open.trace.started, Arc::clone(open.cpu.insert(Arc::default())), turn));
+        }
         // Read under the lock: a present that lands before the lock would make a key on screen look not presented.
         let presents = presents();
         let written = open.handed_on.as_ref().map(|h| h.written.load(Ordering::Acquire));
@@ -336,31 +501,22 @@ pub(crate) fn look_for_stall() {
             }
         }
     });
+    if let Some((address, key, measurement, turn)) = to_measure {
+        start_measuring(address, key, measurement, turn);
+    }
     let Some((open, stall, presents)) = stalled.flatten() else { return };
     let Some(suppressed) = STALLS.lock().ok().and_then(|mut r| r.admit(now)) else { return };
-    let ms = |phase: Phase| open.trace.stamps[phase as usize].map(|at| at.saturating_duration_since(open.trace.started).as_millis() as u64);
     let since = |at: Option<Instant>| at.map(|at| now.saturating_duration_since(at).as_millis() as u64);
-    let env = Environment::now();
-    let source = open.source.as_ref();
-    tracing::warn!(
-        surface = ?open.trace.surface,
-        stall = stall.as_str(),
-        open_ms = now.saturating_duration_since(open.trace.started).as_millis() as u64,
-        write_queued_ms = ms(Phase::WriteQueued),
-        applied_ms = ms(Phase::Applied),
-        rendered_ms = ms(Phase::Rendered),
-        since_present_ms = presents.and_then(|p| since(p.last)),
-        presents_missed_for_ms = presents.and_then(|p| since(p.missed_since)),
-        presents_missed = presents.map(|p| p.missed),
-        load_1m = env.load_1m,
-        memory_pressure = env.memory_pressure,
-        busy_terminals = env.busy_terminals,
+    let _ = stall_logger().send(Stalled {
+        stall,
+        open_ms: now.saturating_duration_since(open.trace.started).as_millis() as u64,
+        since_present_ms: presents.and_then(|p| since(p.last)),
+        presents_missed_for_ms: presents.and_then(|p| since(p.missed_since)),
+        presents_missed: presents.map(|p| p.missed),
+        env: Environment::now(),
         suppressed,
-        terminal = source.map(|s| s.terminal.as_str()),
-        machine = source.map(|s| s.machine.as_str()),
-        agent = source.map(|s| s.agent),
-        "input not on screen while the UI thread is free"
-    );
+        open,
+    });
 }
 
 /// The stall the watch would log for this thread's open input after `age`, as if the core had every key.
@@ -538,7 +694,52 @@ mod tests {
 
     fn open_key(start: Instant, frame: u64) -> Open {
         let handed_on = HandedOn { frame, written: Arc::new(AtomicU64::new(0)) };
-        Open { trace: Trace::new(Surface::Terminal, start), handed_on: Some(handed_on), source: None, expects_output: true, told: false }
+        Open { trace: Trace::new(Surface::Terminal, start), handed_on: Some(handed_on), source: Some(Source::terminal("box/t7", true)), expects_output: true, told: false, cpu: None }
+    }
+
+    #[test]
+    fn a_key_with_no_echo_has_its_program_measured_once_before_it_is_a_stall() {
+        let start = Instant::now();
+        let mut open = open_key(start, 1);
+        assert_eq!(measure_now(&open, after(start, 20)), None, "most keys have their echo by then");
+        assert_eq!(measure_now(&open, after(start, 100)).as_deref(), Some("box/t7"), "asked by the address of its machine");
+        open.expects_output = false;
+        assert_eq!(measure_now(&open, after(start, 100)), None, "nothing to wait for");
+        open.expects_output = true;
+        open.cpu = Some(Arc::default());
+        assert_eq!(measure_now(&open, after(start, 200)), None, "asked already");
+        open.cpu = None;
+        open.trace.mark(Phase::Applied, after(start, 90));
+        assert_eq!(measure_now(&open, after(start, 100)), None, "the program answered");
+    }
+
+    #[test]
+    fn a_measurement_takes_the_daemons_answer_and_does_without_one() {
+        let answer = |method: &str, params: serde_json::Value| {
+            assert_eq!((method, params["terminal"].as_str()), ("debug.terminal_cpu", Some("box/t7")));
+            Ok(serde_json::json!({"machine": "box", "program": "claude", "cpu_ms": 190, "window_ms": 203}))
+        };
+        let measured = measure("box/t7", Instant::now() - Duration::from_secs(3), answer).unwrap();
+        assert_eq!(measured.cpu, ProgramCpu { program: "claude".into(), cpu_ms: 190, window_ms: 203 });
+        assert!(measured.from >= Duration::from_millis(2_797), "a window long after the key says so: {measured:?}");
+        let refuse = |_: &str, _: serde_json::Value| Err(ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Unavailable, "no"));
+        assert_eq!(measure("box/t7", Instant::now(), refuse), None);
+    }
+
+    #[test]
+    fn a_stall_has_its_line_with_the_program_and_also_when_the_daemon_never_answers() {
+        let line = |measurement: Measurement| {
+            let mut open = open_key(Instant::now(), 1);
+            open.cpu = Some(Arc::new(measurement));
+            let stalled = Stalled { open, stall: Stall::NoEcho, open_ms: 260, since_present_ms: None, presents_missed_for_ms: None, presents_missed: None, env: Environment::now(), suppressed: 0 };
+            crate::app_log::logged(|| stalled.log(Duration::from_millis(1)))
+        };
+        let answered = Measurement::default();
+        answered.settle(Some(Measured { cpu: ProgramCpu { program: "claude".into(), cpu_ms: 190, window_ms: 203 }, from: Duration::from_millis(104) }));
+        let with = line(answered);
+        assert!(with.contains(r#"program="claude" program_cpu_ms=190 program_cpu_window_ms=203 program_cpu_from_ms=104"#), "{with}");
+        let without = line(Measurement::default());
+        assert!(without.contains(r#"stall="no_echo" open_ms=260"#) && !without.contains("program"), "{without}");
     }
 
     #[test]

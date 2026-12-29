@@ -192,6 +192,12 @@ For a slow daemon, app or herdr-core, `ktrl debug stats` shows memory, CPU, thre
 ktrl debug stats --machine box --minutes 30
 ```
 
+When a terminal shows your typing late, `ktrl debug terminal_cpu` measures the CPU time of the program in front of it. A `cpu_ms` close to `window_ms` means that the program itself is busy.
+
+```sh
+ktrl debug terminal_cpu t3
+```
+
 On macOS, `ktrl debug profile` captures where a process spends CPU (`--kind cpu`) or what memory it holds (`--kind heap`), without root. `file` in the answer is the full capture on that machine. A heap capture pauses the process for about a second.
 
 ```sh

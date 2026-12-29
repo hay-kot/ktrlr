@@ -30386,6 +30386,68 @@
     },
     {
       "effect": "read",
+      "guidance": "Measures on the machine of the terminal, and answers after window_ms. A program that shows no key while it uses about all of the window is busy itself; one that uses next to none waits for something. Programs it started do not count. unavailable on an OS other than macOS and Linux.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "terminal": {
+            "description": "The terminal's address.",
+            "type": "string"
+          },
+          "window_ms": {
+            "default": 200,
+            "description": "How long to measure, 10 to 5000 milliseconds. Default: 200.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "terminal"
+        ],
+        "title": "DebugTerminalCpuIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "debug.terminal_cpu",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cpu_ms": {
+            "description": "CPU time that program used in the window, all its threads together: more than window_ms when it kept several cores busy.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "machine": {
+            "description": "The machine that answered.",
+            "type": "string"
+          },
+          "program": {
+            "description": "The name of the program in front of the terminal.",
+            "type": "string"
+          },
+          "window_ms": {
+            "description": "The time between the two looks, at least what was asked for.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "program",
+          "cpu_ms",
+          "window_ms"
+        ],
+        "title": "DebugTerminalCpuOut",
+        "type": "object"
+      },
+      "summary": "Measure the CPU time the program in front of a terminal uses",
+      "toolset": "machines"
+    },
+    {
+      "effect": "read",
       "guidance": "Lists the refs of the session's checkout, on its machine, for diff.changes' against.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

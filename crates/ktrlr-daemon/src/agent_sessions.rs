@@ -41,7 +41,7 @@ use crate::forge::Forge;
 use crate::paths::expand_home;
 use crate::repeats::Repeats;
 use crate::session_runs::{self, SESSION_RUN_KINDS};
-use crate::terminals::{DEFAULT_LINES, ScreenSteps, send_text_last, sent};
+use crate::terminals::{DEFAULT_LINES, SLOW_AGENT_READ, ScreenSteps, send_text_last, sent};
 use crate::{Caller, Inner, Router, State, lock, session_token};
 use crate::{chats, pins};
 
@@ -2117,12 +2117,23 @@ pub(crate) fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>
 /// A read as slow as a slow op logs where its time went, beside the server's slow-op line: finding the terminal (core's
 /// terminal lists), core's `terminal.read` of `lines`, and for an agent the screen paint (attach, the wait for quiet frames,
 /// how the paint ended, and the plain read after a paint with no frame).
-fn log_slow_read(took: Duration, caller: Option<&Caller>, terminal: &str, lines: usize, find: Duration, read: Duration, screen: Option<&ScreenSteps>) {
-    if took < crate::server::SLOW_OP {
-        return;
-    }
+/// An agent's read has a line from `SLOW_AGENT_READ` on.
+#[allow(clippy::too_many_arguments)]
+fn log_slow_read(took: Duration, caller: Option<&Caller>, terminal: &str, role: Role, lines: usize, find: Duration, read: Duration, screen: Option<&ScreenSteps>) {
     let caller = caller.map_or("-", |c| c.id.as_str());
-    tracing::warn!(%terminal, caller, took_ms = took.as_millis() as u64, "slow session.read: {}", read_steps(lines, find, read, screen));
+    let took_ms = took.as_millis() as u64;
+    match read_line_level(took, role) {
+        Some(tracing::Level::WARN) => tracing::warn!(%terminal, caller, took_ms, "slow session.read: {}", read_steps(lines, find, read, screen)),
+        Some(_) => tracing::info!(%terminal, caller, took_ms, "session.read of an agent: {}", read_steps(lines, find, read, screen)),
+        None => {}
+    }
+}
+
+fn read_line_level(took: Duration, role: Role) -> Option<tracing::Level> {
+    if took >= crate::server::SLOW_OP {
+        return Some(tracing::Level::WARN);
+    }
+    (role == Role::Agent && took >= SLOW_AGENT_READ).then_some(tracing::Level::INFO)
 }
 
 fn read_steps(lines: usize, find: Duration, read: Duration, screen: Option<&ScreenSteps>) -> String {
@@ -2283,7 +2294,7 @@ pub fn session_handlers(router: &mut Router) {
         } else {
             (None, None)
         };
-        log_slow_read(started.elapsed(), caller, &address, lines, found, read_took, screen.as_ref());
+        log_slow_read(started.elapsed(), caller, &address, role, lines, found, read_took, screen.as_ref());
         Ok(SessionReadOut { session, terminal, address, text: read.text, complete: read.complete, input })
     });
 
@@ -2323,6 +2334,16 @@ pub fn session_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_of_an_agent_has_a_line_long_before_a_slow_op_has_one() {
+        let level = |ms, role| read_line_level(Duration::from_millis(ms), role);
+        assert_eq!(level(249, Role::Agent), None);
+        assert_eq!(level(250, Role::Agent), Some(tracing::Level::INFO));
+        assert_eq!(level(1999, Role::Shell), None);
+        assert_eq!(level(2000, Role::Shell), Some(tracing::Level::WARN));
+        assert_eq!(level(2000, Role::Agent), Some(tracing::Level::WARN));
+    }
 
     #[test]
     fn a_slow_read_names_each_step_and_how_the_paint_ended() {

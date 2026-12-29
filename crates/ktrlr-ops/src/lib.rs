@@ -221,6 +221,7 @@ impl Catalog {
                 info::<core::update::DaemonUpdate>(),
                 info::<core::debug::DebugStats>(),
                 info::<core::debug::DebugProfile>(),
+                info::<core::debug::DebugTerminalCpu>(),
                 info::<core::ports::PortForward>(),
                 info::<core::ports::PortList>(),
                 info::<core::ports::PortClose>(),

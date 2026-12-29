@@ -5706,6 +5706,10 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
   10 s for the last hour (`--minutes`, default 10). herdr-core is sampled
   from the first call on. Read it before you guess at a slow or heavy
   process.
+- `ktrl debug terminal_cpu t3` measures the CPU time that the program in
+  front of a terminal uses in 200 ms (`--window-ms`). A program that shows
+  no key while `cpu_ms` is about `window_ms` is busy itself; one near 0
+  waits.
 - `ktrl debug profile --process app --kind cpu --seconds 10` captures where
   a process spends CPU (`--process daemon|app|core`, `--pid` for one of
   several from `debug stats`), and `--kind heap` what memory it holds

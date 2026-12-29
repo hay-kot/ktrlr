@@ -893,6 +893,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
             | "daemon.paths"
             | "debug.stats"
             | "debug.profile"
+            | "debug.terminal_cpu"
             | "agent.check"
             | "agent.render"
             | "agent.detect"

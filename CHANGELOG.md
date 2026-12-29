@@ -8,6 +8,12 @@
 
 - [Backend only] `port.listening` still lists a machine's ports when it cannot read the session store. It leaves out the session names and IDs.
 
+### CLI
+
+#### Improvements
+
+- When a terminal shows a key late, the line in the app's log now names the program in front of it and the CPU time that program used, so you can tell a busy agent from one that waits. `ktrl debug terminal_cpu <terminal>` measures the same at any time. The daemon's log also has a line for each read of an agent's terminal that takes 250 ms or more.
+
 ## [0.1.362] - 2026-12-29
 
 ### Sessions

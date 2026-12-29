@@ -18,7 +18,8 @@ const MESSAGES: [&str; 6] = [
     "the UI thread does not answer",
     "the UI thread answers again",
 ];
-const FIELDS: [&str; 25] = [
+/// The stall line's `program` stays out: which programs a person runs is theirs to tell.
+const FIELDS: [&str; 28] = [
     "surface",
     "stall",
     "open_ms",
@@ -44,6 +45,9 @@ const FIELDS: [&str; 25] = [
     "same",
     "short_pauses",
     "long_pauses",
+    "program_cpu_ms",
+    "program_cpu_window_ms",
+    "program_cpu_from_ms",
 ];
 /// The UI thread's stack in a pause line: function names, which hold no terminal text or path.
 const STACK_FIELD: &str = " stack=\"";
@@ -114,10 +118,10 @@ mod tests {
 
     #[test]
     fn an_input_stall_line_keeps_where_the_input_stands() {
-        let line = "2026-12-20T00:01:00.000Z  WARN ktrlr::input_latency: input not on screen while the UI thread is free surface=Terminal stall=\"not_presented\" open_ms=900 write_queued_ms=Some(0) applied_ms=Some(3) rendered_ms=Some(5) since_present_ms=Some(890) presents_missed_for_ms=Some(880) presents_missed=Some(52) load_1m=Some(6.1) memory_pressure=normal busy_terminals=1 suppressed=0 terminal=\"t1t8\" machine=\"local\" agent=true";
+        let line = "2026-12-20T00:01:00.000Z  WARN ktrlr::input_latency: input not on screen while the UI thread is free surface=Terminal stall=\"not_presented\" open_ms=900 write_queued_ms=Some(0) applied_ms=Some(3) rendered_ms=Some(5) since_present_ms=Some(890) presents_missed_for_ms=Some(880) presents_missed=Some(52) load_1m=Some(6.1) memory_pressure=normal busy_terminals=1 suppressed=0 terminal=\"t1t8\" machine=\"local\" agent=true program=\"claude\" program_cpu_ms=190 program_cpu_window_ms=203 program_cpu_from_ms=104";
         assert_eq!(
             keep(line).unwrap(),
-            "2026-12-20T00:01:00.000Z WARN input not on screen while the UI thread is free surface=Terminal stall=\"not_presented\" open_ms=900 write_queued_ms=Some(0) applied_ms=Some(3) rendered_ms=Some(5) since_present_ms=Some(890) presents_missed_for_ms=Some(880) presents_missed=Some(52) load_1m=Some(6.1) memory_pressure=normal busy_terminals=1 suppressed=0 terminal=\"t1t8\" machine=\"local\" agent=true"
+            "2026-12-20T00:01:00.000Z WARN input not on screen while the UI thread is free surface=Terminal stall=\"not_presented\" open_ms=900 write_queued_ms=Some(0) applied_ms=Some(3) rendered_ms=Some(5) since_present_ms=Some(890) presents_missed_for_ms=Some(880) presents_missed=Some(52) load_1m=Some(6.1) memory_pressure=normal busy_terminals=1 suppressed=0 terminal=\"t1t8\" machine=\"local\" agent=true program_cpu_ms=190 program_cpu_window_ms=203 program_cpu_from_ms=104"
         );
     }
 

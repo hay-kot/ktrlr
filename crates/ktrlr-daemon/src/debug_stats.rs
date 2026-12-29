@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use ktrlr_ops::core::debug::{DebugStats, DebugStatsIn, DebugStatsOut, ProcessRole, ProcessSample, ProcessStats, STATS_HISTORY_MAX_MINUTES};
+use ktrlr_ops::core::debug::{DebugStats, DebugStatsIn, DebugStatsOut, DebugTerminalCpu, DebugTerminalCpuIn, DebugTerminalCpuOut, ProcessRole, ProcessSample, ProcessStats, STATS_HISTORY_MAX_MINUTES};
 use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_proto::{ErrorKind, RpcError};
 use serde::Deserialize;
 
 use crate::proc_stats::{self, Reading};
@@ -49,6 +50,30 @@ pub fn handlers(router: &mut Router) {
         }
         Ok(report(&inner.debug_stats, &input, now_ms()))
     });
+    router.bind_free::<DebugTerminalCpu>(|inner, _, input| terminal_cpu(inner, &input));
+}
+
+fn terminal_cpu(inner: &Inner, input: &DebugTerminalCpuIn) -> Result<DebugTerminalCpuOut, RpcError> {
+    let address = input.terminal.strip_prefix("local/").unwrap_or(&input.terminal);
+    let terminal = inner.terminals.get(address)?;
+    // Core answers for a machine this daemon has no link to, and the pid in that answer is a process over there.
+    let machine = sessions::machine_of(&terminal.address);
+    if machine != LOCAL {
+        return Err(RpcError::new(ErrorKind::Unavailable, format!("terminal {address} runs on {machine}, whose daemon is not connected")));
+    }
+    let (program, pid) = crate::terminals::foreground(&terminal).ok_or_else(|| RpcError::new(ErrorKind::Unavailable, format!("herdr-core names no program in front of terminal {address}")))?;
+    let (used, window) = cpu_over(pid, Duration::from_millis(u64::from(input.window_ms)))
+        .ok_or_else(|| RpcError::new(ErrorKind::Unavailable, format!("cannot read the CPU time of {program} in terminal {address}")))?;
+    Ok(DebugTerminalCpuOut { machine: LOCAL.to_owned(), program, cpu_ms: used.as_millis() as u64, window_ms: window.as_millis() as u64 })
+}
+
+/// The CPU time process `pid` uses over `window`, and how long the window was.
+fn cpu_over(pid: u32, window: Duration) -> Option<(Duration, Duration)> {
+    let before = proc_stats::read(pid)?.cpu;
+    let started = Instant::now();
+    std::thread::sleep(window);
+    let after = proc_stats::read(pid)?.cpu;
+    Some((after.saturating_sub(before), started.elapsed()))
 }
 
 /// The core's server and holders, sampled from now on.

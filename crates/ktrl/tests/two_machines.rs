@@ -50,6 +50,7 @@ const PENDING: &[(&str, &str)] = &[
     ("session.read", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),
     ("session.send", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),
     ("session.open", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),
+    ("debug.terminal_cpu", "needs a second core, and has no box test yet (t-016d31dn): the hub routes it by the terminal's address, as BY_SESSION does by the session's id"),
     ("terminal.keys", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),
     ("terminal.list", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),
     ("terminal.read", "needs a second core: covered over real ssh by mise run box-test (crates/ktrl/tests/box_ssh.rs), outside mise run test (hc-0te4v8bk)"),

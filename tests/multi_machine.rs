@@ -215,6 +215,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("task.restore", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
     ("task.show", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
     ("task.update", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
+    ("debug.terminal_cpu", "the terminal address carries the machine; the hub routes it"),
     ("terminal.keys", "the terminal address carries the machine; core routes it"),
     ("terminal.list", "lists every machine's terminals with their address"),
     ("terminal.read", "the terminal address carries the machine; core routes it"),

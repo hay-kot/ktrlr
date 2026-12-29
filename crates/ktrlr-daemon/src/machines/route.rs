@@ -227,6 +227,7 @@ const READS: &[&str] = &[
     "daemon.paths",
     "debug.stats",
     "debug.profile",
+    "debug.terminal_cpu",
     // A report is best effort and repeats, so a failed call needs no retry key.
     "input.active",
 ];
@@ -263,6 +264,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "repo.list" => list_repos(inner, caller, params),
         "run.exec" => exec(inner, params),
         "terminal.hc" => terminal_hc(inner, params),
+        "debug.terminal_cpu" => terminal_cpu(inner, params),
         // A project names its machine and wins over the session; without one the session's machine answers.
         "drive.path" if params.get("project").is_some_and(|p| !p.is_null()) => super::drive_route::by_project(inner, method, params),
         "drive.path" | "drive.init" => by_reference(inner, method, "session", params),
@@ -492,6 +494,14 @@ fn own_project(machine: &str, params: &mut Value) -> Result<(), RpcError> {
         }
         _ => Err(RpcError::new(ErrorKind::Invalid, format!("project {id:?} is not on machine {machine}, where the session runs"))
             .hint("the document must be in the Drive of the machine the session runs on")),
+    }
+}
+
+/// The app asks this for each key that waits, and logs an unknown method as a fault. An older ktrl on the terminal's machine is none.
+fn terminal_cpu(inner: &Arc<Inner>, params: Value) -> Routed {
+    match by_reference(inner, "debug.terminal_cpu", "terminal", params) {
+        Routed::Done(Err(e)) if e.kind() == ErrorKind::UnknownMethod => Routed::Done(Err(RpcError::new(ErrorKind::Unavailable, "the ktrl on the terminal's machine is too old to measure a program"))),
+        routed => routed,
     }
 }
 

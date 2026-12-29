@@ -289,6 +289,61 @@ impl Op for DebugProfile {
     type Out = DebugProfileOut;
 }
 
+/// The longest `debug.terminal_cpu` measurement, in milliseconds.
+pub const TERMINAL_CPU_WINDOW_MAX_MS: u32 = 5000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DebugTerminalCpuIn {
+    /// The terminal's address.
+    #[arg(index = 1)]
+    pub terminal: String,
+    /// How long to measure, 10 to 5000 milliseconds. Default: 200.
+    #[serde(default = "default_window_ms")]
+    #[arg(long, default_value_t = default_window_ms())]
+    pub window_ms: u32,
+}
+
+fn default_window_ms() -> u32 {
+    200
+}
+
+impl Validate for DebugTerminalCpuIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if !(10..=TERMINAL_CPU_WINDOW_MAX_MS).contains(&self.window_ms) {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("window_ms must be 10 to {TERMINAL_CPU_WINDOW_MAX_MS}, not {}", self.window_ms)));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DebugTerminalCpuOut {
+    /// The machine that answered.
+    pub machine: String,
+    /// The name of the program in front of the terminal.
+    pub program: String,
+    /// CPU time that program used in the window, all its threads together: more than window_ms when it kept several cores busy.
+    pub cpu_ms: u64,
+    /// The time between the two looks, at least what was asked for.
+    pub window_ms: u64,
+}
+
+pub struct DebugTerminalCpu;
+
+impl Op for DebugTerminalCpu {
+    const SPEC: Spec = Spec {
+        name: "debug.terminal_cpu",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Measure the CPU time the program in front of a terminal uses",
+        guidance: "Measures on the machine of the terminal, and answers after window_ms. A program that shows no key while it uses about all of the window is busy itself; \
+                   one that uses next to none waits for something. Programs it started do not count. unavailable on an OS other than macOS and Linux.",
+    };
+    type In = DebugTerminalCpuIn;
+    type Out = DebugTerminalCpuOut;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7797,6 +7797,42 @@ fn workflow_migrate_dry_run_prints_the_plan_and_changes_nothing() {
     assert_eq!(conn.call("inbox.list", json!({})).unwrap()["inboxes"].as_array().unwrap().len(), 2);
 }
 
+/// t-016d31dn: a key that shows late in an agent's terminal waits for the agent itself, or for something before it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn debug_terminal_cpu_tells_a_busy_program_from_one_that_waits() {
+    struct Ends(std::process::Child);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let start = |argv: &[&str]| Ends(spawn::spawn(Command::new(argv[0]).args(&argv[1..]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())).unwrap());
+    let (busy, waits) = (start(&["yes"]), start(&["sleep", "600"]));
+    let terminal = |address: &str, name: &str, pid: Option<u32>| {
+        let mut t = Terminal { address: address.into(), state: "live".into(), ..Terminal::default() };
+        if let Some(pid) = pid {
+            t.extra.insert("foreground".into(), json!({"pid": pid, "name": name, "argv": [name], "cwd": "/"}));
+        }
+        t
+    };
+    let terminals = vec![terminal("t1", "yes", Some(busy.0.id())), terminal("t2", "sleep", Some(waits.0.id())), terminal("t3", "", None), terminal("box/t1", "yes", Some(busy.0.id()))];
+    let h = Harness::start_with(|_, _| {}, terminals);
+    let mut conn = h.conn();
+
+    let used = |conn: &mut Conn, address: &str| conn.call("debug.terminal_cpu", json!({"terminal": address, "window_ms": 50})).unwrap();
+    test_support::wait_for("the busy program to get a CPU", || used(&mut conn, "local/t1")["cpu_ms"].as_u64().unwrap() >= 10);
+    let idle = used(&mut conn, "t2");
+    assert_eq!((idle["machine"].as_str(), idle["program"].as_str()), (Some("local"), Some("sleep")), "{idle}");
+    assert!(idle["cpu_ms"].as_u64().unwrap() < 10 && idle["window_ms"].as_u64().unwrap() >= 50, "{idle}");
+
+    let refused = |conn: &mut Conn, address: &str| kind(&conn.call("debug.terminal_cpu", json!({"terminal": address})).unwrap_err()).to_owned();
+    assert_eq!(refused(&mut conn, "t3"), "unavailable", "core names no program");
+    assert_eq!(refused(&mut conn, "box/t1"), "unavailable", "the pid is a process on the other machine");
+    assert_eq!(refused(&mut conn, "t9"), "not_found");
+}
+
 #[test]
 fn debug_stats_asks_core_for_its_processes_only_once_called() {
     let status = r#"{"pid":4242,"holders":[{"pid":4343}]}"#;

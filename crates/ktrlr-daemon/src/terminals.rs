@@ -262,6 +262,18 @@ impl Terminals for CoreLink {
 
 pub(crate) const DEFAULT_LINES: usize = 200;
 
+/// A read of an agent's terminal this slow has a line in the log, to hold against a key that showed late there: herdr-core
+/// can keep a terminal's keyboard for as long as it reads it (t-oprorfs4).
+pub(crate) const SLOW_AGENT_READ: Duration = Duration::from_millis(250);
+
+/// The line of a slow `terminal.read` or `hc read` of an agent's terminal. `session.read` has its own, with its steps.
+fn log_slow_agent_read(inner: &crate::Inner, op: &str, caller: Option<&crate::Caller>, terminal: &str, took: Duration) {
+    if slow_agent_read(took, || inner.terminals.get(terminal)) {
+        let caller = caller.map_or("-", |c| c.id.as_str());
+        tracing::info!(%terminal, caller, took_ms = took.as_millis() as u64, "{op} of an agent");
+    }
+}
+
 /// Where the time of one `Terminals::screen` went, for the slow-read line. A step that did not run stays None.
 #[derive(Debug, Clone, Default)]
 pub struct ScreenSteps {
@@ -316,6 +328,14 @@ const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish", "nu", "tcs
 /// Whether `name`, a program's name as the OS has it, is a shell's.
 pub(crate) fn is_shell(name: &str) -> bool {
     SHELLS.contains(&name.strip_prefix('-').unwrap_or(name))
+}
+
+/// The name and pid of the program in front of terminal `t`, as its core reports them.
+pub(crate) fn foreground(t: &Terminal) -> Option<(String, u32)> {
+    let foreground = t.extra.get("foreground")?;
+    let name = foreground.get("name")?.as_str()?.to_owned();
+    let pid = foreground.get("pid")?.as_u64().and_then(|pid| u32::try_from(pid).ok())?;
+    Some((name, pid))
 }
 
 /// The name of the shell core shows in front of terminal `t` at its prompt: a known shell given only flags. A launch line that still
@@ -386,8 +406,10 @@ pub fn terminal_handlers(router: &mut Router) {
         Ok(TerminalListOut { terminals: terminals.iter().map(info).collect() })
     });
 
-    router.bind_free::<TerminalRead>(|inner, _, input| {
+    router.bind_free::<TerminalRead>(|inner, caller, input| {
+        let started = Instant::now();
         let read = inner.terminals.read(&input.terminal, input.lines.unwrap_or(DEFAULT_LINES))?;
+        log_slow_agent_read(inner, "terminal.read", caller, &input.terminal, started.elapsed());
         Ok(TerminalReadOut { address: input.terminal, text: read.text, complete: read.complete })
     });
 
@@ -439,19 +461,40 @@ fn run_hc(inner: &Arc<crate::Inner>, caller: Option<&crate::Caller>, input: &Ter
     let argv = hc_argv(&input.args, terminal.as_deref());
     let timeout = Duration::from_secs_f64(input.timeout.unwrap_or(HC_TIMEOUT_DEFAULT_S));
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let started = Instant::now();
     // hc is a process of its own: what it does goes on when the daemon stops.
     let output = crate::server::waiting(|| catalog.hc(&args, None, timeout)).map_err(|e| {
         let error = RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}"));
         // The daemon kills hc at the deadline, after hc may have acted.
         if e.kind() == std::io::ErrorKind::TimedOut { error.hint("hc was stopped when it ran too long and may have acted: look at the terminal before you run it again") } else { error }
     })?;
+    if let Some(terminal) = &terminal
+        && terminal_command(&input.args).is_some_and(|at| input.args[at] == "read")
+    {
+        log_slow_agent_read(inner, "hc read", caller, terminal, started.elapsed());
+    }
     Ok(TerminalHcOut { machine: ktrlr_ops::core::machines::LOCAL.to_owned(), terminal, code: output.code, stdout: output.stdout, stderr: output.stderr })
+}
+
+/// Core is asked for the terminal only after a slow read.
+fn slow_agent_read(took: Duration, terminal: impl FnOnce() -> Result<Terminal, RpcError>) -> bool {
+    let is_agent = |t: &Terminal| t.labels.get(sessions::view::ROLE_LABEL).is_some_and(|role| role == sessions::view::Role::Agent.as_str());
+    took >= SLOW_AGENT_READ && terminal().is_ok_and(|t| is_agent(&t))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn only_a_slow_read_of_an_agents_terminal_has_a_line() {
+        let with_role = |role: sessions::view::Role| Terminal { labels: Labels::from([(sessions::view::ROLE_LABEL.to_owned(), role.as_str().to_owned())]), ..Terminal::default() };
+        assert!(slow_agent_read(SLOW_AGENT_READ, || Ok(with_role(sessions::view::Role::Agent))));
+        assert!(!slow_agent_read(SLOW_AGENT_READ, || Ok(with_role(sessions::view::Role::Shell))));
+        assert!(!slow_agent_read(SLOW_AGENT_READ, || Err(RpcError::new(ErrorKind::NotFound, "gone"))));
+        assert!(!slow_agent_read(SLOW_AGENT_READ - Duration::from_millis(1), || panic!("a quick read asks core nothing")));
+    }
 
     fn with_foreground(argv: &[&str]) -> Terminal {
         let name = std::path::Path::new(argv[0]).file_name().unwrap().to_str().unwrap();

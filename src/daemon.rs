@@ -4083,32 +4083,12 @@ mod tests {
         same(own, counts("local"));
     }
 
-    /// What the log writer puts down for the events `log` sends, at debug.
-    fn logged(log: impl FnOnce()) -> String {
-        #[derive(Clone, Default)]
-        struct Buffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-        impl std::io::Write for Buffer {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let buffer = Buffer::default();
-        let out = buffer.clone();
-        let subscriber = tracing_subscriber::fmt().with_max_level(tracing::Level::DEBUG).with_ansi(false).with_writer(move || ktrlr_proto::log::OneLine(out.clone())).finish();
-        tracing::subscriber::with_default(subscriber, log);
-        String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap()
-    }
-
     #[test]
     fn a_daemon_call_log_line_never_quotes_a_request_value_and_stays_on_one_line() {
         let quick = Duration::from_millis(5);
         let refused = Err(RpcError::new(ErrorKind::InvalidParams, r#"invalid type: string "tok3n", expected u32"#));
         let fault = Err(RpcError::new(ErrorKind::Internal, "kv store holds bad JSON: \"tok3n\"\n2026-01-01T00:00:00Z ERROR forged"));
-        let log = logged(|| {
+        let log = crate::app_log::logged(|| {
             log_call("task.list", quick, quick, false, &refused);
             log_call("task.list", quick, quick, false, &fault);
         });
