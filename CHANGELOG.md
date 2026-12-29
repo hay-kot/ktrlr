@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Fixes
+
+- [Backend only] `port.listening` still lists a machine's ports when it cannot read the session store. It leaves out the session names and IDs.
+
 ## [0.1.362] - 2026-12-29
 
 ### Sessions

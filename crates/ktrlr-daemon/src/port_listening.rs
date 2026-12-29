@@ -1,16 +1,25 @@
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::ports::{ListeningPort, PortListening, PortListeningOut};
-use sessions::Session;
+use ktrlr_proto::RpcError;
+use sessions::{Session, SessionError};
 
-use crate::errors::store_error;
 use crate::listening::{self, Socket};
 use crate::{Router, agent_sessions};
 
 pub(crate) fn handlers(router: &mut Router) {
     router.bind_free::<PortListening>(|inner, _, _| {
-        let sessions = inner.state().sessions.list().map_err(store_error)?;
-        Ok(PortListeningOut { machine: LOCAL.to_owned(), ports: annotate_sessions(listening::discover()?, &sessions) })
+        let sessions = inner.state().sessions.list();
+        reply(sessions, listening::discover)
     });
+}
+
+fn reply(sessions: Result<Vec<Session>, SessionError>, discover: impl FnOnce() -> Result<Vec<Socket>, RpcError>) -> Result<PortListeningOut, RpcError> {
+    let sockets = discover()?;
+    let sessions = sessions.unwrap_or_else(|error| {
+        tracing::warn!(%error, "port.listening: session store unavailable; returning ports without session information");
+        Vec::new()
+    });
+    Ok(PortListeningOut { machine: LOCAL.to_owned(), ports: annotate_sessions(sockets, &sessions) })
 }
 
 fn annotate_sessions(sockets: Vec<Socket>, sessions: &[Session]) -> Vec<ListeningPort> {
@@ -26,6 +35,22 @@ fn annotate_sessions(sockets: Vec<Socket>, sessions: &[Session]) -> Vec<Listenin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovered_ports_survive_an_unreadable_session_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let store = sessions::SessionStore::open(&path).unwrap();
+        rusqlite::Connection::open(path).unwrap().execute("DROP TABLE sessions", []).unwrap();
+        let sessions = store.list();
+        assert!(sessions.is_err());
+
+        let reply = reply(sessions, || Ok(vec![Socket { port: 5173, address: "127.0.0.1".into(), pid: 7, program: "node".into(), cwd: Some(dir.path().to_path_buf()) }])).unwrap();
+        assert_eq!(reply.machine, LOCAL);
+        let [port] = reply.ports.as_slice() else { panic!("expected one port") };
+        assert_eq!((port.port, port.address.as_str(), port.pid, port.program.as_str()), (5173, "127.0.0.1", 7, "node"));
+        assert_eq!((port.session.as_ref(), port.session_name.as_ref()), (None, None));
+    }
 
     #[test]
     fn a_port_is_annotated_with_the_session_that_holds_its_folder() {
