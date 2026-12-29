@@ -2599,7 +2599,14 @@ impl ConversationView {
         if let Some(card) = self.questions.get(request) {
             return card.clone();
         }
-        let card = cx.new(|_| QuestionCard::new(item, questions, Place::Transcript));
+        let host = self.guest.as_deref().map(crate::sharing::state::clean_text);
+        let card = cx.new(|_| {
+            let card = QuestionCard::new(item, questions, Place::Transcript);
+            match host {
+                Some(host) => card.without_own_words(format!("Only {host} can type an answer. Pick an option.")),
+                None => card,
+            }
+        });
         let (item, asked) = (item.to_owned(), request.to_owned());
         cx.subscribe(&card, move |this, _, event: &QuestionCardEvent, cx| {
             match event {

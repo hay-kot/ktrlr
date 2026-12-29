@@ -381,7 +381,7 @@ impl PeopleView {
                 .compact()
                 .danger_ink()
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PeopleEvent::Remove { guest: id, name: name.clone() })));
-            (guest.role.detail().to_owned(), vec![div().flex_none().w(z(ROLE_CONTROL)).child(select).into_any_element(), remove.into_any_element()])
+            (guest.role_now().to_owned(), vec![div().flex_none().w(z(ROLE_CONTROL)).child(select).into_any_element(), remove.into_any_element()])
         };
         let words = words(guest.shown_name(), about)
             .when_some(answer_words(share, guest), |d, words| d.child(line(format!("share-people-answers-{id}"), words, c("dim"))))

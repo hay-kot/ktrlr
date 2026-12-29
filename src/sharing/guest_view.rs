@@ -767,6 +767,7 @@ mod tests {
         let (host, cx) = open(cx, &id);
         let built = cx.read(|cx| host.read(cx).view.read(cx).conversation.as_ref().map(|c| c.read(cx).answer_cards()));
         assert_eq!(built, Some(1), "the Editor gets the card to answer with");
+        assert!(drawn(cx, "question-own-words-off-ask-0"), "a guest's typed words need the host, so the row says so before a pick");
     }
 
     #[test]

@@ -520,7 +520,7 @@ impl Hosted {
                     role_by: g.role_by.clone(),
                     typing: g.typing_until.is_some_and(|until| until > now) && g.state == ShareGuestState::Allowed,
                     approval_on: self.approval_on(g),
-                    editor_effect: roles::editor_effect(&self.program, &g.name, self.brake.as_ref().err().map(String::as_str)),
+                    editor_effect: roles::editor_effect(&self.program, &g.name, self.unasked().as_deref()),
                     answers: self.answers(g),
                     answer_note: self.answer_note(g),
                 })
@@ -531,7 +531,7 @@ impl Hosted {
             typing_host: self.host_typing.as_ref().is_some_and(|(until, _)| *until > now),
             invite: self.invite.as_ref().map(|link| link.view(now, self.link_peers(link.room()))),
             chat: self.chat_views(),
-            editors: Some(ShareEditors { yes_by: self.editor_yes.clone(), unasked: self.brake.as_ref().err().cloned(), ask: self.editor_yes.is_none() && self.brake.is_err() && self.brake_settled }),
+            editors: Some(ShareEditors { yes_by: self.editor_yes.clone(), unasked: self.unasked(), ask: self.editor_yes.is_none() && self.brake.is_err() && self.brake_settled }),
             documents: self.documents.as_ref().map(|documents| documents.on()),
             documents_problem: self.documents.as_ref().and_then(|documents| documents.problem()),
             documents_project: self.documents.as_ref().map(|documents| documents.project_id()),
@@ -2759,6 +2759,19 @@ mod tests {
         assert!(view.guests[0].editor_effect.contains("can run commands, change files and read any file claude can read on this computer, as you"), "{}", view.guests[0].editor_effect);
         shares.apply(propose_report("p1", "one"));
         assert!(shares.role_work.is_empty() && !by_role_of(&shares, "p1"), "it waits as a card");
+    }
+
+    #[test]
+    fn at_skip_the_host_reads_the_level_as_why_an_editor_waits_never_the_mode_before_the_switch() {
+        let (mut shares, _key, _queue) = shares_with_an_editor(Err("claude is in Default".into()));
+        let hosted = shares.hosted.get_mut("sh-1").unwrap();
+        assert_eq!(hosted.program, "claude");
+        hosted.commands.level = ktrlr_ops::agent::share::CommandLevel::Skip;
+        let view = hosted.view(0);
+        let why = "claude is in Bypass permissions for Skip all permissions";
+        assert_eq!(view.guests[0].approval_on, Some(format!("approval on: {why}")));
+        assert_eq!(view.editors.unwrap().unasked.as_deref(), Some(why));
+        assert!(view.guests[0].editor_effect.contains(why) && !view.guests[0].editor_effect.contains("Default"), "{}", view.guests[0].editor_effect);
     }
 
     #[test]

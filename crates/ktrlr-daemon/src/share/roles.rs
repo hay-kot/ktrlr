@@ -191,7 +191,7 @@ impl Hosted {
     /// while the Editor's messages go straight to the agent.
     pub(super) fn approval_on(&self, guest: &Guest) -> Option<String> {
         let in_share = matches!(guest.state, ShareGuestState::Requesting | ShareGuestState::Allowed | ShareGuestState::Lost);
-        let why = self.brake.as_ref().err().filter(|_| guest.role == ShareRole::Editor && in_share && !self.editors_straight())?;
+        let why = self.unasked().filter(|_| guest.role == ShareRole::Editor && in_share && !self.editors_straight())?;
         Some(format!("approval on: {why}"))
     }
 

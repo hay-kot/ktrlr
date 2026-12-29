@@ -70,6 +70,16 @@ fn skip_label(program: &str) -> &'static str {
 }
 
 impl Hosted {
+    /// Why the agent does not ask the host before it acts now, as the host and its Editors read it. At Skip that is the level, whatever mode
+    /// the agent last reported: the switch may still be on its way, and the level is what holds.
+    pub(super) fn unasked(&self) -> Option<String> {
+        let why = self.brake.as_ref().err()?;
+        if self.at_skip() {
+            return Some(format!("{} is in {} for Skip all permissions", self.program, skip_label(&self.program)));
+        }
+        Some(why.clone())
+    }
+
     fn key(&self) -> ConvKey {
         ConvKey::new(&self.session, &self.agent)
     }

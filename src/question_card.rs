@@ -278,6 +278,9 @@ pub struct QuestionCard {
     armed: bool,
     /// A call for this ask is on its way, so the card takes no second answer.
     sending: bool,
+    /// Why the person may not type an answer here (a guest: typed words need the host). The Other row then shows faded with this reason, so
+    /// the person learns it before a pick, not from a refusal after.
+    no_own_words: Option<String>,
 }
 
 impl EventEmitter<QuestionCardEvent> for QuestionCard {}
@@ -301,7 +304,13 @@ impl QuestionCard {
             return_focus: None,
             armed: true,
             sending: false,
+            no_own_words: None,
         }
+    }
+
+    pub fn without_own_words(mut self, why: impl Into<String>) -> Self {
+        self.no_own_words = Some(why.into());
+        self
     }
 
     #[cfg(test)]
@@ -575,6 +584,9 @@ impl QuestionCard {
         if self.replying {
             return Err("this card is writing a reply".to_owned());
         }
+        if let Some(why) = &self.no_own_words {
+            return Err(why.clone());
+        }
         let Some(question) = self.shown().filter(|q| q.other).map(|q| q.id.clone()) else { return Err("this question takes no typed answer".to_owned()) };
         self.other_field(&question, window, cx).set(text, window, cx);
         self.changed(cx);
@@ -618,7 +630,7 @@ impl QuestionCard {
             return self.skip_question(cx);
         }
         let Some(option) = keystroke.key.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) else { return false };
-        if option == question.options.len() + 1 && question.other {
+        if option == question.options.len() + 1 && question.other && self.no_own_words.is_none() {
             self.other_field(&question.id, window, cx).focus(window, cx);
             return true;
         }
@@ -822,7 +834,17 @@ impl Render for QuestionCard {
                 d.cursor_pointer().active(|s| s.bg(tokens::tint(c("foreground"), tokens::Tint::Fill))).on_click(cx.listener(move |this, _, _, cx| this.pick(&qid, &label, multi, cx)))
             }));
         }
-        if question.other {
+        if let Some(why) = self.no_own_words.clone().filter(|_| question.other) {
+            let selector = format!("question-own-words-off-{key}-{step}");
+            let words = div()
+                .debug_selector(move || selector)
+                .flex()
+                .flex_col()
+                .opacity(tokens::fade::INACTIVE)
+                .child(div().text_color(c("muted")).child("Answer in your own words"))
+                .child(div().text_size(z(tokens::text::DETAIL)).text_color(c("muted")).child(why));
+            rows = rows.child(row(question.options.len(), false, words));
+        } else if question.other {
             let field = self.other_field(&question.id, window, cx);
             let typed = question.long.is_none() && !field.value(cx).is_empty();
             rows = rows.child(row(question.options.len(), typed, div().child(field.element())));

@@ -45,7 +45,7 @@ impl Level {
     pub fn detail(self, skip_mode: Option<&str>) -> String {
         match self {
             Level::OnlyMe | Level::Other => "Only you answer the agent's questions and command approvals.".to_owned(),
-            Level::Editors => "Editors you made answer them too.".to_owned(),
+            Level::Editors => "You and the Editors you made answer the agent.".to_owned(),
             Level::Skip => format!("The agent runs in {} and asks nobody before it acts.", skip_mode.unwrap_or("its mode that never asks")),
         }
     }

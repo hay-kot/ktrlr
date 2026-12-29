@@ -336,6 +336,16 @@ impl Guest {
         self.approval_on.as_deref().map(clean_message).filter(|line| !line.is_empty())
     }
 
+    /// What this guest's role does now, for its row: an Editor's messages wait for approval whenever the daemon gives a reason, at Skip too,
+    /// so the row never claims they go straight.
+    pub fn role_now(&self) -> &'static str {
+        match self.role {
+            Role::Editor if self.approval_line().is_some() => "Suggests messages. You approve each one. Can stop the agent.",
+            Role::Editor => "Sends straight to the agent, without your approval. Can stop the agent.",
+            role => role.detail(),
+        }
+    }
+
     /// What an Editor gets, cleaned for the screen.
     pub fn editor_effect_line(&self) -> String {
         clean_effect(&self.editor_effect)
@@ -1178,6 +1188,15 @@ mod tests {
         assert_eq!(shares.take_editor_notes().len(), 1, "a proposal absent before loses no toast");
         shares.apply(&editor_share(None, json!([proposal_json(role, true)])));
         assert!(shares.take_editor_notes().is_empty());
+    }
+
+    #[test]
+    fn an_editors_row_says_its_messages_wait_whenever_the_daemon_gives_a_reason() {
+        let editor = |why: Option<&str>| -> Guest { serde_json::from_value(json!({ "id": 1, "role": "editor", "approval_on": why })).unwrap() };
+        let at_skip = editor(Some("approval on: claude is in Bypass permissions for Skip all permissions"));
+        assert!(at_skip.role_now().starts_with("Suggests messages. You approve each one."), "{}", at_skip.role_now());
+        assert!(!at_skip.role_now().contains("asks first"));
+        assert!(editor(None).role_now().starts_with("Sends straight to the agent"));
     }
 
     #[test]
