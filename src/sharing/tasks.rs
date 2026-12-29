@@ -21,7 +21,7 @@ use crate::sharing::joined::{JoinedState, conversation_session};
 use crate::sharing::pictures::Pictures;
 use crate::tasks_view::{status_icon, status_label, tree::finished};
 use crate::ui::list_nav::{self, ByKeyboard, Edge, Nav, NavItem, nav_key};
-use crate::ui::side_width::{Side, SideWidth, Size, Spec};
+use crate::ui::side_width::{OwnSidebar, Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, Load, Place, sidebar_icons, tokens, tree};
 
 pub const VIEW: &str = "share-tasks";
@@ -99,6 +99,7 @@ impl Listing {
                 waiting.extend(under[n].iter().rev().map(|&child| (child, depth + 1)));
             }
         }
+        listing.groups.sort_by_key(|group| group.epic.is_none());
         listing
     }
 
@@ -214,6 +215,20 @@ pub struct TasksPane {
     words_scroll: ScrollHandle,
     pictures: Pictures,
     _watch: gpui::Task<()>,
+}
+
+impl OwnSidebar for TasksPane {
+    fn fold_sidebar(&mut self, hidden: Option<bool>, cx: &mut Context<Self>) {
+        if hidden != Some(self.tree.hidden()) {
+            self.tree.toggle();
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    fn sidebar_hidden(&self) -> bool {
+        self.tree.hidden()
+    }
 }
 
 impl TasksPane {
@@ -370,6 +385,7 @@ impl TasksPane {
             .flex_none()
             .items_center()
             .gap(z(space::ROW))
+            .w_full()
             .h(z(tree::ROW_HEIGHT))
             .pl(z(tree::FILES.indent(0)))
             .pr(z(tree::FILES.right()))
@@ -723,6 +739,8 @@ mod tests {
     #[test]
     fn tasks_group_under_their_epic_and_sit_under_their_parent() {
         assert_eq!(shape(&list()), ["# Checkout", "k-1", " k-3", "  k-4", "# -", "k-2"]);
+        let loose_first = [task("k-2", None, None, "open"), task("k-1", None, Some("Checkout"), "open")];
+        assert_eq!(shape(&json!({ "tasks": loose_first })), ["# Checkout", "k-1", "# -", "k-2"], "the tasks without an epic come last");
         assert_eq!(shape(&json!({ "tasks": [task("k-2", None, None, "open")] })), ["k-2"], "one group without an epic has no heading");
     }
 

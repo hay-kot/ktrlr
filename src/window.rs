@@ -6124,7 +6124,9 @@ impl AppWindow {
             let drive = self.drive_views.get(&pane).map(|(v, _)| SidebarFold::of(v));
             let flow = self.flow_views.get(&pane).map(SidebarFold::of);
             let diff = self.diff_views.get(&pane).map(|(v, _)| SidebarFold::of(v));
-            drive.or(flow).or(diff)
+            let documents = self.document_views.get(&pane).map(SidebarFold::of);
+            let tasks = self.shared_tasks_views.get(&pane).map(SidebarFold::of);
+            drive.or(flow).or(diff).or(documents).or(tasks)
         });
         focused.or_else(|| self.page_sidebar_view().as_ref().map(SidebarFold::of))
     }
@@ -22422,6 +22424,14 @@ mod tests {
         draw(cx);
         click(cx, "share-tree-local/sj-p1-tasks");
         assert!(drawn(cx, "share-tasks"), "Tasks opens the pane");
+        let folded = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |this, cx| crate::ui::side_width::OwnSidebar::sidebar_hidden(this.shared_tasks_views.values().next().unwrap().read(cx)))
+        };
+        let before = folded(&view, cx);
+        for expected in [!before, before] {
+            view.update_in(cx, |this, window, cx| this.run("layout.toggle", json!({ "id": "sidebar" }), window, cx));
+            assert_eq!(folded(&view, cx), expected, "Toggle Sidebar folds the list of the focused pane");
+        }
         crate::daemon::apply_joined_for_test("local", showing(json!(["agent", "chat", "people"])));
         view.update(cx, |this, cx| {
             this.shared_tasks_views.values().for_each(|view| view.update(cx, |view, cx| view.follow(cx)));

@@ -24,7 +24,7 @@ use crate::settings::{color as c, z};
 use crate::sharing::joined::{JoinedState, conversation_session};
 use crate::sharing::pictures::Pictures;
 use crate::ui::list_nav::{self, ByKeyboard, Edge, Nav, nav_key};
-use crate::ui::side_width::{Side, SideWidth, Size, Spec};
+use crate::ui::side_width::{OwnSidebar, Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, Load, Place, file_tree, row_window, tokens, tree};
 
 pub const VIEW: &str = "share-documents";
@@ -205,6 +205,20 @@ pub struct DocumentsView {
     column: crate::markdown::mermaid::card::ColumnWidth,
     pictures: Pictures,
     _watch: Task<()>,
+}
+
+impl OwnSidebar for DocumentsView {
+    fn fold_sidebar(&mut self, hidden: Option<bool>, cx: &mut Context<Self>) {
+        if hidden != Some(self.tree.hidden()) {
+            self.tree.toggle();
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    fn sidebar_hidden(&self) -> bool {
+        self.tree.hidden()
+    }
 }
 
 impl DocumentsView {

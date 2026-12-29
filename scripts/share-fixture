@@ -29,7 +29,7 @@ share_config() {
   mkdir -p "$1"
   jq -n --arg server "$2" --arg user "$3" '{user: $user, share: {enabled: true, code_server: $server}, agents: {open_in: {claude: "conversation"}}}' >"$1/daemon.json"
   printf '{"frame.welcomed":"skipped"}\n' >"$1/shared.json"
-  printf '{"conversation":true,"drive":true}\n' >"$1/features.json"
+  printf '{"conversation":true,"drive":true,"tasks":true}\n' >"$1/features.json"
 }
 
 # ktrl against the daemon of home $1, with nothing of this shell's session in its way.
@@ -131,7 +131,7 @@ tasks() {
     on "$host_home" task update "$id" --assign-session "$session" >/dev/null
   done
   on "$host_home" task update "$rewrite" --status in_progress >/dev/null
-  on "$host_home" task comment "$rewrite" "The flag is `--old-tokenizer`. It goes away one release later." >/dev/null
+  on "$host_home" task comment "$rewrite" 'The flag is `--old-tokenizer`. It goes away one release later.' >/dev/null
   on "$host_home" task comment "$rewrite" "Tabs work now. Escaped quotes are next." >/dev/null
 }
 
