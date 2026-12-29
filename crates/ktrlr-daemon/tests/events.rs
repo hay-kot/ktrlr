@@ -107,8 +107,11 @@ fn hello_lists_every_method_and_the_features() {
     let methods: Vec<&str> = hello["methods"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
     let mut sorted = methods.clone();
     sorted.sort_unstable();
+    sorted.dedup();
     assert_eq!(methods, sorted);
-    for expected in ktrlr_proto::DAEMON_PROTOCOL_METHODS.iter().copied().chain(["task.create", "task.list", "task.show", "task.update", "task.delete", "task.comment", "task.next"]) {
+    // Keep the wire contract pinned independently of how the server advertises it.
+    for expected in ["hello", "events.subscribe", "daemon.status", "daemon.stop", "daemon.surface", "task.create", "task.list", "task.show", "task.update", "task.delete", "task.comment", "task.next"]
+    {
         assert!(methods.contains(&expected), "{expected} missing from {methods:?}");
     }
     let surface = conn.call("daemon.surface", json!({})).unwrap();
