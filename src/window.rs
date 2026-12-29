@@ -1018,6 +1018,8 @@ pub struct AppWindow {
     /// The button of a popup that a press on that button just closed. The same press's click then asks for the popup
     /// again; this turns that into a toggle (t-42umx3v5): a page-bar button closes its own popup.
     closed_from: Option<(Bounds<Pixels>, Instant)>,
+    /// The press that just closed the Needs you pop-over, which hangs from another place than its button when a key opened it.
+    needs_you_closed_by: Option<(Point<Pixels>, Instant)>,
     /// A workspace delete its machine did not answer, by workspace id: the key the next delete of it repeats, so a delete
     /// that did apply answers with its first reply instead of not_found (t-5bu7d5ay).
     unanswered_workspace_deletes: HashMap<String, String>,
@@ -1410,6 +1412,7 @@ impl AppWindow {
             initial_view: std::fs::read_to_string(file("view.json")).ok().and_then(|s| crate::mirror::View::read(&s).ok()),
             pointer: Point::default(),
             closed_from: None,
+            needs_you_closed_by: None,
             unanswered_workspace_deletes: HashMap::new(),
             drag_from: None,
             #[cfg(test)]
@@ -2750,10 +2753,15 @@ impl AppWindow {
         }
         let Some(view) = self.needs_you.as_ref().map(|(view, _)| view.clone()) else { return Ok(json!({})) };
         if self.needs_you_shown() {
-            view.focus_handle(cx).focus(window, cx);
+            // A field in the list keeps the keyboard, and a script's call takes it from nobody: what the person types would become keys.
+            let focus = view.focus_handle(cx);
+            if person && !focus.contains_focused(window, cx) {
+                focus.focus(window, cx);
+            }
         } else {
             let clicked = ktrlr_shell::clicked::take(self.pointer).filter(|button| self.page_bar_bounds().is_some_and(|bar| bar.contains(&button.center())));
-            if self.just_closed_from_here() {
+            let closed_by_this_click = self.needs_you_closed_by.take().is_some_and(|(press, at)| at.elapsed() < POPUP_TOGGLE && press == self.pointer);
+            if clicked.is_some() && closed_by_this_click {
                 return Ok(json!({ "overlay": Value::Null }));
             }
             let anchor = clicked.or_else(|| self.machine_chip_bounds());
@@ -14554,7 +14562,11 @@ impl AppWindow {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, e: &MouseDownEvent, w, cx| {
-                                    this.closed_from = button.filter(|b| b.contains(&e.position)).map(|b| (b, Instant::now()));
+                                    if id == crate::needs_you::OVERLAY {
+                                        this.needs_you_closed_by = Some((e.position, Instant::now()));
+                                    } else {
+                                        this.closed_from = button.filter(|b| b.contains(&e.position)).map(|b| (b, Instant::now()));
+                                    }
                                     this.close_overlay(&id, w, cx);
                                 }),
                             )
@@ -21001,6 +21013,68 @@ mod tests {
     }
 
     #[test]
+    fn the_needs_you_popover_hangs_from_its_button_and_a_second_click_closes_it() {
+        in_own_process("needs_you_from_button");
+    }
+
+    #[gpui::test]
+    fn needs_you_from_button(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("needs_you_from_button") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"column", "children":[
+            {"id":"bar","type":"block","size":{"px":40},"content":{"mod":"page-bar"}},
+            {"id":"main","type":"block","content":{"panes":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        fn draw(cx: &mut gpui::VisualTestContext) {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+            }
+            cx.run_until_parked();
+        }
+        std::fs::write(crate::settings::path(), r#"{"notifications":{"always_show_needs_you":true}}"#).unwrap();
+        view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
+        draw(cx);
+        let shown = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |this, _| this.needs_you_shown());
+        let click = |cx: &mut gpui::VisualTestContext, at| {
+            cx.simulate_mouse_move(at, None, Default::default());
+            cx.simulate_click(at, Default::default());
+            draw(cx);
+        };
+        // Mod elements carry no debug selector. The button is the first at the bar's right end, with empty bar before it.
+        let bar = view.read_with(cx, |this, _| this.page_bar_bounds()).expect("the page bar");
+        let mut at = gpui::point(bar.left() + bar.size.width * 0.5, bar.center().y);
+        while !shown(cx) {
+            at.x += px(6.0);
+            assert!(at.x < bar.right(), "no Needs you button in the bar");
+            click(cx, at);
+        }
+        let anchor = view.read_with(cx, |this, _| this.overlays.iter().find(|o| o.id == crate::needs_you::OVERLAY).and_then(|o| o.anchor)).expect("a button");
+        assert!(anchor.contains(&at) && anchor.size.width < px(80.0), "the button itself, not the bar's end: {anchor:?}");
+        let frame = cx.debug_bounds("overlay-needs-you").expect("the pop-over");
+        assert!(frame.top() >= anchor.bottom() && frame.top() - anchor.bottom() < px(20.0), "{frame:?} hangs from {anchor:?}");
+        assert!(frame.left() <= anchor.right() && frame.right() >= anchor.left(), "{frame:?} hangs from {anchor:?}");
+
+        click(cx, at);
+        assert!(!shown(cx), "the second click only closes");
+        click(cx, at);
+        assert!(shown(cx), "the third opens again");
+        click(cx, at);
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("needs_you.open", json!({}), true, window, cx);
+        });
+        draw(cx);
+        assert!(shown(cx), "a key opens it right after a click closed it");
+        click(cx, at);
+        assert!(!shown(cx), "the button also closes what a key opened");
+    }
+
+    #[test]
     fn needs_you_opens_one_popover() {
         in_own_process("needs_you_open");
     }
@@ -21037,6 +21111,10 @@ mod tests {
 
         cx.simulate_keystrokes("n");
         cx.simulate_input("later");
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("needs_you.open", json!({}), false, window, cx);
+            assert!(!gpui::Focusable::focus_handle(needs_you.read(cx), cx).is_focused(window), "a script's call leaves the field its keyboard");
+        });
         cx.simulate_keystrokes("escape");
         assert_eq!(view.read_with(cx, |this, _| shown(this)), 1, "the first Esc leaves the field");
         cx.simulate_keystrokes("1 escape");
