@@ -25833,6 +25833,89 @@ fn send_now_on_an_acp_agent_in_a_turn_moves_the_prompt_to_the_front_of_the_queue
     assert!(!Path::new(&format!("{}.midturn", acp.display())).exists(), "no second session/prompt went to the agent during a turn");
 }
 
+/// An idle ACP agent whose queue the person stopped with the prompts `waiting` (id and text) in it. From here on, snapshot n of the checkout waits for the flag
+/// `go-n`, for the first `held` ones, and makes the folder `snapshot-n` when it starts.
+#[cfg(unix)]
+fn a_stopped_acp_queue_with_held_snapshots(h: &Harness, name: &str, waiting: &[(&str, &str)], held: u32) -> (String, PathBuf) {
+    let (id, acp) = queue_acp(h, name);
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "one"})).unwrap();
+    wait_for_prompts(&acp, &["one"]);
+    for (prompt, text) in waiting {
+        queue_up(&mut conn, &id, prompt, text);
+    }
+    conn.call("conversation.interrupt", json!({"session": id})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).len() == waiting.len());
+    let kept = h.paths.data_home.join("turn-changes").join(bare(&id)).join("gemini.json");
+    wait_until("the snapshot of the stopped turn", || std::fs::read_to_string(&kept).is_ok_and(|turns| !turns.contains(r#""open":"#)));
+
+    let gates: String = (1..=held).map(|n| format!("if mkdir '{}.snapshot-{n}' 2>/dev/null; then {}; cat; exit; fi; ", acp.display(), until_flagged(&acp, &format!("go-{n}")))).collect();
+    let folder = PathBuf::from(h.folder(name));
+    git(&folder, &["config", "filter.waits.clean", &format!("{gates}cat")]);
+    std::fs::write(folder.join(".git/info/attributes"), "a.txt filter=waits\n").unwrap();
+    std::fs::write(folder.join("a.txt"), "here before\n").unwrap();
+    (id, acp)
+}
+
+#[cfg(unix)]
+fn send_now_beside(h: &Harness, session: &str, id: &'static str) -> std::thread::JoinHandle<Value> {
+    let (mut conn, session) = (h.conn(), session.to_owned());
+    std::thread::spawn(move || conn.call("conversation.queue_send", json!({"session": session, "id": id})).unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn send_now_waits_for_an_acp_turn_that_began_during_its_snapshot() {
+    let h = Harness::start();
+    let (id, acp) = a_stopped_acp_queue_with_held_snapshots(&h, "acp-now-race", &[("q-x", "ex"), ("q-a", "aye")], 1);
+    let mut conn = h.conn();
+    let sending = send_now_beside(&h, &id, "q-a");
+    wait_until("the snapshot of Send now", || flagged(&acp, "snapshot-1"));
+    conn.call("conversation.send", json!({"session": id, "text": "two"})).unwrap();
+    wait_for_prompts(&acp, &["one", "two"]);
+    for text in ["three", "four"] {
+        conn.call("conversation.send", json!({"session": id, "text": text})).unwrap();
+    }
+    flag(&acp, "go-1");
+
+    let view = sending.join().unwrap();
+    assert_eq!(queued_texts(&view), ["aye", "three", "four", "ex"], "{view}");
+    let order = ["one", "two", "aye", "three", "four", "ex"];
+    for n in 2..order.len() {
+        end_turn(&acp, n as u32);
+        wait_for_prompts(&acp, &order[..=n]);
+    }
+    end_turn(&acp, order.len() as u32);
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && texts(v).contains(&"user: ex".to_owned()));
+    assert!(unsent(&done).is_empty(), "{done}");
+    assert!(!flagged(&acp, "midturn"), "no second session/prompt went to the agent during a turn");
+}
+
+/// The other way around: Send now begins the turn while the queue writes its next prompt.
+#[cfg(unix)]
+#[test]
+fn a_queued_prompt_waits_for_an_acp_turn_that_send_now_began_during_its_snapshot() {
+    let h = Harness::start();
+    let (id, acp) = a_stopped_acp_queue_with_held_snapshots(&h, "acp-queue-race", &[("q-a", "aye")], 2);
+    let mut conn = h.conn();
+    let sending = send_now_beside(&h, &id, "q-a");
+    wait_until("the snapshot of Send now", || flagged(&acp, "snapshot-1"));
+    queue_up(&mut conn, &id, "q-b", "bee");
+    wait_until("the snapshot of the queued prompt", || flagged(&acp, "snapshot-2"));
+    flag(&acp, "go-1");
+    sending.join().unwrap();
+    wait_for_prompts(&acp, &["one", "aye"]);
+    flag(&acp, "go-2");
+
+    conversation_until(&mut conn, &id, |v| queued(v) == ["q-b"]);
+    end_turn(&acp, 2);
+    wait_for_prompts(&acp, &["one", "aye", "bee"]);
+    end_turn(&acp, 3);
+    let done = conversation_until(&mut conn, &id, |v| v["status"] == "idle" && queued(v).is_empty() && texts(v).contains(&"user: bee".to_owned()));
+    assert!(unsent(&done).is_empty(), "{done}");
+    assert!(!flagged(&acp, "midturn"), "no second session/prompt went to the agent during a turn");
+}
+
 /// A message that replaces an unsent one, sent in an ACP turn, leaves the Not sent bubble at once and waits at the front of
 /// the queue.
 #[cfg(unix)]

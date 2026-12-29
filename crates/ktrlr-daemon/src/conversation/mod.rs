@@ -3349,6 +3349,13 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
             queue::deliver_next(inner, &slot.key);
             return view_of(&inner.state(), &slot.key, agent.as_str(), false).map(|view| (view, Became::Queued(queued)));
         }
+        // The queue's own prompts looked for a turn before the snapshot too, and a person's send, Send now or the queue can begin one in it.
+        if let Sender::Queue { prompt } = sender
+            && queue::turn_takes_no_prompt(&state, &slot.key)
+        {
+            queue::wait_again(&mut state, &slot.key, prompt)?;
+            return view_of(&state, &slot.key, agent.as_str(), false).map(|view| (view, Became::Queued(prompt.to_owned())));
+        }
         // Unique across daemons: a hosted agent outlives the daemon that started it, and the next daemon replays the
         // earlier daemon's messages (`host::Link::note`). A counter that starts again at 1 gave a new message the id of
         // a replayed one, and the transcript kept the old item in its place.

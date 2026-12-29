@@ -96,9 +96,29 @@ pub(super) fn queue(inner: &Arc<Inner>, input: ConversationQueueIn) -> Result<Co
 /// message written now would be a second prompt in the turn, so it waits in the queue for the turn's end instead. A question that no
 /// turn asked holds it too: its answer sends the queue on, and a prompt would leave the question behind.
 pub(super) fn waits_for_turn_end(state: &crate::State, key: &ConvKey) -> bool {
-    let held =
-        state.conversations.by_key.get(key).is_some_and(|c| (super::in_turn(c.status) || c.queue_writing) && c.process.is_some() && c.driver.as_ref().is_some_and(|d| d.steer() == Steer::AfterTurn));
-    held || owes_mode(state, key)
+    let writing = state.conversations.by_key.get(key).is_some_and(|c| c.queue_writing && takes_one_prompt_a_turn(c));
+    writing || turn_takes_no_prompt(state, key) || owes_mode(state, key)
+}
+
+fn takes_one_prompt_a_turn(conversation: &super::Conversation) -> bool {
+    conversation.process.is_some() && conversation.driver.as_ref().is_some_and(|d| d.steer() == Steer::AfterTurn)
+}
+
+/// As `waits_for_turn_end`, for a prompt the queue itself writes: `queue_writing` can stand for that same prompt, so only a turn counts.
+pub(super) fn turn_takes_no_prompt(state: &crate::State, key: &ConvKey) -> bool {
+    state.conversations.by_key.get(key).is_some_and(|c| super::in_turn(c.status) && takes_one_prompt_a_turn(c))
+}
+
+/// Puts prompt `id`, taken for a write that did not begin, back as the next one that goes.
+pub(super) fn wait_again(state: &mut crate::State, key: &ConvKey, id: &str) -> Result<(), RpcError> {
+    state.sessions.queue_release(id).map_err(store_error)?;
+    // Not `put_first`: the messages the person sent meanwhile came after this prompt was on its way. The prompt waits already, so a
+    // failure here is no failed write.
+    if let Err(e) = state.sessions.queue_reorder(&key.session, &key.agent, &[id.to_owned()]) {
+        tracing::warn!(conversation = %key.address(), "cannot put a prompt that waits for the running turn first in the queue: {e}");
+    }
+    publish_changed(state, key);
+    Ok(())
 }
 
 /// A running agent between turns that still owes a share its earlier mode starts no turn: it would run in the skip mode. A person's steer
@@ -332,7 +352,9 @@ pub(super) fn send_now(inner: &Arc<Inner>, input: ConversationQueueItemIn) -> Re
     let reached_the_agent_or_not_sent = outcome.as_ref().err().is_none_or(|error| not_sent_item(error).is_some());
     let mut state = inner.state();
     if reached_the_agent_or_not_sent {
-        finish(&mut state, &key, &prompt.id, item_of(&prompt, &outcome));
+        if let Some(item) = item_of(&prompt, &outcome) {
+            finish(&mut state, &key, &prompt.id, item);
+        }
     } else if let Err(e) = state.sessions.queue_release(&prompt.id) {
         tracing::warn!(conversation = %key.address(), "cannot put a queued prompt back: {e}");
     }
@@ -411,7 +433,9 @@ fn write_taken(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) {
     if let Some(conversation) = state.conversations.by_key.get_mut(key) {
         conversation.queue_writing = false;
     }
-    finish(&mut state, key, &prompt.id, item_of(prompt, &outcome));
+    if let Some(item) = item_of(prompt, &outcome) {
+        finish(&mut state, key, &prompt.id, item);
+    }
     // An Editor's message whose ticket the share took back is a card again, or dropped: it is no message the host failed to send.
     let taken_back = crate::share::is_editor_prompt(&prompt.id) && crate::share::editor_may_write(&state, &prompt.id).is_err();
     if let Err(error) = outcome
@@ -430,8 +454,8 @@ fn write_taken(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) {
     deliver_next(inner, key);
 }
 
-/// Answers the id of the item the prompt became.
-fn write(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) -> Result<String, RpcError> {
+/// Answers the id of the item the prompt became. None when a turn began meanwhile that cannot take it, so it waits in the queue again.
+fn write(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) -> Result<Option<String>, RpcError> {
     let input = ConversationSendIn {
         session: key.session.clone(),
         terminal: Some(key.agent.clone()),
@@ -442,15 +466,16 @@ fn write(inner: &Arc<Inner>, key: &ConvKey, prompt: &QueuedPrompt) -> Result<Str
         replaces: None,
     };
     super::send_item(inner, input, prompt.verbatim, super::Sender::Queue { prompt: &prompt.id }).map(|(_, became)| match became {
-        super::Became::Item(id) | super::Became::Queued(id) => id,
+        super::Became::Item(id) => Some(id),
+        super::Became::Queued(_) => None,
     })
 }
 
-/// The item that shows `prompt` after a write with `outcome`. One that failed before it had an item goes by its own id (`park_as_not_sent`).
-fn item_of(prompt: &QueuedPrompt, outcome: &Result<String, RpcError>) -> String {
+/// The item that shows `prompt` after a write with `outcome`, none when it waits again. One that failed before it had an item goes by its own id (`park_as_not_sent`).
+fn item_of(prompt: &QueuedPrompt, outcome: &Result<Option<String>, RpcError>) -> Option<String> {
     match outcome {
         Ok(item) => item.clone(),
-        Err(error) => not_sent_item(error).unwrap_or(&prompt.id).to_owned(),
+        Err(error) => Some(not_sent_item(error).unwrap_or(&prompt.id).to_owned()),
     }
 }
 

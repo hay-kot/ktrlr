@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- **Send now** on a queued prompt for an ACP agent, just as another turn starts, now keeps the prompt first in the queue until that turn ends. Before, the agent could get the prompt in the middle of the turn.
+
 ## [0.1.364] - 2026-12-29
 
 ### Sessions
