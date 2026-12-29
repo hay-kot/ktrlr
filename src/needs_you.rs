@@ -2,6 +2,8 @@
 //! question card, and under them the agents that wait on something a card cannot answer. It only draws what the app
 //! already holds from the daemon (`ask.list` with its events, and the sessions).
 
+mod list;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;

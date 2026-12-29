@@ -884,6 +884,12 @@ impl Shares {
         live
     }
 
+    /// The guests who wait for the host's answer, each with the share they ask to join.
+    pub fn requesting(&self) -> impl Iterator<Item = (&Share, &Guest)> {
+        let open = self.items.values().filter(|share| !share.is_over());
+        open.flat_map(|share| share.guests.iter().filter(|g| g.state == GuestState::Requesting).map(move |g| (share, g)))
+    }
+
     /// Whether a guest of a share still waits for an answer.
     pub fn is_requesting(&self, share: &str, guest: u8) -> bool {
         self.get(share).filter(|s| !s.is_over()).and_then(|s| s.guest(guest)).is_some_and(|g| g.state == GuestState::Requesting)
