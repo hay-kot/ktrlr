@@ -9542,11 +9542,14 @@ impl AppWindow {
             "share.answer" => "Couldn't send your answer",
             _ => "Couldn't stop sharing",
         };
+        // The daemon's refusal repeats the path of a held file as it is.
+        let path = params["path"].as_str().map(str::to_owned);
         let (op, calls) = (op.to_owned(), self.session_calls.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { calls.lifecycle(&op, params) }).await;
             if let Err(e) = result {
-                let _ = this.update_in(cx, |this, window, cx| this.open_error_toast(title, &e.message, window, cx));
+                let why = path.map_or_else(|| e.message.clone(), |path| e.message.replace(&path, &crate::sharing::proposals::revealed_name(&path)));
+                let _ = this.update_in(cx, |this, window, cx| this.open_error_toast(title, &why, window, cx));
             }
         })
         .detach();
@@ -22973,14 +22976,14 @@ mod tests {
             Some(("share.diff_show".to_owned(), json!({ "share": "local/sh-1", "path": "ci\u{3164}/.env.example ", "version": "v1" }))),
             "the daemon gets the path as it is, and the version the host saw"
         );
-        *fake.fail.lock().unwrap() = Some(ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Conflict, "the file changed since that version".to_owned()));
+        *fake.fail.lock().unwrap() = Some(ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Conflict, "ci\u{3164}/.env.example  changed since that version".to_owned()));
         ask_to_show(cx).update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
         cx.run_until_parked();
         *fake.fail.lock().unwrap() = None;
         let toasts = view.update(cx, |this, _| this.overlays.iter().filter_map(|o| this.copies.get(&o.slot)).map(|c| c.inst.props.clone()).collect::<Vec<_>>());
         assert!(
-            toasts.iter().any(|t| (t["title"].as_str(), t["body"].as_str()) == (Some("Couldn't show the file to guests"), Some("the file changed since that version"))),
-            "a refusal says what failed and why: {toasts:?}"
+            toasts.iter().any(|t| (t["title"].as_str(), t["body"].as_str()) == (Some("Couldn't show the file to guests"), Some("ci\\u{3164}/.env.example\\u{0020} changed since that version"))),
+            "a refusal says what failed and why, with the path as the pane shows it: {toasts:?}"
         );
         let refused = view.update_in(cx, |this, window, cx| this.run_as("share.show", json!({ "share": "local/sh-1", "part": "agent", "role_list": 1 }), false, window, cx));
         assert!(refused["error"].is_string(), "a role list is only in the People pane: {refused}");
