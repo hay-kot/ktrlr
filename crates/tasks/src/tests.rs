@@ -952,7 +952,8 @@ fn assign(s: &mut TaskStore, item: &Item, session: &str) {
 
 fn tree_titles(s: &TaskStore, session: &str) -> (Vec<String>, Vec<String>) {
     let tree = s.session_tree(session).unwrap();
-    (tree.items.into_iter().map(|i| i.title).collect(), tree.titles_above.into_values().collect())
+    let above = tree.iter().filter(|i| !tree.iter().any(|other| other.id == i.parent_id)).filter_map(|i| i.epic_title.clone()).collect();
+    (tree.into_iter().map(|i| i.title).collect(), above)
 }
 
 #[test]
@@ -988,8 +989,8 @@ fn an_empty_session_has_no_tree_although_unassigned_items_hold_an_empty_one() {
     let mut s = store();
     let e = epic(&mut s, "epic");
     task(&mut s, "a", &e);
-    assert_eq!(s.session_tree("").unwrap(), SessionTree::default());
-    assert_eq!(s.session_tree("s-none").unwrap(), SessionTree::default());
+    assert_eq!(s.session_tree("").unwrap(), []);
+    assert_eq!(s.session_tree("s-none").unwrap(), []);
 }
 
 #[test]
@@ -1011,5 +1012,18 @@ fn a_task_leaves_the_tree_when_it_is_unassigned_moved_out_or_archived() {
     assert_eq!(tree_titles(&s, "s-1").0, ["mine"]);
 
     assign(&mut s, &mine, "");
-    assert_eq!(s.session_tree("s-1").unwrap(), SessionTree::default());
+    assert_eq!(s.session_tree("s-1").unwrap(), []);
+}
+
+#[test]
+fn the_words_of_an_item_are_its_text_and_its_newest_comments_oldest_first() {
+    let mut s = store();
+    let e = epic(&mut s, "epic");
+    for n in 0..4 {
+        s.comment(&e.id, &format!("c{n}"), Default::default()).unwrap();
+    }
+    let words = s.words(&e.id, 2).unwrap();
+    assert_eq!((words.comments.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), words.total), (vec!["c2", "c3"], 4));
+    assert_eq!(words.desc, e.desc);
+    assert!(s.words("t-none", 2).is_err());
 }

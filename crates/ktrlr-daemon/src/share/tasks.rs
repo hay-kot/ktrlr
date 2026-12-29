@@ -1,25 +1,30 @@
 //! The tasks guests of a share read: those of the shared session (`TaskStore::session_tree`), or none. The host sends them without being asked,
-//! so a guest never names a task. The rule runs again under the state lock on every task write (`tasks_changed`), and the timer sends what
-//! moved. Only ids wait in a guest's queue: its writer takes the text from here at the moment it sends, so a task that left the set, or
-//! tasks that were switched off, do not go out from a queue.
+//! so a guest never names a task.
+//!
+//! The rule runs again on every task write (`tasks_changed`), under the state lock, so it reads only what decides who is in the set and what
+//! the list shows. The words of a task that moved are read after it, one task at a time, by the thread of `start_worker`.
+//!
+//! Only ids wait in a guest's queue: its writer takes the text from here at the moment it sends, so a task that left the set, or tasks that
+//! were switched off, do not go out from a queue.
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, mpsc};
 
 use ::share::wire::{HostMsg, MAX_TASK_COMMENT_BYTES, MAX_TASK_COMMENTS, MAX_TASK_TEXT_BYTES, MAX_TASKS, TaskComment, TaskRef, TaskState, clean_task_text};
 use ktrlr_ops::agent::share::ShareGuestState;
-use ktrlr_tasks::{Comment, SessionTree, Status};
+use ktrlr_tasks::{Change, ItemWords, Status, TaskError, TreeItem};
 
 use super::{Hosted, Shares};
-use crate::{State, lock};
+use crate::{Inner, State, lock};
 
 /// The most one task frame takes, in bytes of JSON. The oldest comments give way.
 const TASK_BUDGET: usize = 256 * 1024;
 
-/// The most the texts and comments of one share take, in bytes of JSON. A task past it goes with its title and state alone.
+/// The most the texts and comments of one share take, in bytes of JSON. A task that does not fit goes with its title and state alone.
 const SHARE_BUDGET: usize = 2 * 1024 * 1024;
 
-/// The tasks of one share. The daemon's state and the writer of each guest hold it.
+/// The tasks of one share. The daemon's state, the worker and the writer of each guest hold it.
 #[derive(Default)]
 pub(crate) struct SharedTasks {
     held: Mutex<Held>,
@@ -28,9 +33,15 @@ pub(crate) struct SharedTasks {
 #[derive(Default)]
 struct Held {
     on: bool,
+    /// The set as the store had it last.
+    tree: Vec<TreeItem>,
     /// The share's id of each task in the set, by the store's. A task that comes back gets a new one.
     ids: HashMap<String, String>,
-    shown: Shown,
+    list: Option<HostMsg>,
+    /// The frame of each task whose words were read, by the share's id, with its size.
+    texts: HashMap<String, (HostMsg, usize)>,
+    /// The tasks whose words must be read, by the store's id. Until then guests keep the words of before.
+    stale: HashSet<String>,
     /// What changed since the guests were last told.
     untold: BTreeSet<TaskFrame>,
 }
@@ -42,60 +53,34 @@ pub(crate) enum TaskFrame {
     Task(String),
 }
 
-#[derive(Default)]
-struct Shown {
-    list: Option<HostMsg>,
-    /// By the share's id.
-    tasks: HashMap<String, HostMsg>,
-}
-
 fn size_of(msg: &impl serde::Serialize) -> usize {
     serde_json::to_vec(msg).map_or(usize::MAX, |json| json.len())
 }
 
-/// What guests see of `tree`. Each frame is built field by field, so a field the store gains does not go over until someone adds it here.
-fn shown(tree: &SessionTree, mut comments_of: impl FnMut(&str) -> Vec<Comment>, ids: &mut HashMap<String, String>) -> Shown {
-    // Parents come first, so a cut list never loses the parent of a task it keeps.
-    let kept = &tree.items[..tree.items.len().min(MAX_TASKS)];
-    let mut before = std::mem::take(ids);
-    for item in kept {
-        let id = before.remove(&item.id).unwrap_or_else(|| ktrlr_kernel::random_id("k-"));
-        ids.insert(item.id.clone(), id);
-    }
-    let mut list = Vec::with_capacity(kept.len());
-    let mut tasks = HashMap::with_capacity(kept.len());
-    let mut left = SHARE_BUDGET;
-    for item in kept {
-        let id = ids[&item.id].clone();
+/// The list guests get. Each entry is built field by field, so a field the store gains does not go over until someone adds it here.
+fn list_of(tree: &[TreeItem], ids: &HashMap<String, String>) -> HostMsg {
+    let entry = |item: &TreeItem| {
         let parent = ids.get(&item.parent_id).cloned();
-        let epic = if parent.is_none() { tree.titles_above.get(&item.epic_id).cloned() } else { None };
+        let epic = if parent.is_none() { item.epic_title.clone() } else { None };
         let state = match item.status {
             Status::Open => TaskState::Open,
             Status::InProgress => TaskState::InProgress,
             Status::Done => TaskState::Done,
             Status::Cancelled => TaskState::Cancelled,
         };
-        list.extend(TaskRef { id: id.clone(), parent, title: item.title.clone(), state, epic }.cleaned());
-        let whole = task_frame(&id, &item.desc, &comments_of(&item.id));
-        let size = size_of(&whole);
-        let frame = if size <= left {
-            left -= size;
-            whole
-        } else {
-            HostMsg::Task { id: id.clone(), text: String::new(), comments: Vec::new(), earlier: 0, cut: true }
-        };
-        tasks.insert(id, frame);
-    }
-    Shown { list: Some(HostMsg::Tasks { tasks: list, left_out: tree.items.len() - kept.len() }), tasks }
+        TaskRef { id: ids.get(&item.id)?.clone(), parent, title: item.title.clone(), state, epic }.cleaned()
+    };
+    let tasks: Vec<TaskRef> = tree.iter().filter_map(entry).collect();
+    HostMsg::Tasks { left_out: tree.len() - tasks.len(), tasks }
 }
 
-fn task_frame(id: &str, desc: &str, comments: &[Comment]) -> HostMsg {
-    let (text, mut cut) = clean_task_text(desc, MAX_TASK_TEXT_BYTES);
+fn task_frame(id: &str, words: &ItemWords) -> HostMsg {
+    let (text, mut cut) = clean_task_text(&words.desc, MAX_TASK_TEXT_BYTES);
     let mut size = size_of(&text);
     let mut newest_first = Vec::new();
-    for comment in comments.iter().rev().take(MAX_TASK_COMMENTS) {
-        let (text, short) = clean_task_text(&comment.message, MAX_TASK_COMMENT_BYTES);
-        let sent = TaskComment { text, at: u64::try_from(comment.created_at.0 / 1_000_000).unwrap_or(0) };
+    for (message, at) in words.comments.iter().rev() {
+        let (text, short) = clean_task_text(message, MAX_TASK_COMMENT_BYTES);
+        let sent = TaskComment { text, at: u64::try_from(at.0 / 1_000_000).unwrap_or(0) };
         size += size_of(&sent) + 1;
         if size > TASK_BUDGET {
             break;
@@ -104,7 +89,7 @@ fn task_frame(id: &str, desc: &str, comments: &[Comment]) -> HostMsg {
         newest_first.push(sent);
     }
     newest_first.reverse();
-    HostMsg::Task { id: id.to_owned(), text, earlier: comments.len() - newest_first.len(), comments: newest_first, cut }
+    HostMsg::Task { id: id.to_owned(), text, earlier: words.total.saturating_sub(newest_first.len()), comments: newest_first, cut }
 }
 
 impl SharedTasks {
@@ -122,33 +107,81 @@ impl SharedTasks {
         true
     }
 
-    /// Takes in what the store has now. Nothing happens while the tasks are off.
-    fn refresh(&self, tree: &SessionTree, comments_of: impl FnMut(&str) -> Vec<Comment>) {
+    /// Takes in the set as the store has it now, and which of its tasks have a new comment. Nothing happens while the tasks are off.
+    fn refresh(&self, tree: Vec<TreeItem>, commented: &[&str]) {
         let mut held = lock(&self.held);
         if !held.on {
             return;
         }
         let held = &mut *held;
-        let now = shown(tree, comments_of, &mut held.ids);
-        if now.list != held.shown.list {
+        held.stale.extend(commented.iter().filter(|id| held.ids.contains_key(**id)).map(|id| (*id).to_owned()));
+        if held.list.is_some() && held.tree == tree {
+            return;
+        }
+        // Parents come first, so a cut list never loses the parent of a task it keeps.
+        let kept = &tree[..tree.len().min(MAX_TASKS)];
+        let before: HashMap<&str, &TreeItem> = held.tree.iter().map(|item| (item.id.as_str(), item)).collect();
+        let mut ids = HashMap::with_capacity(kept.len());
+        for item in kept {
+            let known = held.ids.remove(&item.id);
+            if known.is_none() || before.get(item.id.as_str()).is_none_or(|before| before.updated_at != item.updated_at) {
+                held.stale.insert(item.id.clone());
+            }
+            ids.insert(item.id.clone(), known.unwrap_or_else(|| ktrlr_kernel::random_id("k-")));
+        }
+        for gone in held.ids.values() {
+            held.texts.remove(gone);
+            held.untold.remove(&TaskFrame::Task(gone.clone()));
+        }
+        held.stale.retain(|id| ids.contains_key(id));
+        held.ids = ids;
+        let list = Some(list_of(&tree, &held.ids));
+        if list != held.list {
+            held.list = list;
             held.untold.insert(TaskFrame::List);
         }
-        held.untold.extend(now.tasks.iter().filter(|(id, frame)| held.shown.tasks.get(*id) != Some(frame)).map(|(id, _)| TaskFrame::Task(id.clone())));
-        held.shown = now;
+        held.tree = tree;
+    }
+
+    /// The next task whose words must be read, in the order of the list: the store's id and the share's.
+    fn take_stale(&self) -> Option<(String, String)> {
+        let mut held = lock(&self.held);
+        let next = held.tree.iter().map(|item| &item.id).find(|id| held.stale.contains(*id))?.clone();
+        held.stale.remove(&next);
+        let id = held.ids.get(&next)?.clone();
+        Some((next, id))
+    }
+
+    /// Takes in a frame whose words were read a moment ago. A task that left the set meanwhile stays out.
+    fn put(&self, id: String, mut frame: HostMsg) {
+        let mut held = lock(&self.held);
+        if !held.ids.values().any(|known| *known == id) {
+            return;
+        }
+        let mut size = size_of(&frame);
+        let others: usize = held.texts.iter().filter(|(other, _)| **other != id).map(|(_, (_, size))| size).sum();
+        if others + size > SHARE_BUDGET {
+            frame = HostMsg::Task { id: id.clone(), text: String::new(), comments: Vec::new(), earlier: 0, cut: true };
+            size = 0;
+        }
+        if held.texts.get(&id).is_none_or(|(before, _)| *before != frame) {
+            held.untold.insert(TaskFrame::Task(id.clone()));
+            held.texts.insert(id, (frame, size));
+        }
     }
 
     /// The frame as it is at this moment. None for a task that left the set and while the tasks are off.
     pub(super) fn read(&self, frame: &TaskFrame) -> Option<HostMsg> {
         let held = lock(&self.held);
         match frame {
-            TaskFrame::List => held.shown.list.clone(),
-            TaskFrame::Task(id) => held.shown.tasks.get(id).cloned(),
+            TaskFrame::List => held.list.clone(),
+            TaskFrame::Task(id) => held.texts.get(id).map(|(frame, _)| frame.clone()),
         }
     }
 
     fn all(&self) -> Vec<TaskFrame> {
         let held = lock(&self.held);
-        held.shown.list.iter().map(|_| TaskFrame::List).chain(held.shown.tasks.keys().cloned().map(TaskFrame::Task)).collect()
+        held.list.iter().map(|_| TaskFrame::List).chain(held.texts.keys().cloned().map(TaskFrame::Task)).collect()
     }
 
     fn take_untold(&self) -> Vec<TaskFrame> {
@@ -179,22 +212,71 @@ impl Hosted {
 }
 
 impl Shares {
-    /// Sends the guests what task writes changed since the last call. The timer calls it, so a burst of writes is one round of frames.
+    /// Sends the guests what changed since the last call, and wakes the worker for words that must be read. The timer calls it, so a burst of
+    /// writes is one round of frames.
     pub(super) fn tell_moved_tasks(&self) {
-        self.active().for_each(Hosted::tell_moved_tasks);
+        let mut stale = false;
+        for hosted in self.active() {
+            hosted.tell_moved_tasks();
+            stale |= !lock(&hosted.tasks.held).stale.is_empty();
+        }
+        if stale && let Some(wake) = &self.tasks_tx {
+            // A full channel has a wake waiting already.
+            let _ = wake.try_send(());
+        }
     }
 }
 
-/// A task of this machine changed: every share that shows tasks applies the rule again, before the state lock is let go.
-pub(crate) fn tasks_changed(state: &mut State) {
+/// Tasks of this machine changed as `changes` says: every share that shows tasks applies the rule again, before the state lock is let go.
+pub(crate) fn tasks_changed(state: &mut State, changes: &[Change]) {
     let State { tasks, shares, .. } = state;
+    let commented: Vec<&str> = changes.iter().filter_map(|change| if let Change::Commented(comment) = change { Some(comment.item_id.as_str()) } else { None }).collect();
     for hosted in shares.active().filter(|hosted| hosted.tasks.on()) {
         let tree = tasks.session_tree(&hosted.session).unwrap_or_else(|e| {
             // Without an answer nobody knows what still belongs to the session, so guests see no task until the next write.
             tracing::warn!(error = %e, share = %hosted.id, "cannot read the tasks of a share");
-            SessionTree::default()
+            Vec::new()
         });
-        hosted.tasks.refresh(&tree, |id| tasks.comments(id).unwrap_or_default());
+        hosted.tasks.refresh(tree, &commented);
+    }
+}
+
+impl SharedTasks {
+    /// Reads the words of the tasks that moved, one at a time: `words_of` takes the state lock for one task and lets it go.
+    pub(super) fn read_words(&self, mut words_of: impl FnMut(&str) -> Result<ItemWords, TaskError>) {
+        while let Some((item, id)) = self.take_stale() {
+            // An error means the task went away meanwhile: the write that took it told `tasks_changed`.
+            if let Ok(words) = words_of(&item) {
+                self.put(id.clone(), task_frame(&id, &words));
+            }
+        }
+    }
+}
+
+/// Reads the words of every task that moved and sends them.
+fn read_moved(inner: &Inner) {
+    let shared: Vec<Arc<SharedTasks>> = inner.state().shares.active().map(|hosted| hosted.tasks.clone()).collect();
+    for shared in shared {
+        shared.read_words(|item| inner.state().tasks.words(item, MAX_TASK_COMMENTS));
+    }
+    inner.state().shares.tell_moved_tasks();
+}
+
+/// Starts the thread that reads the words of tasks. It holds only a weak reference to the daemon, and ends when the daemon drops its sender
+/// (`shutdown`).
+pub(super) fn start_worker(inner: &Arc<Inner>, wakes: mpsc::Receiver<()>) {
+    let reach = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new().name("share-tasks".into()).spawn(move || {
+        for () in wakes {
+            let Some(inner) = reach.upgrade() else { return };
+            if inner.stopping.load(Ordering::SeqCst) {
+                return;
+            }
+            read_moved(&inner);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("cannot start the share tasks thread: {e}");
     }
 }
 
@@ -221,7 +303,12 @@ mod tests {
     }
 
     fn look(shared: &SharedTasks, store: &TaskStore) {
-        shared.refresh(&store.session_tree("s-1").unwrap(), |id| store.comments(id).unwrap());
+        shared.refresh(store.session_tree("s-1").unwrap(), &[]);
+        read_words(shared, store);
+    }
+
+    fn read_words(shared: &SharedTasks, store: &TaskStore) {
+        shared.read_words(|item| store.words(item, MAX_TASK_COMMENTS));
     }
 
     fn switched_on(store: &TaskStore) -> SharedTasks {
@@ -319,7 +406,8 @@ mod tests {
         let id = listed(&shared).into_iter().find(|t| t.title == "Task").unwrap().id;
 
         store.comment(&task, "hi", Default::default()).unwrap();
-        look(&shared, &store);
+        shared.refresh(store.session_tree("s-1").unwrap(), &[&task, "t-elsewhere"]);
+        read_words(&shared, &store);
         assert_eq!(shared.take_untold(), [TaskFrame::Task(id)]);
         store.update(&task, ItemUpdate { status: Some(Status::Done), ..Default::default() }).unwrap();
         look(&shared, &store);
@@ -327,6 +415,21 @@ mod tests {
         store.update(&task, ItemUpdate { add_tags: vec!["x".into()], ..Default::default() }).unwrap();
         look(&shared, &store);
         assert!(shared.take_untold().is_empty(), "a tag is nothing a guest hears of");
+    }
+
+    #[test]
+    fn words_that_were_read_before_their_task_left_the_set_do_not_come_in_after_it() {
+        let mut store = TaskStore::open_in_memory().unwrap();
+        let mine = add(&mut store, "Mine", "words", None, "s-1");
+        let shared = SharedTasks::default();
+        shared.switch(true);
+        shared.refresh(store.session_tree("s-1").unwrap(), &[]);
+        let (item, id) = shared.take_stale().unwrap();
+        let read = task_frame(&id, &store.words(&item, MAX_TASK_COMMENTS).unwrap());
+        store.update(&mine, ItemUpdate { session_id: Some(String::new()), ..Default::default() }).unwrap();
+        shared.refresh(store.session_tree("s-1").unwrap(), &[]);
+        shared.put(id.clone(), read);
+        assert_eq!((shared.read(&TaskFrame::Task(id)), shared.take_untold()), (None, vec![TaskFrame::List]));
     }
 
     #[test]

@@ -579,6 +579,8 @@ pub(crate) struct Shares {
     role_tx: Option<mpsc::Sender<RoleWork>>,
     /// To the `share-documents` thread, by the same rule.
     documents_tx: Option<mpsc::Sender<Look>>,
+    /// Wakes the `share-tasks` thread. None before `start` and after `shutdown`.
+    tasks_tx: Option<mpsc::SyncSender<()>>,
     /// Guests of ended shares that may still hear the end, oldest first. Each holds its place on the allow list.
     untold: VecDeque<Untold>,
 }
@@ -603,6 +605,7 @@ impl Shares {
             role_work: Vec::new(),
             role_tx: None,
             documents_tx: None,
+            tasks_tx: None,
             untold: VecDeque::new(),
         }
     }
@@ -1511,6 +1514,7 @@ pub(crate) fn shutdown(inner: &Arc<Inner>) {
         state.shares.abort_joined();
         state.shares.role_tx = None;
         state.shares.documents_tx = None;
+        state.shares.tasks_tx = None;
         state.shares.engine.take()
     };
     if let Some(engine) = engine {
@@ -1523,15 +1527,18 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     let (tx, rx) = mpsc::sync_channel(gateway::REPORTS);
     let (role_tx, role_rx) = mpsc::channel();
     let (documents_tx, documents_rx) = mpsc::channel();
+    let (tasks_tx, tasks_rx) = mpsc::sync_channel(1);
     let passes = {
         let mut state = inner.state();
         state.shares.reports = Some(tx);
         state.shares.role_tx = Some(role_tx);
         state.shares.documents_tx = Some(documents_tx);
+        state.shares.tasks_tx = Some(tasks_tx);
         state.shares.passes.clone()
     };
     start_role_worker(inner, role_rx);
     documents::start_worker(inner, documents_rx);
+    tasks::start_worker(inner, tasks_rx);
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("share-apply".into()).spawn(move || {
         // The timers run on their own deadline, not after every report: a busy share must not rescan them for each frame.
@@ -1887,12 +1894,19 @@ mod tests {
         let (epic, _) = state.tasks.create(new(ItemType::Epic, "Epic", None, "")).unwrap();
         let (mine, changes) = state.tasks.create(new(ItemType::Task, "Mine", Some(epic.id), "s-1")).unwrap();
         crate::tasks::publish_changes(&mut state, changes);
+        read_task_words(&state);
         (state, mine.id, queue)
+    }
+
+    /// What the `share-tasks` thread does when it wakes, up to the sending.
+    fn read_task_words(state: &crate::State) {
+        state.shares.hosted["sh-1"].tasks.read_words(|item| state.tasks.words(item, 200));
     }
 
     fn write_task(state: &mut crate::State, id: &str, update: ktrlr_tasks::ItemUpdate) {
         let (_, changes) = state.tasks.update(id, update).unwrap();
         crate::tasks::publish_changes(state, changes);
+        read_task_words(state);
     }
 
     #[test]
@@ -1912,6 +1926,37 @@ mod tests {
         assert_eq!(tasks_heard(&mut queue), (vec![Vec::new()], Vec::new()));
         state.shares.tell_moved_tasks();
         assert_eq!(tasks_heard(&mut queue), Default::default());
+    }
+
+    #[test]
+    fn every_op_that_empties_the_set_takes_the_words_from_the_guests_at_once() {
+        let mut router = crate::Router::default();
+        crate::tasks::task_handlers(&mut router);
+        let mut call = |state: &mut crate::State, op: &str, params: serde_json::Value| router.call(&mut crate::Ctx { caller: None, state }, op, params).unwrap();
+        for op in ["task.archive", "task.delete", "task.prune", "task.update", "session.delete"] {
+            let (mut state, mine, mut queue) = state_with_a_task(true);
+            let epic = state.tasks.get(&mine).unwrap().epic_id;
+            for id in [&mine, &epic] {
+                call(&mut state, "task.update", json!({"id": id, "status": "done"}));
+            }
+            read_task_words(&state);
+            state.shares.tell_moved_tasks();
+            let queued = std::iter::from_fn(|| queue.frames.try_recv().ok()).collect::<Vec<_>>();
+            let words = |frames: &[Out]| {
+                let read =
+                    |frame: &Out| if let Out::Tasks(tasks, names) = frame { names.iter().filter_map(|name| tasks.read(name)).filter(|msg| matches!(msg, HostMsg::Task { .. })).count() } else { 0 };
+                frames.iter().map(read).sum::<usize>()
+            };
+            assert_eq!(words(&queued), 1, "{op}");
+            match op {
+                "task.archive" => drop(call(&mut state, op, json!({"id": epic}))),
+                "task.delete" => drop(call(&mut state, op, json!({"id": mine}))),
+                "task.prune" => drop(call(&mut state, op, json!({"older_than": "0s"}))),
+                "task.update" => drop(call(&mut state, op, json!({"id": mine, "unassign": true}))),
+                _ => session_deleted(&mut state, "s-1"),
+            }
+            assert_eq!(words(&queued), 0, "{op}: what waits in the queue names nothing any more");
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Params, named_params, p
 use serde_json::{Map, Value};
 
 use crate::groups::{GroupValue, TaskGroup, check_group, clean_namespace};
-use crate::model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, SessionTree, Status, TaskError};
+use crate::model::{Change, Comment, Item, ItemType, ItemUpdate, ItemWords, ListFilter, NewItem, NewTree, NextFilter, Status, TaskError, TreeItem};
 use crate::tags;
 
 const MAX_DEPTH: u32 = 10;
@@ -202,24 +202,36 @@ impl TaskStore {
         Ok(items.into_iter().filter(|item| ktrlr_kernel::tags::contains_all(&item.tags, &filter.tags)).collect())
     }
 
-    /// The items of `session`. An empty `session` has none, although every unassigned item holds an empty session id.
-    pub fn session_tree(&self, session: &str) -> Result<SessionTree, TaskError> {
-        let sql = format!(
+    /// What belongs to `session`: the unarchived items assigned to it and everything under them, whoever those are assigned to, each after its
+    /// parent. An empty `session` has none, although every unassigned item holds an empty session id.
+    pub fn session_tree(&self, session: &str) -> Result<Vec<TreeItem>, TaskError> {
+        // `parent_id != ''` lets SQLite use the partial index: without it each step reads the whole table.
+        let mut stmt = self.conn.prepare_cached(
             "WITH RECURSIVE own(id) AS (
                SELECT id FROM task_items WHERE session_id = ?1 AND session_id != ''
-               UNION SELECT t.id FROM task_items t JOIN own o ON t.parent_id = o.id)
-             SELECT {ITEM_COLUMNS} FROM task_items WHERE id IN (SELECT id FROM own) AND archived_at = 0
-             ORDER BY depth ASC, created_at ASC, id ASC"
-        );
-        let items = query_items(&self.conn, &sql, [session])?;
-        let own: HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
-        let mut titles_above = BTreeMap::new();
-        for item in items.iter().filter(|item| !item.epic_id.is_empty() && !own.contains(item.epic_id.as_str())) {
-            if !titles_above.contains_key(&item.epic_id) {
-                titles_above.insert(item.epic_id.clone(), get_item(&self.conn, &item.epic_id)?.title);
-            }
-        }
-        Ok(SessionTree { items, titles_above })
+               UNION SELECT t.id FROM own o JOIN task_items t ON t.parent_id = o.id AND t.parent_id != '')
+             SELECT i.id, i.parent_id, i.title, i.status, i.updated_at, e.title
+             FROM own o JOIN task_items i ON i.id = o.id LEFT JOIN task_items e ON e.id = i.epic_id
+             WHERE i.archived_at = 0
+             ORDER BY i.depth ASC, i.created_at ASC, i.id ASC",
+        )?;
+        let rows = stmt.query_map([session], |row| {
+            let status: String = row.get(3)?;
+            let status = Status::parse(&status).ok_or_else(|| bad(3, format!("unknown status {status:?}")))?;
+            Ok(TreeItem { id: row.get(0)?, parent_id: row.get(1)?, title: row.get(2)?, status, updated_at: Timestamp(row.get(4)?), epic_title: row.get(5)? })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The words of item `id`, with at most its `newest` last comments.
+    pub fn words(&self, id: &str, newest: usize) -> Result<ItemWords, TaskError> {
+        let desc = get_item(&self.conn, id)?.desc;
+        let total: i64 = self.conn.prepare_cached("SELECT COUNT(*) FROM task_comments WHERE item_id = ?")?.query_row([id], |row| row.get(0))?;
+        let mut stmt = self.conn.prepare_cached("SELECT message, created_at FROM task_comments WHERE item_id = ? ORDER BY created_at DESC, id DESC LIMIT ?")?;
+        let rows = stmt.query_map(params![id, i64::try_from(newest).unwrap_or(i64::MAX)], |row| Ok((row.get(0)?, Timestamp(row.get(1)?))))?;
+        let mut comments = rows.collect::<Result<Vec<_>, _>>()?;
+        comments.reverse();
+        Ok(ItemWords { desc, comments, total: usize::try_from(total).unwrap_or(0) })
     }
 
     /// Every item in snapshot order: oldest first, `id` breaking ties.
@@ -574,10 +586,11 @@ fn merge_props(props: &mut Map<String, Value>, patch: &Map<String, Value>) {
     }
 }
 
+fn bad(column: usize, what: String) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, what.into())
+}
+
 fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
-    fn bad(column: usize, what: String) -> rusqlite::Error {
-        rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, what.into())
-    }
     let kind: String = row.get(1)?;
     let status: String = row.get(2)?;
     let raw_tags: String = row.get(9)?;

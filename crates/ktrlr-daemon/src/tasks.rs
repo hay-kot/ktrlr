@@ -19,7 +19,7 @@ pub(crate) fn publish_changes(state: &mut State, changes: Vec<Change>) {
     if changes.is_empty() {
         return;
     }
-    crate::share::tasks_changed(state);
+    crate::share::tasks_changed(state, &changes);
     let hub = &mut state.hub;
     for change in changes {
         let (kind, data) = match change {
@@ -242,6 +242,10 @@ pub(crate) fn archive_finished(inner: &crate::Inner) {
     let mut state = inner.state();
     match state.tasks.archive_finished(cutoff) {
         Ok(changes) => publish_changes(&mut state, changes),
-        Err(e) => tracing::warn!(error = %e, "cannot archive finished tasks"),
+        Err(e) => {
+            // The trees before the one that failed are archived all the same.
+            crate::share::tasks_changed(&mut state, &[]);
+            tracing::warn!(error = %e, "cannot archive finished tasks");
+        }
     }
 }
