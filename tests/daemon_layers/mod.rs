@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use syn::ext::IdentExt;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, ImplItem, Item, ItemUse, Meta, Path as RustPath, Token, UseTree, punctuated::Punctuated};
 
@@ -214,12 +215,12 @@ struct Import {
 fn imports(tree: &UseTree, mut prefix: RustNames, out: &mut Vec<Import>) {
     match tree {
         UseTree::Path(path) => {
-            prefix.push(path.ident.to_string());
+            prefix.push(path.ident.unraw().to_string());
             imports(&path.tree, prefix, out);
         }
         UseTree::Group(group) => group.items.iter().for_each(|tree| imports(tree, prefix.clone(), out)),
         UseTree::Name(name) => {
-            let name = name.ident.to_string();
+            let name = name.ident.unraw().to_string();
             if name != "self" || prefix.is_empty() {
                 prefix.push(name);
             }
@@ -228,9 +229,9 @@ fn imports(tree: &UseTree, mut prefix: RustNames, out: &mut Vec<Import>) {
         }
         UseTree::Rename(rename) => {
             if rename.ident != "self" || prefix.is_empty() {
-                prefix.push(rename.ident.to_string());
+                prefix.push(rename.ident.unraw().to_string());
             }
-            out.push(Import { path: prefix, local: Some(rename.rename.to_string()) });
+            out.push(Import { path: prefix, local: Some(rename.rename.unraw().to_string()) });
         }
         UseTree::Glob(_) => out.push(Import { path: prefix, local: None }),
     }
@@ -251,10 +252,27 @@ fn test_only(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| attr.path().is_ident("cfg") && attr.parse_args::<Meta>().is_ok_and(|cfg| needs_test(&cfg)))
 }
 
-struct References {
-    scope: RustNames,
+#[derive(Default)]
+struct Scope {
+    parent: Option<usize>,
     imports: Vec<Import>,
     paths: BTreeSet<RustNames>,
+}
+
+struct References {
+    module: RustNames,
+    scopes: Vec<Scope>,
+    current: usize,
+}
+
+impl References {
+    fn in_scope(&mut self, inherit: bool, visit: impl FnOnce(&mut Self)) {
+        let previous = self.current;
+        self.current = self.scopes.len();
+        self.scopes.push(Scope { parent: inherit.then_some(previous), ..Scope::default() });
+        visit(self);
+        self.current = previous;
+    }
 }
 
 impl<'ast> Visit<'ast> for References {
@@ -296,22 +314,27 @@ impl<'ast> Visit<'ast> for References {
     }
 
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        self.scope.push(item.ident.to_string());
-        visit::visit_item_mod(self, item);
-        self.scope.pop();
+        self.module.push(item.ident.unraw().to_string());
+        self.in_scope(false, |this| visit::visit_item_mod(this, item));
+        self.module.pop();
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.in_scope(true, |this| visit::visit_block(this, block));
     }
 
     fn visit_path(&mut self, path: &'ast RustPath) {
-        let names: RustNames = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
-        self.paths.insert(anchored(&names, &self.scope).unwrap_or(names));
+        let names: RustNames = path.segments.iter().map(|segment| segment.ident.unraw().to_string()).collect();
+        self.scopes[self.current].paths.insert(anchored(&names, &self.module).unwrap_or(names));
         visit::visit_path(self, path);
     }
 
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
-        let start = self.imports.len();
-        imports(&item.tree, Vec::new(), &mut self.imports);
-        for import in &mut self.imports[start..] {
-            if let Some(path) = anchored(&import.path, &self.scope) {
+        let scope_imports = &mut self.scopes[self.current].imports;
+        let start = scope_imports.len();
+        imports(&item.tree, Vec::new(), scope_imports);
+        for import in &mut scope_imports[start..] {
+            if let Some(path) = anchored(&import.path, &self.module) {
                 import.path = path;
             }
         }
@@ -319,12 +342,15 @@ impl<'ast> Visit<'ast> for References {
 
     fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
         if let Some((_, alias)) = &item.rename {
-            self.imports.push(Import { path: vec![item.ident.to_string()], local: Some(alias.to_string()) });
+            self.scopes[self.current].imports.push(Import { path: vec![item.ident.unraw().to_string()], local: Some(alias.unraw().to_string()) });
         }
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         visit::visit_macro(self, mac);
+        if mac.path.leading_colon.is_some() && mac.path.segments.len() == 2 && matches!(mac.path.segments[0].ident.to_string().as_str(), "core" | "std") && mac.path.segments[1].ident == "stringify" {
+            return;
+        }
         // Expression-argument macros hide paths from the AST until their arguments are parsed.
         if let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
             args.iter().for_each(|arg| self.visit_expr(arg));
@@ -348,41 +374,46 @@ fn anchored(path: &[String], scope: &[String]) -> Option<RustNames> {
 fn agent_destination(path: &[String], roles: &Roles) -> Option<String> {
     match path {
         [root, layer, rest @ ..] if root == "ktrlr_ops" && layer == "agent" => Some(if let Some(module) = rest.first() { format!("ktrlr_ops::agent::{module}") } else { "ktrlr_ops::agent".into() }),
-        [root, rest @ ..] if root == "crate" => (1..=rest.len()).rev().find_map(|len| {
-            let module = rest[..len].join("/");
-            let (role, key) = role(&module, roles)?;
-            (role == Agent).then(|| key.to_owned())
-        }),
+        [root, rest @ ..] if root == "crate" => {
+            (1..=rest.len()).rev().map(|len| rest[..len].join("/")).find(|module| roles.contains_key(module.as_str())).filter(|module| roles[module.as_str()] == Agent)
+        }
         _ => None,
     }
 }
 
 fn agent_references(code: &str, module: &str, roles: &Roles) -> BTreeSet<String> {
     let file = syn::parse_file(code).unwrap_or_else(|err| panic!("cannot parse daemon module {module}: {err}"));
-    let mut references = References { scope: module.split('/').map(str::to_owned).collect(), imports: Vec::new(), paths: BTreeSet::new() };
+    let mut references = References { module: module.split('/').map(str::to_owned).collect(), scopes: vec![Scope::default()], current: 0 };
     references.visit_file(&file);
-    let mut aliases = BTreeMap::<String, RustNames>::new();
     let resolve = |path: &[String], aliases: &BTreeMap<String, RustNames>| {
         let (head, suffix) = path.split_first()?;
         if matches!(head.as_str(), "crate" | "ktrlr_ops") { Some(path.to_vec()) } else { Some(aliases.get(head)?.iter().chain(suffix).cloned().collect()) }
     };
-    let mut pending: Vec<_> = references.imports.iter().collect();
     let mut destinations = BTreeSet::new();
-    loop {
-        let before = pending.len();
-        pending.retain(|import| {
-            let Some(path) = resolve(&import.path, &aliases) else { return true };
-            destinations.extend(agent_destination(&path, roles));
-            if let Some(name) = import.local.as_ref().filter(|name| *name != "_") {
-                aliases.insert(name.clone(), path);
-            }
-            false
-        });
-        if pending.len() == before {
-            break;
+    let mut aliases_by_scope = Vec::<BTreeMap<String, RustNames>>::new();
+    for scope in &references.scopes {
+        let mut aliases = scope.parent.map(|parent| aliases_by_scope[parent].clone()).unwrap_or_default();
+        for local in scope.imports.iter().filter_map(|import| import.local.as_ref()) {
+            aliases.remove(local);
         }
+        let mut pending: Vec<_> = scope.imports.iter().collect();
+        loop {
+            let before = pending.len();
+            pending.retain(|import| {
+                let Some(path) = resolve(&import.path, &aliases) else { return true };
+                destinations.extend(agent_destination(&path, roles));
+                if let Some(name) = import.local.as_ref().filter(|name| *name != "_") {
+                    aliases.insert(name.clone(), path);
+                }
+                false
+            });
+            if pending.len() == before {
+                break;
+            }
+        }
+        destinations.extend(scope.paths.iter().filter_map(|path| resolve(path, &aliases)).filter_map(|path| agent_destination(&path, roles)));
+        aliases_by_scope.push(aliases);
     }
-    destinations.extend(references.paths.iter().filter_map(|path| resolve(path, &aliases)).filter_map(|path| agent_destination(&path, roles)));
     destinations
 }
 
@@ -414,6 +445,40 @@ mod tests {
 }
 
 #[test]
+fn daemon_boundary_scan_respects_block_local_aliases() {
+    let source = r#"
+fn agent() {
+    use ::ktrlr_ops as ops;
+    let _: Option<ops::agent::setup::SetupCheck> = None;
+}
+fn core() {
+    use ::ktrlr_ops::core as ops;
+    let _: Option<ops::kv::KvGet> = None;
+}
+"#;
+    assert_eq!(agent_references(source, "kv", &Roles::new()), ["ktrlr_ops::agent::setup".to_owned()].into());
+}
+
+#[test]
+fn daemon_boundary_scan_keeps_agent_submodule_edges_distinct() {
+    let roles = [("share", Agent), ("share/skip", Agent)].into();
+    let source = "const _: u64 = crate::share::skip::RESTORE_CONFIRM_MS;";
+    assert_eq!(agent_references(source, "tasks", &roles), ["share/skip".to_owned()].into());
+}
+
+#[test]
+fn daemon_boundary_scan_resolves_raw_identifiers() {
+    let source = "const _: Option<::ktrlr_ops::r#agent::setup::SetupCheck> = None;";
+    assert_eq!(agent_references(source, "kv", &Roles::new()), ["ktrlr_ops::agent::setup".to_owned()].into());
+}
+
+#[test]
+fn daemon_boundary_scan_ignores_stringified_paths() {
+    let source = "const _: &str = ::core::stringify!(::ktrlr_ops::agent::setup::SetupCheck);";
+    assert!(agent_references(source, "kv", &Roles::new()).is_empty());
+}
+
+#[test]
 fn daemon_core_modules_reach_the_agent_layer_only_where_listed() {
     let src = root().join("crates/ktrlr-daemon/src");
     let roles: Roles = MODULES.iter().flat_map(|(role, modules)| modules.iter().map(|module| (*module, *role))).collect();
@@ -426,15 +491,22 @@ fn daemon_core_modules_reach_the_agent_layer_only_where_listed() {
     let mut observed = BTreeSet::new();
     let mut problems = Vec::new();
     sources.sort();
-    for path in sources {
-        let module = module_of(path.strip_prefix(&src).unwrap());
-        let Some((role, key)) = role(&module, &roles) else {
-            problems.push(format!("{module}: classify this daemon module"));
-            continue;
-        };
-        classified.insert(key.to_owned());
+    let sources: Vec<_> = sources
+        .into_iter()
+        .filter_map(|path| {
+            let module = module_of(path.strip_prefix(&src).unwrap());
+            let Some((role, key)) = role(&module, &roles) else {
+                problems.push(format!("{module}: classify this daemon module"));
+                return None;
+            };
+            classified.insert(key.to_owned());
+            Some((module, role, path))
+        })
+        .collect();
+    let module_roles = sources.iter().map(|(module, role, _)| (module.as_str(), *role)).collect();
+    for (module, role, path) in &sources {
         if matches!(role, Controller | Neutral) {
-            observed.extend(agent_references(&read(&path), &module, &roles).into_iter().map(|dest| (module.clone(), dest)));
+            observed.extend(agent_references(&read(path), module, &module_roles).into_iter().map(|dest| (module.clone(), dest)));
         }
     }
     for edge @ (source, dest) in &observed {
