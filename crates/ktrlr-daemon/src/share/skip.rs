@@ -32,6 +32,8 @@ pub(super) struct Restore {
     /// codex finishes its running turn in the skip mode first.
     finishing: bool,
     notified: bool,
+    /// The live share's view went out again when the restore turned late. Stuck is worked out from the clock, so nothing else would send it.
+    shown_late: bool,
     /// The agent's program, kept from the share that owed the restore: the share may be gone when the notification is due.
     program: String,
 }
@@ -248,8 +250,7 @@ pub(super) fn set_level(inner: &Arc<Inner>, caller: Option<&Caller>, input: &Sha
     };
     match action {
         Some(true) => {
-            let mode = crate::conversation::skip_mode_of(&inner.state().shares.hosted.get(&id).map(|h| h.program.clone()).unwrap_or_default()).unwrap_or_default();
-            let switched = mode_switch::switch(inner, &key, mode);
+            let switched = mode_switch::switch(inner, &key);
             self::switched(inner, &key, switched);
         }
         Some(false) => restore_owed(inner, &key),
@@ -301,13 +302,13 @@ fn drop_row(state: &mut State, key: &ConvKey) {
 /// Gives the agent of `key` back its earlier mode, unless a live share is still at Skip. The stored mode is written straight, past the checks
 /// of `conversation.mode`, which refuses a terminal view, a closed row and a running codex turn.
 pub(crate) fn restore_owed(inner: &Arc<Inner>, key: &ConvKey) {
-    let earlier_live = {
+    {
         let mut state = inner.state();
         if skipping(&state, key) {
             return;
         }
-        let row = match state.sessions.restore_share_skip(key.session(), key.agent()) {
-            Ok(Some(row)) => row,
+        match state.sessions.restore_share_skip(key.session(), key.agent()) {
+            Ok(Some(_)) => {}
             Ok(None) => {
                 state.shares.restores.remove(key);
                 return;
@@ -324,9 +325,8 @@ pub(crate) fn restore_owed(inner: &Arc<Inner>, key: &ConvKey) {
             restore.program = program;
         }
         crate::conversation::mode_stored(&mut state, key);
-        row.earlier_live
-    };
-    let switched = mode_switch::switch(inner, key, &earlier_live);
+    }
+    let switched = mode_switch::switch(inner, key);
     self::switched(inner, key, switched);
 }
 
@@ -434,8 +434,17 @@ impl Shares {
 }
 
 /// An agent whose share is over and that did not report its earlier mode in time gets one notification that says so. The daemon never stops it.
-pub(super) fn tell_stuck(state: &mut State) {
+/// Returns the live shares whose view now shows Stuck, for the caller to send again.
+pub(super) fn tell_stuck(state: &mut State) -> Vec<String> {
     let now = state.shares.now();
+    let mut late_live = Vec::new();
+    for (key, restore) in state.shares.restores.iter_mut() {
+        if restore.shown_late || restore.finishing || now.saturating_sub(restore.since) < RESTORE_CONFIRM_MS {
+            continue;
+        }
+        restore.shown_late = true;
+        late_live.extend(state.shares.hosted.iter().filter(|(_, h)| h.is_for(key) && h.ended.is_none()).map(|(id, _)| id.clone()));
+    }
     let stuck: Vec<(ConvKey, String)> = state
         .shares
         .restores
@@ -460,4 +469,5 @@ pub(super) fn tell_stuck(state: &mut State) {
             Err(e) => tracing::warn!(session = %key.session(), error = %e.message, "cannot store the notification of an agent still in its skip mode"),
         }
     }
+    late_live
 }

@@ -1551,8 +1551,8 @@ pub(crate) fn config_changed(inner: &Arc<Inner>) {
 /// Runs the timers as of the share clock.
 pub(crate) fn tick(inner: &Arc<Inner>) {
     let mut state = inner.state();
-    let ids = state.shares.expire();
-    skip::tell_stuck(&mut state);
+    let mut ids = state.shares.expire();
+    ids.extend(skip::tell_stuck(&mut state));
     publish_all(&mut state, ids);
     state.shares.tell_moved_tasks();
 }

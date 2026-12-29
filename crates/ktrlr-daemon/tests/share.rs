@@ -5946,7 +5946,11 @@ fn an_agent_that_does_not_go_back_is_stuck_after_a_while_and_one_notification_sa
     wait_for("claude is asked to go back", || a.switches_to("default") == 1);
     let still = a.conn.call("share.show", json!({"share": a.share})).unwrap();
     assert_ne!(still["skip_state"], "stuck", "not stuck before the time is up: {still}");
+    let mut events = a.h.conn();
+    events.call("events.subscribe", json!({"topics": ["shares"]})).unwrap();
     a.h.set_clock(T0 + 30_000);
+    let told = events.event_matching(|kind, data| kind == "share.changed" && data["share"]["skip_state"] == "stuck");
+    assert_eq!(told["share"]["id"], a.share.as_str(), "the People pane hears it without asking: {told}");
     let stuck = a.share_view(|v| v["skip_state"] == "stuck");
     assert!(stuck["level_note"].as_str().is_some_and(|note| note.contains("still in Bypass permissions")), "{stuck}");
     let listed = |conn: &mut Conn| -> Vec<Value> {

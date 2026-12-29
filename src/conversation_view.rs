@@ -1212,7 +1212,6 @@ impl ConversationView {
         view
     }
 
-    /// The host's name changed (the welcome came after the view was made).
     /// What the joined share lets this guest answer now.
     pub fn set_guest_answers(&mut self, answers: GuestAnswers, cx: &mut Context<Self>) {
         if self.guest_answers != answers {
@@ -1233,6 +1232,7 @@ impl ConversationView {
         cx.emit(ConversationViewEvent::GuestAnswer { ask, allow, answers });
     }
 
+    /// The host's name changed (the welcome came after the view was made).
     pub fn set_host(&mut self, host: &str, cx: &mut Context<Self>) {
         if self.guest.as_deref().is_some_and(|now| now != host) {
             self.guest = Some(host.to_owned());
@@ -2821,7 +2821,7 @@ impl ConversationView {
             let host = crate::sharing::state::clean_text(&host);
             let ask = tool["share_ask"].as_str().filter(|_| self.guest_answers.can).map(str::to_owned);
             let host_only = tool["host_only"].as_bool().unwrap_or(false);
-            let note = ask.as_ref().and(self.guest_answers.note.clone()).map(|note| crate::sharing::state::clean_text(&note));
+            let note = ask.as_ref().and(self.guest_answers.note.clone()).map(|note| refusal_words(&note));
             let selector = format!("conversation-guest-asks-{id}");
             let frame = div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).flex().flex_col().gap(z(space::TIGHT));
             let refused = |d: Stateful<Div>| {
@@ -4351,7 +4351,16 @@ fn writable(view: &Value) -> bool {
     view["view"] == "conversation" && view["agent"].as_str().is_some_and(|agent| !agent.is_empty())
 }
 
-/// What Decline sends: no answers, so the agent learns the person chose not to answer, and its turn goes on.
+/// The host's words on why it turned a guest's answer down: a sentence, so a name's limit would cut it.
+fn refusal_words(note: &str) -> String {
+    crate::sharing::state::clean_message(note)
+}
+
+#[cfg(test)]
+pub(crate) fn refusal_words_for_test(note: &str) -> String {
+    refusal_words(note)
+}
+
 /// Who settled an ask that someone other than the host answered: a guest through a share. The host's own answers carry no name.
 fn answered_by_words(tool: &Value) -> Option<String> {
     let name = crate::sharing::state::clean_text(tool["answered_by"]["name"].as_str()?);
@@ -4367,6 +4376,7 @@ pub(crate) fn answered_by_words_for_test(tool: &Value) -> Option<String> {
     answered_by_words(tool)
 }
 
+/// What Decline sends: no answers, so the agent learns the person chose not to answer, and its turn goes on.
 fn decline_answer(request: &str) -> Value {
     json!({ "request": request, "allow": false, "message": "The person declined to answer." })
 }

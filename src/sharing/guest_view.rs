@@ -755,6 +755,8 @@ mod tests {
         hold("sj-faded", "live", json!({ "role": "editor", "can": ["answer"], "level": "editors", "revision": 2, "answer_note": "Only Priya can answer now" }), vec![run()]);
         sync(&host, cx);
         assert!(drawn(cx, "conversation-guest-refused-run"), "the host's word on the last answer shows under the card");
+        let long = "Typed answers need the host's yes for Editors: pick one of the options";
+        assert_eq!(crate::conversation_view::refusal_words_for_test(long), long, "the whole reason shows");
     }
 
     #[gpui::test]

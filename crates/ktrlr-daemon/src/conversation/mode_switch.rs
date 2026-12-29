@@ -24,13 +24,19 @@ pub(crate) enum Switched {
     NotRunning,
 }
 
-/// Switches the running agent of `key` to `mode` (an agent that takes a mode live), or starts it again so its launch reads the owed mode.
-pub(crate) fn switch(inner: &Arc<Inner>, key: &ConvKey, mode: &str) -> Switched {
+/// Switches the running agent of `key` to the mode its share owes now (an agent that takes a mode live), or starts it again so its launch reads
+/// that mode. Nothing owed, nothing switched.
+pub(crate) fn switch(inner: &Arc<Inner>, key: &ConvKey) -> Switched {
     let starting = hold_start(inner, key);
     let mut state = inner.state();
-    // Level changes pick their mode and then let go of the lock, so a later one can land first: what the share owes now wins.
-    let owed = crate::share::skip::owed_live_mode(&state, key);
-    let mode = owed.as_deref().unwrap_or(mode);
+    // Level changes and restores let go of the lock before they switch, so a later one can land first: the mode is read here, under it.
+    let Some(owed) = crate::share::skip::owed_live_mode(&state, key) else {
+        if let Some(conversation) = state.conversations.by_key.get_mut(key) {
+            conversation.switch_at_turn_end = false;
+        }
+        return Switched::NotRunning;
+    };
+    let mode = owed.as_str();
     let Some(conversation) = state.conversations.by_key.get_mut(key) else { return Switched::NotRunning };
     let Some(agent) = conversation.agent else { return Switched::NotRunning };
     if conversation.process.is_none() {
@@ -85,9 +91,8 @@ pub(super) fn due(inner: &Inner, key: &ConvKey) -> bool {
     inner.state().conversations.by_key.get(key).is_some_and(|c| c.switch_at_turn_end && !c.turn_runs() && !c.replaying)
 }
 
-/// Runs the switch that waited for the turn's end. The launch reads the owed mode, so the mode itself is not needed here.
+/// Runs the switch that waited for the turn's end.
 pub(super) fn at_turn_end(inner: &Arc<Inner>, key: &ConvKey) {
-    let mode = crate::share::skip::owed_live_mode(&inner.state(), key);
-    let switched = switch(inner, key, mode.as_deref().unwrap_or_default());
+    let switched = switch(inner, key);
     crate::share::skip::switched(inner, key, switched);
 }
