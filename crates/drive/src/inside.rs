@@ -1,0 +1,232 @@
+//! Reads for a reader that is not the owner of this machine: a guest of a share. The path is checked before the open and again after it,
+//! against the open file, so what is read is a file of the project also when the folder changes meanwhile.
+
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::Read;
+use std::path::Path;
+
+use super::{DriveError, Entry, EntryKind, Root, TITLE_PEEK_BYTES, io_error, title_in, walk};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Moment {
+    Checked,
+    Opened,
+}
+
+impl Root {
+    /// The bytes of the regular file at `project/path`, at most `limit`. The path rules are those of `read`, and they hold for the file
+    /// the bytes came from, whatever happens to the folder meanwhile. A pipe or a device is refused, and never waited on.
+    pub fn read_inside(&self, project: &str, path: &str, limit: u64) -> Result<Vec<u8>, DriveError> {
+        let (file, meta) = self.open_inside(project, path, |_| {})?;
+        let too_large = |size| DriveError::TooLarge { path: path.into(), size, limit };
+        if meta.len() > limit {
+            return Err(too_large(meta.len()));
+        }
+        let mut bytes = Vec::new();
+        file.take(limit.saturating_add(1)).read_to_end(&mut bytes).map_err(|source| DriveError::Io { path: path.into(), source })?;
+        // The file can grow while it is read.
+        if bytes.len() as u64 > limit {
+            return Err(too_large(bytes.len() as u64));
+        }
+        Ok(bytes)
+    }
+
+    /// The Markdown and HTML files of a project by path, with the titles `list` gives them, each read as `read_inside` reads.
+    pub fn documents_inside(&self, project: &str) -> Result<Vec<Entry>, DriveError> {
+        let dir = self.resolve(project, "")?;
+        let mut found = Vec::new();
+        walk(&dir, "", &mut |walked| {
+            if matches!(walked.kind, EntryKind::Markdown | EntryKind::Html) {
+                found.push(Entry { path: walked.rel.clone(), kind: walked.kind, title: None, modified: walked.modified.clone(), size: walked.size });
+            }
+        })?;
+        found.retain_mut(|entry| {
+            let Ok((file, _)) = self.open_inside(project, &entry.path, |_| {}) else { return false };
+            let mut head = Vec::new();
+            if file.take(TITLE_PEEK_BYTES).read_to_end(&mut head).is_err() {
+                return false;
+            }
+            entry.title = title_in(&String::from_utf8_lossy(&head), entry.kind, Path::new(&entry.path));
+            true
+        });
+        found.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(found)
+    }
+
+    /// `at` runs after the first check and again after the open: a test changes the folder there.
+    fn open_inside(&self, project: &str, path: &str, at: impl Fn(Moment)) -> Result<(File, Metadata), DriveError> {
+        if path.is_empty() {
+            return Err(DriveError::Invalid("path is empty".into()));
+        }
+        let not_a_file = || DriveError::Invalid(format!("{path} is not a regular file"));
+        let full = self.resolve(project, path)?;
+        if !self.checked_metadata(&full)?.is_file() {
+            return Err(not_a_file());
+        }
+        at(Moment::Checked);
+        let file = open_without_following(&full).map_err(|e| io_error(&full, e))?;
+        let meta = file.metadata().map_err(|e| io_error(&full, e))?;
+        if !meta.is_file() {
+            return Err(not_a_file());
+        }
+        at(Moment::Opened);
+        let now = self.checked_metadata(&self.resolve(project, path)?)?;
+        if !is_same_file(&meta, &now) {
+            return Err(DriveError::Conflict(format!("{path} changed while it was opened")));
+        }
+        Ok((file, meta))
+    }
+}
+
+#[cfg(unix)]
+fn open_without_following(full: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Without O_NONBLOCK the open of a pipe waits for a writer that may never come.
+    OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(full)
+}
+
+#[cfg(windows)]
+fn open_without_following(full: &Path) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(full)
+}
+
+#[cfg(unix)]
+fn is_same_file(a: &Metadata, b: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+/// std has no stable file id on Windows, so this compares what a file outside would have to share by chance.
+#[cfg(windows)]
+fn is_same_file(a: &Metadata, b: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    a.creation_time() == b.creation_time() && a.last_write_time() == b.last_write_time() && a.file_size() == b.file_size()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    const PROJECT: &str = "hay-kot/ktrlr";
+
+    fn vault() -> (tempfile::TempDir, Root) {
+        let dir = tempfile::tempdir().unwrap();
+        let plans = dir.path().join(PROJECT).join("plans");
+        fs::create_dir_all(&plans).unwrap();
+        fs::write(plans.join("a.md"), "# Plan A\nbody\n").unwrap();
+        fs::write(plans.join("page.html"), "<title>A page</title>").unwrap();
+        fs::write(plans.join("notes.txt"), "text").unwrap();
+        let root = Root::new(dir.path());
+        (dir, root)
+    }
+
+    #[test]
+    fn a_file_in_the_project_reads_whole_up_to_the_limit() {
+        let (_dir, root) = vault();
+        assert_eq!(root.read_inside(PROJECT, "plans/a.md", 14).unwrap(), b"# Plan A\nbody\n");
+        assert!(matches!(root.read_inside(PROJECT, "plans/a.md", 13), Err(DriveError::TooLarge { size: 14, limit: 13, .. })));
+        assert!(matches!(root.read_inside(PROJECT, "plans", 100), Err(DriveError::Invalid(_))));
+        assert!(matches!(root.read_inside(PROJECT, "", 100), Err(DriveError::Invalid(_))));
+        assert!(matches!(root.read_inside(PROJECT, "../ktrlr/plans/a.md", 100), Err(DriveError::Invalid(_))));
+        assert!(matches!(root.read_inside(PROJECT, "plans/gone.md", 100), Err(DriveError::NotFound(_))));
+    }
+
+    #[test]
+    fn the_documents_are_the_markdown_and_html_files_with_their_titles() {
+        let (_dir, root) = vault();
+        let found: Vec<_> = root.documents_inside(PROJECT).unwrap().into_iter().map(|e| (e.path, e.title.unwrap())).collect();
+        assert_eq!(found, [("plans/a.md".to_owned(), "Plan A".to_owned()), ("plans/page.html".to_owned(), "A page".to_owned())]);
+    }
+
+    #[cfg(unix)]
+    mod links {
+        use std::os::unix::fs::symlink;
+
+        use super::*;
+
+        fn outside() -> tempfile::TempDir {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join("a.md"), "# Secret\n").unwrap();
+            dir
+        }
+
+        #[test]
+        fn a_link_out_of_the_project_is_neither_listed_nor_read() {
+            let (dir, root) = vault();
+            let outside = outside();
+            let project = dir.path().join(PROJECT);
+            symlink(outside.path(), project.join("folder")).unwrap();
+            symlink(outside.path().join("a.md"), project.join("link.md")).unwrap();
+            assert!(matches!(root.read_inside(PROJECT, "folder/a.md", 100), Err(DriveError::Invalid(_))));
+            assert!(matches!(root.read_inside(PROJECT, "link.md", 100), Err(DriveError::Invalid(_))));
+            assert_eq!(root.documents_inside(PROJECT).unwrap().len(), 2);
+        }
+
+        #[test]
+        fn a_file_swapped_for_a_link_after_the_check_is_not_read() {
+            let (dir, root) = vault();
+            let outside = outside();
+            let file = dir.path().join(PROJECT).join("plans/a.md");
+            let opened = root.open_inside(PROJECT, "plans/a.md", |at| {
+                if at == Moment::Checked {
+                    fs::remove_file(&file).unwrap();
+                    symlink(outside.path().join("a.md"), &file).unwrap();
+                }
+            });
+            assert!(opened.is_err());
+        }
+
+        #[test]
+        fn a_folder_swapped_for_a_link_after_the_check_is_not_read() {
+            let (dir, root) = vault();
+            let outside = outside();
+            let plans = dir.path().join(PROJECT).join("plans");
+            let opened = root.open_inside(PROJECT, "plans/a.md", |at| {
+                if at == Moment::Checked {
+                    fs::rename(&plans, dir.path().join("away")).unwrap();
+                    symlink(outside.path(), &plans).unwrap();
+                }
+            });
+            assert!(matches!(opened, Err(DriveError::Invalid(_))), "the path passes a link now");
+        }
+
+        #[test]
+        fn a_folder_that_was_a_link_only_while_the_file_was_opened_is_not_read() {
+            let (dir, root) = vault();
+            let outside = outside();
+            let (plans, away) = (dir.path().join(PROJECT).join("plans"), dir.path().join("away"));
+            let opened = root.open_inside(PROJECT, "plans/a.md", |at| match at {
+                Moment::Checked => {
+                    fs::rename(&plans, &away).unwrap();
+                    symlink(outside.path(), &plans).unwrap();
+                }
+                Moment::Opened => {
+                    fs::remove_file(&plans).unwrap();
+                    fs::rename(&away, &plans).unwrap();
+                }
+            });
+            assert!(matches!(opened, Err(DriveError::Conflict(_))), "the path is right again, the open file is not");
+        }
+
+        #[test]
+        fn a_pipe_named_like_a_document_is_refused_and_not_waited_on() {
+            let (dir, root) = vault();
+            let pipe = dir.path().join(PROJECT).join("pipe.md");
+            assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+            assert!(matches!(root.read_inside(PROJECT, "pipe.md", 100), Err(DriveError::Invalid(_))));
+            assert_eq!(root.documents_inside(PROJECT).unwrap().len(), 2);
+            let file = dir.path().join(PROJECT).join("plans/a.md");
+            let swapped = root.open_inside(PROJECT, "plans/a.md", |at| {
+                if at == Moment::Checked {
+                    fs::remove_file(&file).unwrap();
+                    fs::rename(&pipe, &file).unwrap();
+                }
+            });
+            assert!(matches!(swapped, Err(DriveError::Invalid(_))));
+        }
+    }
+}

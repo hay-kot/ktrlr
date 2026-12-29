@@ -707,13 +707,16 @@ fn file_stem(path: &Path) -> String {
 fn peek_title(path: &Path, kind: EntryKind) -> Option<String> {
     let mut head = Vec::new();
     fs::File::open(path).ok()?.take(TITLE_PEEK_BYTES).read_to_end(&mut head).ok()?;
-    let text = String::from_utf8_lossy(&head);
+    title_in(&String::from_utf8_lossy(&head), kind, path)
+}
+
+fn title_in(text: &str, kind: EntryKind, path: &Path) -> Option<String> {
     match kind {
         EntryKind::Markdown => {
-            let (front_matter, body) = split_front_matter(&text);
+            let (front_matter, body) = split_front_matter(text);
             title_of(front_matter.as_ref(), body, path)
         }
-        _ => Some(html_title(&text).unwrap_or_else(|| file_stem(path))),
+        _ => Some(html_title(text).unwrap_or_else(|| file_stem(path))),
     }
 }
 
@@ -751,7 +754,7 @@ fn html_title(text: &str) -> Option<String> {
 
 /// The YAML block between a leading `---` line and the next `---` line, and the text after it.
 /// A block that is not a YAML mapping, or never closes, is not front matter: the body is the whole text.
-fn split_front_matter(text: &str) -> (Option<serde_json::Value>, &str) {
+pub fn split_front_matter(text: &str) -> (Option<serde_json::Value>, &str) {
     let Some(first_end) = text.find('\n') else { return (None, text) };
     if text[..first_end].trim_end() != "---" {
         return (None, text);
@@ -780,6 +783,7 @@ fn file_in_the_way(path: &Path) -> Option<PathBuf> {
 
 pub mod glossary;
 mod index;
+mod inside;
 mod link;
 pub mod picture;
 mod resolve;
