@@ -251,14 +251,12 @@ When something waits for you, the page bar shows the **Needs you** button with a
 - A question, from `ktrl ask` or an agent's own question tool. One is open on its card. Click another to open it.
 - A command that needs a yes, with **Decline** and **Allow**.
 - A guest who asks to join a shared conversation, with their check words, **Deny** and **Allow**.
-- A message a guest suggests, with its whole text, **Reject** and **Approve**. Only **Approve** sends it to the agent.
-- A changed file held back from guests because it looks like a key. **Open** goes to the people of the share, where you can show it.
 - An agent that waits on something in its terminal, with **Open**.
 
 Questions that do not hold up their agent come last, under **Not blocking**.
 
 - <kbd>Up</kbd> and <kbd>Down</kbd>, or <kbd>K</kbd> and <kbd>J</kbd>, move through the list. On the open question, a number picks an answer and <kbd>Enter</kbd> sends it. <kbd>S</kbd> skips one question of several.
-- <kbd>Enter</kbd> on any other row goes to its session, or to the people of the share for a held file. No key allows a command or approves a message from here.
+- <kbd>Enter</kbd> on any other row goes to its session. No key allows a command from here.
 - An ask whose session is gone still shows the session's name, and you can still answer it.
 
 <kbd>Esc</kbd> or a click elsewhere closes the list and answers nothing. To keep the button when nothing waits, turn on **Always show Needs you** in **Settings > Notifications**.

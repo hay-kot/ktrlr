@@ -12,14 +12,14 @@
 
 #### Features
 
-- A **Needs you** button shows in the page bar, left of the bell, while something waits for you, with a count. It opens a list over the page: questions, commands that need a yes, guests who ask to join a shared conversation, messages guests suggest, changed files held back from guests, and agents that wait in their terminal, from every machine. Answer there, or open the session. Questions that do not hold up their agent come last. The count does not depend on your notification settings. Turn on **Always show Needs you** in **Settings > Notifications** to keep the button when nothing waits.
+- A **Needs you** button shows in the page bar, left of the bell, while something waits for you, with a count. It opens a list over the page: questions, commands that need a yes, guests who ask to join a shared conversation, and agents that wait in their terminal, from every machine. Answer there, or open the session. Questions that do not hold up their agent come last. The count does not depend on your notification settings. Turn on **Always show Needs you** in **Settings > Notifications** to keep the button when nothing waits.
 
 #### Improvements
 
 - **Needs you** is no longer a tab or a split. A tab that held only it closes, and in a split the other side takes the room. This breaks a mod or a layout of your own that opens the view `needs-you`: use the command `needs_you.open`.
 - An agent's own question and a command that needs a yes can be answered in **Needs you**. Before, it only sent you to the agent.
 - The toast for a guest who asks to join now leaves by itself after 16 seconds. The request stays in **Needs you** until you answer it.
-- The **Share** button is gone from the page bar. What it counted is in **Needs you**: approve or reject a guest's message there, or open the people of a share to show them a file that was held back. The Share page is under **+** in the page bar. To join with an invite link, click the link, pick **Join a shared conversation** in the command palette, or use **Join with a link** on the Share page.
+- The **Share** button is gone from the page bar. The Share page is under **+** there.
 
 ## [0.1.361] - 2026-12-29
 

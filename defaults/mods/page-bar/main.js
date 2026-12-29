@@ -1,11 +1,12 @@
 // The tab bar across the top of every page: the sidebar toggle (faded on a
 // page without a sidebar, never removed), back and forward through the tabs
 // shown, a tab per open page (pages()), and + right after the last tab, which
-// opens the page menu, as the terminal tabs' + does. The Needs you button shows while
-// something waits for the person. The bell opens the notification history and counts the unread rows; the machine picker sits at the far right. A page tab closes
-// (its X, middle-click) like a session tab, unless it is pinned; the page menu opens any page again.
-// A double-click or the tab's menu renames it in place; an empty name gives
-// the page its own name back.
+// opens the page menu, as the terminal tabs' + does. The Needs you button shows
+// while something waits for the person. The bell opens the notification history
+// and counts the unread rows; the machine picker sits at the far right. A page
+// tab closes (its X, middle-click) like a session tab, unless it is pinned; the
+// page menu opens any page again. A double-click or the tab's menu renames it in
+// place; an empty name gives the page its own name back.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { pages, layout, pageSidebar, notifications, shared, setShared, run, openOverlay, theme, shell, window, settings, nextCommand, daemonMachines, keys, tint, needsYou, BarButton } from "ktrlr";
