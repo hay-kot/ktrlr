@@ -503,7 +503,7 @@ impl TasksPane {
         };
         let comments = words.comments.iter().enumerate().map(|(n, comment)| {
             // Counted from the first comment of all, so a body keeps its state when a new one comes.
-            let id = format!("share-tasks-comment-{}-{}", task.id, words.earlier + n);
+            let id = format!("share-tasks-comment-{}-{}", task.id, words.earlier.saturating_add(n));
             let ago = i64::try_from(comment.at).ok().filter(|at| *at > 0).map(|at| match ui::ago_ms(at) {
                 now if now == "now" => "just now".to_owned(),
                 ago => format!("{ago} ago"),
@@ -771,6 +771,37 @@ mod tests {
         let reads = daemon.reads();
         news("sj-task-open", 3, &view, cx);
         assert_eq!(daemon.reads(), reads, "news of something else reads nothing");
+    }
+
+    #[gpui::test]
+    fn a_hosts_link_reaches_no_port_here_its_picture_is_a_mark_and_its_count_breaks_nothing(cx: &mut TestAppContext) {
+        let daemon = Daemon::with(list());
+        let comments = ["[here](http://127.0.0.1:9/a)", "[there](https://example.com/a)", "![](http://127.0.0.1:9/a.png)"].map(|text| json!({ "text": text, "at": 1 }));
+        daemon.words.lock().unwrap().insert("k-1".to_owned(), json!({ "text": "", "comments": comments, "earlier": usize::MAX }));
+        let (view, cx) = open(cx, "sj-task-hostile", &daemon);
+        click(cx, "share-tasks-row-k-1");
+        // The Markdown parses in the background, then the next draws lay it out.
+        (0..3).for_each(|_| draw(cx));
+        let end = "markdown-share-tasks-comment-k-1-18446744073709551615";
+        assert!(drawn(cx, end), "the count stops at its end");
+        let body = |cx: &mut VisualTestContext, n: usize| {
+            let id = format!("markdown-share-tasks-comment-k-1-{n}");
+            cx.debug_bounds(id.leak())
+        };
+        let mut words = daemon.words.lock().unwrap()["k-1"].clone();
+        words["earlier"] = json!(0);
+        daemon.words.lock().unwrap().insert("k-1".to_owned(), words);
+        news("sj-task-hostile", 2, &view, cx);
+        (0..3).for_each(|_| draw(cx));
+        let click_link = |cx: &mut VisualTestContext, n: usize| {
+            let at = body(cx, n).expect("the comment is drawn").origin + gpui::point(gpui::px(8.0), gpui::px(8.0));
+            cx.simulate_click(at, Default::default());
+            draw(cx);
+            cx.opened_url()
+        };
+        assert_eq!(click_link(cx, 0), None, "an address of the host's computer opens nothing on this one");
+        assert_eq!(click_link(cx, 1).as_deref(), Some("https://example.com/a"), "the click lands on the link");
+        assert!(body(cx, 2).expect("the comment is drawn").size.height > gpui::px(80.0), "the mark is drawn, not the picture's address asked for");
     }
 
     #[gpui::test]
