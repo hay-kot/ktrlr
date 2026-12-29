@@ -10,6 +10,7 @@ use gpui::*;
 
 use super::commands::Level;
 use super::dialog::{countdown, invite_left_words};
+use super::proposals::revealed_name;
 use super::state::{DeciderKind, Guest, GuestState, HeldFile, Invite, InviteOff, MAX_GUESTS, Role, Share, ends_in_words, initials_of, shown_name};
 use super::{JoinedView, Shares};
 use crate::conversation_view::space;
@@ -474,7 +475,8 @@ impl PeopleView {
                     this.held_shown.remove(&key);
                 });
             }));
-        let path = div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).font_family(ui::mono()).child(file.path.clone());
+        let path =
+            div().debug_selector(move || format!("share-people-held-path-{n}")).text_size(z(tokens::text::FIELD)).text_color(c("foreground")).font_family(ui::mono()).child(revealed_name(&file.path));
         let words = div()
             .flex()
             .flex_col()
@@ -686,13 +688,16 @@ fn own_role_words(view: &JoinedView) -> String {
 /// `documents` is the project and whether they are on, None without a project. `diff` is None from an older daemon, which says nothing of it.
 pub fn also_see_words(documents: Option<(Option<&str>, bool)>, tasks: bool, diff: Option<bool>, problem: Option<&str>, diff_problem: Option<&str>) -> String {
     const TASKS: &str = "the tasks of this session";
-    let project = |project: Option<&str>| project.map_or("the project", |project| project.split_once("/drive/").map_or(project, |(_, name)| name)).to_owned();
-    let diff_words = match (diff, diff_problem) {
+    let project = |project: Option<&str>| project.map_or_else(|| "the project".to_owned(), |project| revealed_name(project.split_once("/drive/").map_or(project, |(_, name)| name)));
+    // Git writes its errors on several lines: those breaks are its own and hide nothing.
+    let reason = |why: &str| revealed_name(&why.split(['\n', '\r', '\t']).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" "));
+    let (problem, diff_problem) = (problem.map(reason), diff_problem.map(reason));
+    let diff_words = match (diff, &diff_problem) {
         (Some(true), Some(why)) => format!(" They see no diff: {why}"),
         (Some(true), None) => " Guests can read the diff.".to_owned(),
         _ => String::new(),
     };
-    let documents_words = match (documents, problem) {
+    let documents_words = match (documents, &problem) {
         (Some((_, true)), Some(problem)) if tasks => format!("Guests can read {TASKS}. They see no documents: {problem}"),
         (Some((_, true)), Some(problem)) => format!("On, but guests see no documents: {problem}"),
         (Some((of, true)), None) if tasks => format!("Guests can read all documents of {}, also new ones, and {TASKS}.", project(of)),
@@ -711,6 +716,13 @@ pub fn part_switches(switches: impl IntoIterator<Item = AnyElement>) -> AnyEleme
 
 pub fn part_switch(name: &'static str, selector: String, switch: ui::Switch) -> Div {
     div().flex().flex_none().items_center().gap(z(space::ROW)).text_size(z(tokens::text::BODY)).child(name).child(div().flex().flex_none().debug_selector(move || selector.clone()).child(switch))
+}
+
+/// What the window asks before guests get a held file: the title and the detail. The path is in the detail because a dialog's header keeps
+/// its height, so a long path would run out of it.
+pub fn show_held_question(path: &str) -> (&'static str, String) {
+    let about = "It was held back because it looks like a key. Guests can read it once it shows, and they may keep a copy. A change to the file holds it back again.";
+    ("Show this file to guests?", format!("{}\n\n{about}", revealed_name(path)))
 }
 
 /// Why a held file without lines cannot be shown to guests.
@@ -765,7 +777,7 @@ mod tests {
     use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px};
     use serde_json::{Value, json};
 
-    use super::{ANSWER_WAIT, PeopleEvent, PeopleView, also_see_words, invite_words, own_role_words, status_words};
+    use super::{ANSWER_WAIT, PeopleEvent, PeopleView, also_see_words, invite_words, own_role_words, show_held_question, status_words};
     use crate::daemon;
     use crate::sharing::JoinedView;
     use crate::sharing::commands::Level;
@@ -995,6 +1007,34 @@ mod tests {
 
         news(&host, cx, hosted("sh-held", json!([])));
         assert!(!drawn(cx, "share-people-held-0"), "once shown, the file leaves the list");
+    }
+
+    #[gpui::test]
+    fn a_held_files_path_marks_what_the_host_could_not_see(cx: &mut TestAppContext) {
+        let raw = format!("{}\n.env", "a\u{202E}\u{200B}".repeat(30));
+        let written = format!("{}\\u{{000A}}.env", "a\\u{202E}\\u{200B}".repeat(30));
+        let mut share = hosted("sh-held-path", json!([]));
+        share["diff_held"] = json!([{ "path": raw, "why": "looks like a key", "version": "v1" }, { "path": written, "why": "looks like a key", "version": "v2" }]);
+        daemon::apply_share_for_test(share);
+        let (host, cx) = open(cx, "local/sh-held-path");
+        let height = |cx: &mut VisualTestContext, selector: &'static str| cx.debug_bounds(selector).expect("a held file shows its path").size.height;
+        assert_eq!(height(cx, "share-people-held-path-0"), height(cx, "share-people-held-path-1"), "the path takes the room of its written-out form");
+        click(cx, "share-people-held-show-0");
+        assert_eq!(asked(&host, cx), [PeopleEvent::ShowHeld { path: raw, version: "v1".to_owned() }], "the daemon gets the path as it is");
+        assert!(show_held_question("a\u{202E}b\n.env").1.starts_with("a\\u{202E}b\\u{000A}.env\n\nIt was held back"));
+    }
+
+    #[test]
+    fn a_projects_name_and_a_problem_mark_what_the_host_could_not_see() {
+        let words = also_see_words(Some((Some("local/drive/acme/w\u{202E}eb"), true)), false, Some(true), None, Some("no \u{200B}x\nhere"));
+        assert_eq!(words, "Guests can read all documents of acme/w\\u{202E}eb, also new ones. They see no diff: no \\u{200B}x here");
+    }
+
+    #[test]
+    fn a_git_error_of_several_lines_reads_as_words() {
+        let why = "git: fatal: detected dubious ownership\nTo add an exception, call:\n\n\tgit config --global --add safe.directory /code/web";
+        let words = also_see_words(None, false, Some(true), None, Some(why));
+        assert!(!words.contains("\\u{"), "git's own line breaks and tabs are no hidden characters: {words}");
     }
 
     #[gpui::test]

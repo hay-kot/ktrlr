@@ -486,8 +486,8 @@ impl AppWindow {
             PeopleEvent::ShowTasks(on) => self.share_call("share.parts", json!({ "share": share, "tasks": on }), window, cx),
             PeopleEvent::ShowDiff(on) => self.share_call("share.parts", json!({ "share": share, "diff": on }), window, cx),
             PeopleEvent::ShowHeld { path, version } => {
-                let detail = "It was held back because it looks like a key. Guests can read it once it shows, and they may keep a copy. A change to the file holds it back again.";
-                self.ask(&format!("Show {path} to guests?"), detail, "Show to guests", "share.diff_show", json!({ "share": share, "path": path, "version": version }), window, cx)
+                let (title, detail) = crate::sharing::people::show_held_question(path);
+                self.ask(title, &detail, "Show to guests", "share.diff_show", json!({ "share": share, "path": path, "version": version }), window, cx)
             }
             PeopleEvent::Extend => self.run("share.extend", json!({ "share": share }), window, cx),
             PeopleEvent::Stop => self.ask_to_stop_share(share, window, cx),

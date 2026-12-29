@@ -165,6 +165,10 @@ fn shown(text: impl Into<String>) -> Piece {
     Piece { text: text.into(), shown: true }
 }
 
+fn code_point(c: char) -> String {
+    format!("\\u{{{:04X}}}", c as u32)
+}
+
 fn written_lines(text: &str) -> Vec<Vec<Piece>> {
     let mut lines: Vec<Vec<Piece>> = vec![Vec::new()];
     for c in text.chars() {
@@ -174,7 +178,7 @@ fn written_lines(text: &str) -> Vec<Vec<Piece>> {
         }
         let line = lines.last_mut().expect("there is always a line");
         if hides(c) {
-            line.push(shown(format!("\\u{{{:04X}}}", c as u32)));
+            line.push(shown(code_point(c)));
         } else if let Some(last) = line.last_mut()
             && !last.shown
         {
@@ -221,6 +225,24 @@ pub fn revealed_pieces(text: &str) -> Vec<Piece> {
 /// `revealed_pieces` as one string.
 pub fn revealed(text: &str) -> String {
     revealed_pieces(text).into_iter().map(|piece| piece.text).collect()
+}
+
+/// A file's path or another name as the host must read it, on one line: what `revealed` writes out, each line break, and each space at an
+/// end or after another space, so `.env.example ` does not look like `.env.example`.
+pub fn revealed_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut before = ' ';
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        let lost_space = c == ' ' && (before == ' ' || chars.peek().is_none());
+        if c == '\n' || lost_space || hides(c) {
+            out.push_str(&code_point(c));
+        } else {
+            out.push(c);
+        }
+        before = c;
+    }
+    out
 }
 
 fn mark_blank_lines(lines: Vec<Vec<Piece>>) -> Vec<Vec<Piece>> {
@@ -742,6 +764,10 @@ mod tests {
         assert_eq!(revealed("a\u{202E}b\u{7}c"), "a\\u{202E}b\\u{0007}c");
         assert_eq!(revealed("plain \u{e9} text"), "plain \u{e9} text");
         assert_eq!(revealed("a\tb"), "a\\u{0009}b", "a tab is not an ordinary space");
+        assert_eq!(revealed_name("\n\na  \u{202E}b\n"), "\\u{000A}\\u{000A}a \\u{0020}\\u{202E}b\\u{000A}", "a name keeps every line break, the last one too");
+        assert_eq!(revealed_name(".env.example "), ".env.example\\u{0020}", "a space at the end is not the name without it");
+        assert_eq!(revealed_name("  "), "\\u{0020}\\u{0020}", "a name of spaces is not empty");
+        assert_eq!(revealed_name(" a b  c"), "\\u{0020}a b \\u{0020}c", "one space between words stays");
     }
 
     #[test]

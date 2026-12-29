@@ -22931,6 +22931,18 @@ mod tests {
         question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
         cx.run_until_parked();
         assert_eq!(calls(&fake, "share.stop"), stops);
+        let mut with_held = listed["shares"][0].clone();
+        with_held["diff"] = json!(true);
+        with_held["diff_held"] = json!([{ "path": "ci\u{3164}/.env.example ", "why": "its name is that of a key file", "version": "v1" }]);
+        crate::daemon::apply_share_for_test(with_held);
+        view.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        click(cx, "share-people-held-show-0");
+        let question = view.update(cx, |this, _| this.question.as_ref().expect("a held file asks first").0.clone());
+        let words = question.read_with(cx, |question, _| format!("{} {}", question.title(), question.detail()));
+        assert!(words.contains("ci\\u{3164}/.env.example\\u{0020}"), "the question writes out what the host could not see: {words}");
+        question.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
+        cx.run_until_parked();
         let refused = view.update_in(cx, |this, window, cx| this.run_as("share.show", json!({ "share": "local/sh-1", "part": "agent", "role_list": 1 }), false, window, cx));
         assert!(refused["error"].is_string(), "a role list is only in the People pane: {refused}");
         view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sh-1", "part": "people" }), window, cx));

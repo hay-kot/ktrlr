@@ -9,7 +9,7 @@ use crate::daemon;
 use crate::open_requests::OpenRequests;
 use crate::sessions::agents;
 use crate::sharing::Shares;
-use crate::sharing::proposals::{Card, revealed, with_shell_note};
+use crate::sharing::proposals::{Card, revealed_name, with_shell_note};
 use crate::sharing::state::Share;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,7 +130,7 @@ impl List {
         }
         for (share, file) in from.shares.files_to_show() {
             let id = share.qualified_id();
-            let kind = Kind::HeldFile { share: id.clone(), path: revealed(&file.path).replace('\n', "\\u{000A}"), why: file.why.clone() };
+            let kind = Kind::HeldFile { share: id.clone(), path: revealed_name(&file.path), why: file.why.clone() };
             items.push(share_item(share, format!("held/{id}/{}", file.path), None, kind, &from));
         }
         items.sort_by(|a, b| (a.rank(), a.at, &a.key).cmp(&(b.rank(), b.at, &b.key)));

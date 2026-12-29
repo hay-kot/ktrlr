@@ -1428,7 +1428,7 @@ mod tests {
                 "diff_held": [{ "path": "a  \u{202e}b\n.env", "why": "its name is that of a key file", "version": "v1" }] }));
             built(Vec::new(), &sessions(), &OpenRequests::default(), &shares, &[], |_| true).list
         };
-        assert_eq!(listed("live").items.iter().map(Item::words).collect::<Vec<_>>(), ["Held back from guests: a  \\u{202E}b\\u{000A}.env"]);
+        assert_eq!(listed("live").items.iter().map(Item::words).collect::<Vec<_>>(), ["Held back from guests: a \\u{0020}\\u{202E}b\\u{000A}.env"]);
         assert_eq!(listed("ended").items.len(), 0);
     }
 
