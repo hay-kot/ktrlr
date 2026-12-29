@@ -117,6 +117,9 @@ pub struct JoinedView {
     /// What the share holds, as the words of `tree::Part`. Empty from an older host, whose shares hold all this app shows.
     #[serde(default)]
     pub parts: Vec<String>,
+    /// Counts the changes of the list of documents.
+    #[serde(default)]
+    pub documents_revision: u64,
     /// The chat lines this guest may read, oldest first.
     #[serde(default)]
     pub chat: Vec<super::chat::ChatLine>,
@@ -194,8 +197,9 @@ impl JoinedView {
         self.session_name.as_deref().map(super::state::clean_message).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "Shared conversation".to_owned())
     }
 
+    /// An older host names no parts and has the three that came first. Documents came later, so a host that has them says so.
     pub fn has_part(&self, word: &str) -> bool {
-        self.parts.is_empty() || self.parts.iter().any(|part| part == word)
+        (self.parts.is_empty() && word != "documents") || self.parts.iter().any(|part| part == word)
     }
 
     pub fn host_name(&self) -> String {
@@ -262,6 +266,8 @@ struct Entry {
     missed: Option<u64>,
     /// Counts the events and lists that moved the view. A read that started before the latest one is stale.
     stamp: u64,
+    /// Counts the documents that came or changed, and the gaps that may have lost such news.
+    document_news: u64,
 }
 
 impl Entry {
@@ -328,6 +334,7 @@ impl Joined {
             moved: 0,
             missed: None,
             stamp: 0,
+            document_news: 0,
         });
         self.moves += 1;
         entry.moved = self.moves;
@@ -357,6 +364,7 @@ impl Joined {
         for entry in self.items.values_mut().filter(|entry| entry.view.machine == machine) {
             entry.stamp += 1;
             entry.missed = Some(entry.stamp);
+            entry.document_news += 1;
             // The gap can have lost a newer version of these, which they would cover on top of the next read.
             entry.pending.clear();
         }
@@ -446,6 +454,18 @@ impl Joined {
         if self.items.remove(id).is_some() {
             self.changes += 1;
         }
+    }
+
+    /// A document of this share came or changed (`share.joined.document`).
+    pub fn document_came(&mut self, id: &str) {
+        if let Some(entry) = self.items.get_mut(id) {
+            entry.document_news += 1;
+            self.changes += 1;
+        }
+    }
+
+    pub fn document_news(&self, id: &str) -> u64 {
+        self.items.get(id).map_or(0, |entry| entry.document_news)
     }
 
     /// A row of `share.row`: it applies at once when the rows are held, else it waits for the read.

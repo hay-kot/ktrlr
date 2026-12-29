@@ -125,6 +125,7 @@ pub(crate) fn share_row(machine: &str, row: &mut Value) {
     }
     qualify_field(machine, row, "id");
     qualify_field(machine, row, "session");
+    drive_project_id(machine, row, "documents_project");
     if let Some(Value::Array(decisions)) = row.get_mut("decisions") {
         for decision in decisions {
             share_decision(machine, decision);
@@ -1671,12 +1672,12 @@ mod tests {
 
     #[test]
     fn a_share_shows_every_decision_on_its_machine() {
-        let mut answer = json!({"id": "sh-1", "machine": "local", "session": "s-1", "decisions": [
+        let mut answer = json!({"id": "sh-1", "machine": "local", "session": "s-1", "documents_project": "local/drive/acme/web", "decisions": [
             {"machine": "local", "share": "sh-1", "session": "s-1", "proposal": "p1"},
             {"machine": "local", "share": "sh-1", "session": "s-1", "proposal": "p2"},
         ]});
         reply("box", "share.show", &mut answer);
-        assert_eq!(answer["id"], "box/sh-1");
+        assert_eq!((answer["id"].as_str(), answer["documents_project"].as_str()), (Some("box/sh-1"), Some("box/drive/acme/web")));
         for decision in answer["decisions"].as_array().unwrap() {
             assert_eq!((decision["machine"].as_str(), decision["share"].as_str(), decision["session"].as_str()), (Some("box"), Some("box/sh-1"), Some("box/s-1")), "{decision}");
         }

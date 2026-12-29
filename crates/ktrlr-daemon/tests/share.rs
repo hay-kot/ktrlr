@@ -5276,6 +5276,7 @@ fn a_drive_root_behind_a_link_is_shared_and_a_project_folder_that_is_a_link_says
     let id = share["id"].as_str().unwrap();
     let view = share_until(&mut s.conn, id, |v| v["documents_problem"].is_string());
     assert!(view["documents_problem"].as_str().unwrap().contains("acme/shop is a symlink"), "{view}");
+    assert_eq!(view["documents_project"], format!("local/drive/{PROJECT}"));
     guest.list_until(|l| l.is_empty());
 }
 

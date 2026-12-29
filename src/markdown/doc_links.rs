@@ -2,7 +2,7 @@
 //! asks the daemon where each one points (`drive.resolve`), draws one that points nowhere as
 //! broken, and opens a document in the Drive view instead of handing its URL to the system.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use gpui::{App, HighlightStyle, SharedString, UnderlineStyle, Window, px};
@@ -110,6 +110,8 @@ fn has_scheme(url: &str) -> bool {
 /// It reads the text loosely: a target it finds in code is asked about too, which costs nothing,
 /// and the reader only looks up the links it actually draws.
 pub fn scan(body: &str) -> (Vec<String>, Vec<String>) {
+    // A set, not a search of the list: a guest's document holds what a stranger wrote, up to 1 MiB of links.
+    let mut seen = HashSet::new();
     let mut names = Vec::new();
     let mut rest = body;
     while let Some(open) = rest.find("[[") {
@@ -118,7 +120,7 @@ pub fn scan(body: &str) -> (Vec<String>, Vec<String>) {
         let inner = &after[..close];
         if !inner.contains(['[', ']', '\n', '\r']) {
             let name = inner.split('|').next().unwrap_or_default().trim();
-            if !name.is_empty() && !names.iter().any(|n| n == name) {
+            if !name.is_empty() && seen.insert(name) {
                 names.push(name.to_owned());
             }
             rest = &after[close + 2..];
@@ -126,6 +128,7 @@ pub fn scan(body: &str) -> (Vec<String>, Vec<String>) {
             rest = &rest[open + 1..];
         }
     }
+    let mut seen = HashSet::new();
     let mut paths = Vec::new();
     let mut rest = body;
     while let Some(at) = rest.find("](") {
@@ -136,7 +139,7 @@ pub fn scan(body: &str) -> (Vec<String>, Vec<String>) {
             Some(inner) => inner.split('>').next().unwrap_or_default(),
             None => raw.split_whitespace().next().unwrap_or_default(),
         };
-        if is_document_link(target) && !target.starts_with(WIKI) && !paths.iter().any(|p| p == target) {
+        if is_document_link(target) && !target.starts_with(WIKI) && seen.insert(target) {
             paths.push(target.to_owned());
         }
         rest = &after[close..];

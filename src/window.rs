@@ -1133,6 +1133,8 @@ pub struct AppWindow {
     guest_views: HashMap<String, (Entity<crate::sharing::guest_view::GuestView>, Subscription)>,
     /// The People pane of a share, by pane.
     people_views: HashMap<String, (Entity<crate::sharing::people::PeopleView>, Subscription)>,
+    /// The Documents view of each pane that shows one, by pane.
+    document_views: HashMap<String, Entity<crate::sharing::documents::DocumentsView>>,
     /// By pane, the Chat panes of shares.
     chat_views: HashMap<String, (Entity<crate::sharing::chat_view::ChatView>, Subscription)>,
     /// Joined shares this window is leaving (the person closed their tab or pressed Leave): their tab does not come back while the daemon
@@ -1469,6 +1471,7 @@ impl AppWindow {
             join_backend: std::sync::Arc::new(crate::sharing::join::DaemonBackend),
             guest_views: HashMap::new(),
             people_views: HashMap::new(),
+            document_views: HashMap::new(),
             chat_views: HashMap::new(),
             left_joined: Default::default(),
             guest_seen: GuestLook::default(),
@@ -2604,6 +2607,7 @@ impl AppWindow {
         }
         self.sync_guest_views(window, cx);
         self.sync_people_views(window, cx);
+        self.sync_document_views(cx);
         self.sync_chat_views(window, cx);
         let conversations = self.view_blocks(crate::conversation_view::VIEW);
         // A pane saved before it named its agent gets the name once the session's rows arrive (`session_spaces::converge`),
@@ -9414,6 +9418,7 @@ impl AppWindow {
             "share.remove" => "Couldn't remove the guest",
             "share.extend" => "Couldn't add an hour",
             "share.uninvite" => "Couldn't turn the invite off",
+            "share.parts" => "Couldn't change what guests see",
             "share.settings" => "Couldn't turn sharing on",
             _ => "Couldn't stop sharing",
         };
@@ -11421,6 +11426,16 @@ impl AppWindow {
                     params["on_behalf_of"] = json!({ "kind": "agent", "name": "ktrlr do" });
                 }
                 self.proposal_call(name, params, window, cx);
+                return;
+            }
+            "share.parts" => {
+                let (Some(share), Some(documents)) = (Self::owned(a, "share"), a["documents"].as_bool()) else { return self.fail("share.parts needs share and documents, true or false".to_owned()) };
+                let mut params = json!({ "share": share, "documents": documents });
+                // As for share.approve: the daemon takes this app for a person, and only a person may show more.
+                if !person {
+                    params["on_behalf_of"] = json!({ "kind": "agent", "name": "ktrlr do" });
+                }
+                self.share_call(name, params, window, cx);
                 return;
             }
             "share.role" => {
@@ -21894,6 +21909,12 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(last(&fake), Some((op.to_owned(), args)), "{op} sends the share with its machine, and the guest as a number");
         }
+        for (person, on_behalf_of) in [(true, serde_json::Value::Null), (false, json!({ "kind": "agent", "name": "ktrlr do" }))] {
+            view.update_in(cx, |this, window, cx| this.run_as("share.parts", json!({ "share": "box/sh-1", "documents": true }), person, window, cx));
+            cx.run_until_parked();
+            let (op, params) = last(&fake).unwrap();
+            assert_eq!((op.as_str(), &params["documents"], &params["on_behalf_of"]), ("share.parts", &json!(true), &on_behalf_of), "the daemon hears who asked to show more");
+        }
         let role_as_agent = |args: serde_json::Value, cx: &mut gpui::VisualTestContext| {
             view.update_in(cx, |this, window, cx| {
                 this.run_as("share.role", args, false, window, cx);
@@ -22364,6 +22385,25 @@ mod tests {
         click(cx, "share-tree-local/sj-p1");
         draw(cx);
         assert!(drawn(cx, "guest-typing-line") && !drawn(cx, "conversation-typing-line"), "a joined share's pane has the one line above its box");
+        assert!(!drawn(cx, "share-tree-local/sj-p1-documents"), "a host that names no parts shares no documents");
+        let showing =
+            |parts: serde_json::Value| json!({ "id": "sj-p1", "machine": "local", "state": "live", "name": "Me", "host": "Priya", "agent": "claude", "revision": 0, "created_at": 1, "parts": parts });
+        crate::daemon::apply_joined_for_test("local", showing(json!(["agent", "chat", "people", "documents"])));
+        view.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        click(cx, "share-tree-local/sj-p1-documents");
+        assert!(drawn(cx, "share-documents"), "Documents opens the pane");
+        let elsewhere = view.update_in(cx, |this, window, cx| this.run_as("share.show", json!({ "share": "local/sj-p1", "part": "chat", "document": "a.md" }), false, window, cx));
+        assert!(elsewhere["error"].is_string(), "a document opens in the Documents pane only: {elsewhere}");
+        crate::daemon::apply_joined_for_test("local", showing(json!(["agent", "chat", "people"])));
+        view.update(cx, |this, cx| {
+            this.document_views.values().for_each(|view| view.update(cx, |view, cx| view.follow(cx)));
+            cx.notify();
+        });
+        draw(cx);
+        assert!(!drawn(cx, "share-tree-local/sj-p1-documents") && drawn(cx, "share-documents-off"), "switched off: the row goes, and the pane stays and says so");
+        let answer = view.update_in(cx, |this, window, cx| this.run_as("share.show", json!({ "share": "local/sj-p1", "part": "documents" }), false, window, cx));
+        assert!(answer["error"].is_string(), "nothing opens a part the share does not have: {answer}");
 
         view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sh-1" }), window, cx));
         let pane = view.update(cx, |this, _| this.model.focused_pane().unwrap());
@@ -22411,6 +22451,17 @@ mod tests {
         assert!(typing(&view, cx), "and so does the way back to it");
         let chat = view.update(cx, |this, _| this.model.focused_pane().unwrap());
         view.update_in(cx, |this, window, cx| this.run("pane.close", json!({ "pane": chat }), window, cx));
+
+        let mut with_documents = listed["shares"][0].clone();
+        with_documents["documents"] = json!(true);
+        with_documents["documents_project"] = json!("local/drive/acme/web");
+        crate::daemon::apply_share_for_test(with_documents);
+        view.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        click(cx, "share-tree-local/sh-1-documents");
+        let drive = view.update(cx, |this, _| this.view_blocks(crate::drive_view::VIEW));
+        assert_eq!(drive.iter().map(|(_, props)| props["project"].clone()).collect::<Vec<_>>(), [json!("local/drive/acme/web")], "the host reads the shared project in Drive");
+        view.update_in(cx, |this, window, cx| this.run("pane.close", json!({ "pane": drive[0].0 }), window, cx));
 
         click(cx, "share-tree-local/sh-1-people");
         assert!(drawn(cx, "share-people") && drawn(cx, "share-people-host-row"), "People opens the share's People pane");

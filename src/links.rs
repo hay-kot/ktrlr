@@ -481,7 +481,7 @@ fn names_this_computer(url: &url::Url) -> bool {
 
 /// Opens a link that `machine` showed in a conversation or a document. A loopback link of another machine names that machine's
 /// port: it is forwarded here first and opened on the forward. One in a joined conversation names the host's computer, which this one
-/// cannot reach, so it does not open. A `ktrlr://file` link opens in this app's own reader. Of the rest only a page opens
+/// cannot reach, so it does not open. A `ktrlr://file` link opens in this app's own reader, but not one from a joined share. Of the rest only a page opens
 /// (`is_page`); a toast says why a link did not.
 ///
 /// A page opens at the address that was checked, not at the text of the link: the system may read that text another way than a browser. For
@@ -499,11 +499,16 @@ pub fn open_url_from(url: &str, machine: Option<&str>, cx: &mut gpui::App) {
                 None => cx.open_url(page.as_str()),
             },
         }
-    } else if crate::file_link::FileLink::parse(url).is_ok() {
+    } else if opens_as_file(url, machine) {
         open(&Target::Url(url.to_owned()));
     } else if !url.starts_with('#') {
         not_opened(format!("Only web and mail links open from here: {}", shown()));
     }
+}
+
+/// Whether `url` names a file this app's reader opens. A joined share's text names files of the host's computer, which are not here.
+fn opens_as_file(url: &str, machine: Option<&str>) -> bool {
+    !machine.is_some_and(crate::sharing::joined::is_hosts_machine) && crate::file_link::FileLink::parse(url).is_ok()
 }
 
 fn not_a_page(url: &str, e: url::ParseError) {
@@ -790,6 +795,13 @@ mod loopback_tests {
 
     fn opens_on_this_computer(url: &str) -> bool {
         url::Url::parse(url).is_ok_and(|url| names_this_computer(&url))
+    }
+
+    #[test]
+    fn a_file_link_from_a_joined_share_opens_nothing_here() {
+        let link = "ktrlr://file/local/home/me/notes/plan.md";
+        assert!(super::opens_as_file(link, None) && super::opens_as_file(link, Some("box")));
+        assert!(!super::opens_as_file(link, Some(&crate::sharing::joined::conversation_session("local/sj-1"))));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 pub mod chat;
 pub mod chat_view;
 pub mod dialog;
+pub mod documents;
 pub mod guest_view;
 pub mod join;
 pub mod joined;

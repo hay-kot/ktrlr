@@ -106,6 +106,11 @@ impl SharedDocuments {
         true
     }
 
+    /// The project as the Drive ops name it.
+    pub(super) fn project_id(&self) -> String {
+        crate::drive::project_id(&self.project)
+    }
+
     pub(super) fn problem(&self) -> Option<String> {
         lock(&self.held).problem.clone()
     }

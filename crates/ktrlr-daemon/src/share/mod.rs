@@ -521,6 +521,7 @@ impl Hosted {
             editors: Some(ShareEditors { yes_by: self.editor_yes.clone(), unasked: self.brake.as_ref().err().cloned(), ask: self.editor_yes.is_none() && self.brake.is_err() && self.brake_settled }),
             documents: self.documents.as_ref().map(|documents| documents.on()),
             documents_problem: self.documents.as_ref().and_then(|documents| documents.problem()),
+            documents_project: self.documents.as_ref().map(|documents| documents.project_id()),
         }
     }
 

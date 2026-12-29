@@ -241,6 +241,9 @@ pub struct ShareDialog {
     expires: Entity<Select>,
     ends: Entity<Select>,
     history: bool,
+    /// The Drive project of the session, whose documents guests may see. None for a session without a repo.
+    project: Option<String>,
+    documents: bool,
     /// A call is on its way: the primary says so and takes no click.
     working: Option<&'static str>,
     failure: Option<Failure>,
@@ -260,6 +263,12 @@ impl EventEmitter<ShareDialogEvent> for ShareDialog {}
 /// The machine a session id names: `box/s-1a2b` is box's, a bare id is this computer's.
 pub fn machine_of_session(session: &str) -> &str {
     session.split_once('/').map_or("local", |(machine, _)| machine)
+}
+
+/// The Drive project the daemon shares for this session: its repo's, and none for a chat or an agent workspace.
+fn project_of(session: &Value) -> Option<String> {
+    let repo = session["repo"].as_str().filter(|repo| repo.split('/').filter(|part| !part.is_empty()).count() == 2)?;
+    session["workspace"].is_null().then(|| repo.to_owned())
 }
 
 impl ShareDialog {
@@ -289,6 +298,7 @@ impl ShareDialog {
                 cx.notify();
             }));
         }
+        let project = crate::daemon::with_sessions(|sessions| sessions.items.get(&session).and_then(project_of));
         let mut dialog = ShareDialog {
             backend,
             session,
@@ -301,6 +311,8 @@ impl ShareDialog {
             expires,
             ends,
             history: true,
+            project,
+            documents: true,
             working: None,
             failure: None,
             now: Instant::now(),
@@ -471,6 +483,9 @@ impl ShareDialog {
         let mut input = json!({ "session": self.session, "agent": self.agent, "ends": self.picked_ends(cx).wire(), "history": self.history, "link": link.json() });
         if role != Role::Participant {
             input["role"] = json!(role.word());
+        }
+        if self.project.is_some() {
+            input["documents"] = json!(self.documents);
         }
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
@@ -925,8 +940,31 @@ impl ShareDialog {
                 )
                 .into_any_element(),
             );
+            rows.extend(self.project.as_deref().map(|project| self.also_see_row(project, cx)));
         }
         vec![ui::setting::card(rows).into_any_element(), note(LINK_INTRO)]
+    }
+
+    fn also_see_row(&self, project: &str, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let switch = ui::Switch::new("share-documents", self.documents).label("Documents").on_change(move |next, _, cx| {
+            this.update(cx, |this, cx| {
+                this.documents = next;
+                cx.notify();
+            })
+            .ok();
+        });
+        let control = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(space::ROW))
+            .text_size(z(tokens::text::BODY))
+            .child("Documents")
+            .child(div().flex().flex_none().debug_selector(|| "share-documents-switch".into()).child(switch));
+        let about = super::people::documents_words(Some(project), self.documents, None);
+        // Room for two lines, so the card keeps its height when the words change.
+        ui::setting::row("Guests also see", Some(div().min_h(z(2.0 * ui::setting::ABOUT_LINE)).child(about).into_any_element()), control).into_any_element()
     }
 
     /// The invite link: cut short with Copy beside it, how it stands with Turn off beside that, and who asks. The link never shows
@@ -1324,6 +1362,29 @@ mod tests {
         assert!(cx.debug_bounds("share-invite-link").is_some(), "the result is the link");
         cx.simulate_keystrokes("enter");
         assert_eq!(events(&host, cx), [ShareDialogEvent::Close], "Enter is Done once the link shows: the share keeps waiting");
+    }
+
+    #[gpui::test]
+    fn the_form_shares_the_documents_of_the_project_unless_they_are_switched_off(cx: &mut TestAppContext) {
+        assert_eq!(super::project_of(&json!({ "repo": "acme/web" })).as_deref(), Some("acme/web"));
+        assert_eq!(super::project_of(&json!({ "repo": "acme/web", "workspace": "local/workspace/ops" })), None, "an agent workspace has documents of its own");
+        assert_eq!(super::project_of(&json!({ "repo": "" })), None, "a chat has no project");
+        for off in [false, true] {
+            let fake = Fake::new(true);
+            let created = fake.created.clone();
+            let (host, cx) = open(cx, fake, "s-1");
+            dialog(&host, cx).update(cx, |dialog, cx| {
+                dialog.project = Some("acme/web".to_owned());
+                cx.notify();
+            });
+            draw(cx);
+            if off {
+                click(cx, "share-documents-switch");
+            }
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(created.lock().unwrap()[0]["documents"], json!(!off));
+        }
     }
 
     #[gpui::test]

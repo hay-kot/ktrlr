@@ -1278,6 +1278,9 @@ impl Shared {
             self.apply_joined(&data);
         } else if kind == "share.row" {
             self.apply_joined_row(&data);
+        } else if kind == "share.joined.document" {
+            let id = data["joined"].as_str().map(|id| crate::sharing::state::qualify(data["machine"].as_str().unwrap_or("local"), id));
+            self.joined.document_came(id.as_deref().unwrap_or_default());
         } else if kind == "conversation.item" || kind == "conversation.changed" {
             let Some(session) = data["session"].as_str() else { return false };
             let Some(agent) = self.event_agent(session, &data) else { return false };

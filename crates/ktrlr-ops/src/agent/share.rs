@@ -716,6 +716,9 @@ pub struct ShareView {
     /// Why guests see no documents although they are on, such as a project folder that is a link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documents_problem: Option<String>,
+    /// The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_project: Option<String>,
 }
 
 /// When an editor's messages go straight to the agent: while the agent asks before it changes anything, and in every mode once a person

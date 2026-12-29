@@ -31,6 +31,7 @@ const ROLE_CONTROL: f32 = 124.0;
 /// The open role list: wide enough that each explanation wraps to two or three lines.
 const ROLE_LIST: f32 = 260.0;
 const EXTEND: &str = "extend";
+const DOCUMENTS: &str = "documents";
 const COPY_LINK: &str = "copy-link";
 const TURN_OFF_LINK: &str = "turn-off-link";
 
@@ -56,6 +57,8 @@ pub enum PeopleEvent {
     },
     CopyLink,
     TurnOffLink,
+    /// Shows the guests the documents of the project, or takes them away.
+    ShowDocuments(bool),
     Extend,
     /// The window asks before it runs `share.stop`.
     Stop,
@@ -330,6 +333,19 @@ impl PeopleView {
         row("share-people-invite".to_owned(), tile(Icon::Share), words, std::iter::once(first.into_any_element()).chain(turn_off).collect())
     }
 
+    /// What guests see besides the conversation, the chat and each other.
+    fn also_see_row(&self, share: &Share, on: bool, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        let switch = ui::Switch::new("share-people-documents", on).label("Documents").disabled(self.calls.contains(DOCUMENTS)).on_change(move |next, _, cx| {
+            this.update(cx, |this, cx| this.call(DOCUMENTS, PeopleEvent::ShowDocuments(next), cx)).ok();
+        });
+        let control = div().flex().items_center().gap(z(space::ROW)).text_size(z(tokens::text::BODY)).child("Documents").child(div().debug_selector(|| "share-people-documents".into()).child(switch));
+        // Room for two lines, so the rows under it stay when the words change with the switch.
+        let about = div().min_h(z(2.0 * ABOUT_LINE)).child(documents_words(share.documents_project.as_deref(), on, share.documents_problem.as_deref()));
+        let words = words("Guests also see", about);
+        row("share-people-also-see".to_owned(), tile(Icon::Folder), words, vec![control.into_any_element()])
+    }
+
     fn hosted_body(&mut self, share: &Share, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let you = tile(Icon::User);
         let mut rows = vec![row("share-people-host-row".to_owned(), you, words("You", "Host"), Vec::new())];
@@ -337,6 +353,7 @@ impl PeopleView {
             rows.push(self.guest_row(share, guest, window, cx));
         }
         rows.push(self.invite_row(share, cx));
+        rows.extend(share.documents.map(|on| self.also_see_row(share, on, cx)));
         let ends = share.ends_in(self.now).map(ends_in_words);
         let extend = ends.is_some().then(|| {
             Button::new("share-people-extend", "+1 hour", ButtonKind::Secondary)
@@ -403,7 +420,7 @@ fn has_role_list(state: GuestState) -> bool {
 }
 
 /// A name over what it means. Nothing here is cut: a narrow pane wraps it.
-fn words(title: impl Into<SharedString>, about: impl Into<SharedString>) -> Div {
+fn words(title: impl Into<SharedString>, about: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
@@ -411,7 +428,7 @@ fn words(title: impl Into<SharedString>, about: impl Into<SharedString>) -> Div 
         .min_w_0()
         .gap(z(TEXT_GAP))
         .child(div().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(title.into()))
-        .child(div().text_size(z(tokens::text::BODY)).line_height(z(ABOUT_LINE)).text_color(c("muted")).child(about.into()))
+        .child(div().text_size(z(tokens::text::BODY)).line_height(z(ABOUT_LINE)).text_color(c("muted")).child(about))
 }
 
 /// The quiet line under a row's words. It keeps its height with nothing to say, so a row does not move when it gets something.
@@ -501,6 +518,16 @@ fn own_role_words(view: &JoinedView) -> String {
     if view.can_stop() { format!("{writes} You can stop {agent}.") } else { writes }
 }
 
+/// What the switch for the documents does now. The project is named: it is all of its documents, not only this conversation's.
+pub fn documents_words(project: Option<&str>, on: bool, problem: Option<&str>) -> String {
+    let project = project.map_or("the project", |project| project.split_once("/drive/").map_or(project, |(_, name)| name));
+    match (on, problem) {
+        (true, Some(problem)) => format!("On, but guests see no documents: {problem}"),
+        (true, None) => format!("On: guests can read all documents of {project}, also new ones."),
+        (false, _) => format!("Off: guests see no documents of {project}."),
+    }
+}
+
 /// Why no new invite can be made now.
 fn why_no_invite(share: &Share) -> Option<&'static str> {
     if share.holding_a_place() >= MAX_GUESTS {
@@ -543,7 +570,7 @@ mod tests {
     use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px};
     use serde_json::{Value, json};
 
-    use super::{ANSWER_WAIT, PeopleEvent, PeopleView, invite_words, own_role_words, status_words};
+    use super::{ANSWER_WAIT, PeopleEvent, PeopleView, documents_words, invite_words, own_role_words, status_words};
     use crate::daemon;
     use crate::sharing::JoinedView;
     use crate::sharing::state::{Guest, Invite, Role};
@@ -631,6 +658,28 @@ mod tests {
         click(cx, "share-people-remove-1");
         click(cx, "share-people-stop");
         assert_eq!(asked(&host, cx), [PeopleEvent::Answer { guest: 3, allow: false }, PeopleEvent::Remove { guest: 1, name: "Guest 1".into() }, PeopleEvent::Stop]);
+    }
+
+    #[gpui::test]
+    fn guests_also_see_has_one_switch_that_asks_once_and_says_why_nothing_shows(cx: &mut TestAppContext) {
+        let share = |id: &str, documents: Value| {
+            let mut share = hosted(id, json!([]));
+            share["documents"] = documents;
+            share["documents_project"] = json!("local/drive/acme/web");
+            share
+        };
+        daemon::apply_share_for_test(share("sh-see", json!(true)));
+        let (host, cx) = open(cx, "local/sh-see");
+        click(cx, "share-people-documents");
+        click(cx, "share-people-documents");
+        assert_eq!(asked(&host, cx), [PeopleEvent::ShowDocuments(false)], "a second click before the news asks nothing");
+
+        daemon::apply_share_for_test(share("sh-none", json!(null)));
+        let (_, cx) = open(cx, "local/sh-none");
+        assert!(!drawn(cx, "share-people-also-see"), "a conversation without a project has nothing to switch");
+
+        assert_eq!(documents_words(Some("box/drive/acme/web"), true, None), "On: guests can read all documents of acme/web, also new ones.");
+        assert_eq!(documents_words(Some("local/drive/acme/web"), true, Some("its folder is a link")), "On, but guests see no documents: its folder is a link");
     }
 
     #[gpui::test]

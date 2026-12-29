@@ -42,17 +42,19 @@ pub enum Part {
     Agent,
     Chat,
     People,
+    Documents,
 }
 
 impl Part {
     /// In the order the tree lists them.
-    pub const ALL: [Part; 3] = [Part::Agent, Part::Chat, Part::People];
+    pub const ALL: [Part; 4] = [Part::Agent, Part::Chat, Part::People, Part::Documents];
 
     pub fn word(self) -> &'static str {
         match self {
             Part::Agent => "agent",
             Part::Chat => "chat",
             Part::People => "people",
+            Part::Documents => "documents",
         }
     }
 
@@ -66,6 +68,7 @@ impl Part {
             Part::Agent => agent.to_owned(),
             Part::Chat => "Chat".to_owned(),
             Part::People => "People".to_owned(),
+            Part::Documents => "Documents".to_owned(),
         }
     }
 }
@@ -99,6 +102,7 @@ impl Entry {
             Part::Agent => self.waiting,
             Part::Chat => self.unread,
             Part::People => self.asking,
+            Part::Documents => 0,
         }
     }
 }
@@ -128,7 +132,7 @@ fn hosted_entry(share: &Share, facts: impl Fn(&str) -> Option<SessionFacts>) -> 
         icon: PaneAgent::of(&share.agent, Some(&share.agent), None).and_then(|a| a.icon()),
         waiting: share.waiting_messages(),
         asking: share.asking(),
-        parts: Part::ALL.to_vec(),
+        parts: Part::ALL.into_iter().filter(|part| *part != Part::Documents || share.documents == Some(true)).collect(),
         unread: 0,
         faded: false,
     }
@@ -473,6 +477,7 @@ impl ShareTree {
                 let mark = match &entry.icon {
                     _ if part == Part::Chat => ui::icon(Icon::Message, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
                     _ if part == Part::People => ui::icon(Icon::User, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
+                    _ if part == Part::Documents => ui::icon(Icon::Folder, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
                     Some((path, tint)) => ui::program_mark(path, *tint, sidebar_icons::ROW_ICON, c("foreground")),
                     None => ui::icon(Icon::Chat, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
                 };
@@ -613,6 +618,24 @@ mod tests {
                 Row::Part { entry, part, .. } => format!("- {}", part.label(&entry.agent)),
             })
             .collect()
+    }
+
+    #[test]
+    fn documents_have_a_row_only_in_a_share_that_shows_them() {
+        let mut shares = Shares::default();
+        let share = |id: &str, documents: serde_json::Value| json!({ "id": id, "machine": "local", "session": "s-1", "agent": "claude", "state": "live", "created_at": 1, "documents": documents });
+        shares.replace_now(&json!({ "shares": [share("sh-1", json!(true)), share("sh-2", json!(false)), share("sh-3", json!(null))], "machines": [] }));
+        let hosted = entries(Side::Hosting, &shares, &Joined::default(), facts);
+        let with: Vec<&str> = hosted.iter().filter(|entry| entry.parts.contains(&Part::Documents)).map(|entry| entry.id.as_str()).collect();
+        assert_eq!(with, ["local/sh-1"], "not when they are off, and not from a daemon that knows no documents");
+
+        let mut joined = Joined::default();
+        for (id, parts) in [("sj-1", json!(["agent", "chat", "people", "documents"])), ("sj-2", json!(["agent"])), ("sj-3", json!([]))] {
+            joined.apply("local", &json!({ "id": id, "machine": "local", "state": "live", "host": "Sam", "agent": "claude", "created_at": 1, "parts": parts }));
+        }
+        let guest = entries(Side::Joined, &Shares::default(), &joined, facts);
+        let with: Vec<&str> = guest.iter().filter(|entry| entry.parts.contains(&Part::Documents)).map(|entry| entry.id.as_str()).collect();
+        assert_eq!(with, ["local/sj-1"], "an older host names no parts and shares no documents");
     }
 
     #[test]

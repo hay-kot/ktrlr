@@ -82139,6 +82139,13 @@
               "null"
             ]
           },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "editors": {
             "anyOf": [
               {
@@ -83076,6 +83083,13 @@
               "null"
             ]
           },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "editors": {
             "anyOf": [
               {
@@ -83942,6 +83956,13 @@
           },
           "documents_problem": {
             "description": "Why guests see no documents although they are on, such as a project folder that is a link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
             "type": [
               "string",
               "null"
@@ -84940,6 +84961,13 @@
           },
           "documents_problem": {
             "description": "Why guests see no documents although they are on, such as a project folder that is a link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
             "type": [
               "string",
               "null"
@@ -86069,6 +86097,13 @@
               "null"
             ]
           },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "editors": {
             "anyOf": [
               {
@@ -86930,6 +86965,13 @@
           },
           "documents_problem": {
             "description": "Why guests see no documents although they are on, such as a project folder that is a link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
             "type": [
               "string",
               "null"
@@ -87884,6 +87926,13 @@
           },
           "documents_problem": {
             "description": "Why guests see no documents although they are on, such as a project folder that is a link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
             "type": [
               "string",
               "null"
@@ -94577,6 +94626,13 @@
                   "null"
                 ]
               },
+              "documents_project": {
+                "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "editors": {
                 "anyOf": [
                   {
@@ -95813,6 +95869,13 @@
           },
           "documents_problem": {
             "description": "Why guests see no documents although they are on, such as a project folder that is a link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
             "type": [
               "string",
               "null"
@@ -97912,6 +97975,13 @@
               "null"
             ]
           },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "editors": {
             "anyOf": [
               {
@@ -98781,6 +98851,13 @@
           },
           "documents_problem": {
             "description": "Why guests see no documents although they are on, such as a project folder that is a link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
             "type": [
               "string",
               "null"
@@ -99686,6 +99763,13 @@
           },
           "documents_problem": {
             "description": "Why guests see no documents although they are on, such as a project folder that is a link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
             "type": [
               "string",
               "null"
@@ -100648,6 +100732,13 @@
               "null"
             ]
           },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "editors": {
             "anyOf": [
               {
@@ -101509,6 +101600,13 @@
           },
           "documents_problem": {
             "description": "Why guests see no documents although they are on, such as a project folder that is a link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
             "type": [
               "string",
               "null"
@@ -102408,6 +102506,13 @@
           },
           "documents_problem": {
             "description": "Why guests see no documents although they are on, such as a project folder that is a link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "documents_project": {
+            "description": "The Drive project whose documents these are, `local/drive/<project>`. It is fixed when the share is made: the session's repo may change later.",
             "type": [
               "string",
               "null"

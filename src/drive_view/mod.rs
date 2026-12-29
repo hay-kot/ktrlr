@@ -2615,7 +2615,7 @@ fn section_heading(id: &'static str, title: &'static str, folded: bool, more: Op
 }
 
 /// Whether the body opens with `title` as its first heading, which then names the document on its own.
-fn starts_with_heading(body: &str, title: &str) -> bool {
+pub fn starts_with_heading(body: &str, title: &str) -> bool {
     body.lines().find(|l| !l.trim().is_empty()).and_then(|l| l.strip_prefix("# ")).is_some_and(|h| h.trim() == title.trim())
 }
 

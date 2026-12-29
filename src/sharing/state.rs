@@ -391,6 +391,15 @@ pub struct Share {
     /// When an Editor's messages go straight to the agent. None from an older daemon, whose own rule holds: only while the agent asks.
     #[serde(default)]
     pub editors: Option<Editors>,
+    /// Whether guests see the documents of the project. None without a project, and from an older daemon.
+    #[serde(default)]
+    pub documents: Option<bool>,
+    /// Why guests see no documents although they are on.
+    #[serde(default)]
+    pub documents_problem: Option<String>,
+    /// The Drive project the documents are from, with its machine.
+    #[serde(default)]
+    pub documents_project: Option<String>,
 }
 
 /// When an Editor's messages go straight to the agent, as the host's daemon says: while the agent asks before it changes anything, and in
