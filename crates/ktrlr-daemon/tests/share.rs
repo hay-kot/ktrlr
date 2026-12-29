@@ -4645,6 +4645,10 @@ impl EditorShare {
 
     /// `probed`: the daemon asks a stub login shell where codex's home is, as it does in production, instead of being told.
     fn start_probed(hold: bool, probed: bool) -> EditorShare {
+        Self::start_stub(hold, probed, STUB_CODEX_EDITOR)
+    }
+
+    fn start_stub(hold: bool, probed: bool, stub: &str) -> EditorShare {
         let mut host = Host::start();
         if probed {
             host.restart_with("probe-shell");
@@ -4652,7 +4656,7 @@ impl EditorShare {
         let mut conn = host.conn();
         let folder = host.dir.path().join("codexwork");
         std::fs::create_dir_all(&folder).unwrap();
-        let codex = executable(&host.paths.config_home.join("bin/codex"), STUB_CODEX_EDITOR);
+        let codex = executable(&host.paths.config_home.join("bin/codex"), stub);
         if hold {
             std::fs::write(codex.with_extension("hold"), "").unwrap();
         }
@@ -5861,4 +5865,144 @@ fn skip_starts_codex_again_in_full_access_and_editors_starts_it_in_its_own_mode(
         conv["mode"],
         s.codex_input()
     );
+}
+
+/// `STUB_CLAUDE_MODES` that reports only the switch to bypass: it never says it went back.
+fn claude_that_stays_in_bypass() -> String {
+    let stub = STUB_CLAUDE_MODES.replace(
+        r#"      printf '{"type":"system","subtype":"status","permissionMode":"%s"}\n' "$mode" ;;"#,
+        r#"      case "$mode" in bypassPermissions) printf '{"type":"system","subtype":"status","permissionMode":"%s"}\n' "$mode" ;; esac ;;"#,
+    );
+    assert_ne!(stub, STUB_CLAUDE_MODES);
+    stub
+}
+
+/// `STUB_CLAUDE_MODES` that never reports bypass: the switch is asked for and never lands.
+fn claude_that_never_bypasses() -> String {
+    let stub = STUB_CLAUDE_MODES.replace(
+        r#"      printf '{"type":"system","subtype":"status","permissionMode":"%s"}\n' "$mode" ;;"#,
+        r#"      case "$mode" in bypassPermissions) ;; *) printf '{"type":"system","subtype":"status","permissionMode":"%s"}\n' "$mode" ;; esac ;;"#,
+    );
+    assert_ne!(stub, STUB_CLAUDE_MODES);
+    stub
+}
+
+#[test]
+fn a_daemon_that_stops_after_the_skip_row_and_before_the_switch_lands_starts_the_agent_in_its_earlier_mode() {
+    let mut a = Asked::start_stub(&claude_that_never_bypasses());
+    a.conn.call("conversation.mode", json!({"session": a.session, "mode": "acceptEdits"})).unwrap();
+    wait_for("claude is asked for accept edits", || a.switches_to("acceptEdits") == 1);
+    conversation_until(&mut a.conn, &a.session, |v| v["mode"] == "acceptEdits");
+    let starting = a.level("skip");
+    assert_eq!(starting["skip_state"], "starting", "the row is written and claude has not switched: {starting}");
+    wait_for("claude is asked to bypass permissions", || a.switches_to("bypassPermissions") == 1);
+    assert_eq!(a.stored_mode(), "acceptEdits");
+    a.h.restart();
+    let mut conn = a.h.conn();
+    conversation_until(&mut conn, &a.session, |v| v["mode"] == "acceptEdits");
+    wait_for("the reattached claude is put back in accept edits", || a.switches_to("acceptEdits") == 2);
+    assert_eq!(a.switches_to("bypassPermissions"), 1, "nothing asks for bypass again after the restart");
+}
+
+#[test]
+fn an_agent_that_does_not_go_back_is_stuck_after_a_while_and_one_notification_says_so_once_the_share_ends() {
+    let mut a = Asked::start_stub(&claude_that_stays_in_bypass());
+    a.level("skip");
+    a.share_view(|v| v["skip_state"] == "on");
+    let back = a.level("editors");
+    assert_eq!(back["level"], "editors", "{back}");
+    wait_for("claude is asked to go back", || a.switches_to("default") == 1);
+    let still = a.conn.call("share.show", json!({"share": a.share})).unwrap();
+    assert_ne!(still["skip_state"], "stuck", "not stuck before the time is up: {still}");
+    a.h.set_clock(T0 + 30_000);
+    let stuck = a.share_view(|v| v["skip_state"] == "stuck");
+    assert!(stuck["level_note"].as_str().is_some_and(|note| note.contains("still in Bypass permissions")), "{stuck}");
+    let listed = |conn: &mut Conn| -> Vec<Value> {
+        let rows = conn.call("notification.list", json!({})).unwrap();
+        rows["notifications"].as_array().unwrap().iter().filter(|n| n["source"] == "share-skip").cloned().collect()
+    };
+    assert!(listed(&mut a.conn).is_empty(), "no notification while the share runs: the People pane says it");
+
+    a.conn.call("share.stop", json!({"share": a.share})).unwrap();
+    a.h.set_clock(T0 + 70_000);
+    let mut conn = a.h.conn();
+    wait_for("one notification says the agent is still in bypass", || listed(&mut conn).len() == 1);
+    let note = listed(&mut conn).remove(0);
+    assert!(note["title"].as_str().is_some_and(|title| title.contains("still in Bypass permissions")), "{note}");
+    a.h.set_clock(T0 + 140_000);
+    a.marker_after_stop();
+    assert_eq!(listed(&mut conn).len(), 1, "it says so once");
+    let shown = a.status();
+    assert_ne!(shown["status"], "stopped", "the daemon never stops the agent by itself: {shown}");
+}
+
+impl Asked {
+    /// A call the daemon answers after the ticks before it, so a notification they raised would be listed.
+    fn marker_after_stop(&mut self) {
+        self.conn.call("share.list", json!({})).unwrap();
+    }
+}
+
+/// `STUB_CODEX_EDITOR` with a held turn that ends when the host steers it with "finish".
+fn codex_that_finishes_on_a_word() -> String {
+    let stub = STUB_CODEX_EDITOR.replace(
+        "  esac\ndone",
+        "    *'\"method\":\"turn/steer\"'*)\n      case \"$line\" in *'\"text\":\"finish\"'*) printf '%s\\n' '{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"tu-1\",\"status\":\"completed\"}}}' ;; esac ;;\n  esac\ndone",
+    );
+    assert_ne!(stub, STUB_CODEX_EDITOR);
+    stub
+}
+
+impl EditorShare {
+    fn launches(&self) -> Vec<String> {
+        std::fs::read_to_string(self.codex.with_extension("args")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    /// What the newest codex process read.
+    fn input_of_the_last_process(&self) -> String {
+        let input = self.codex_input();
+        let last = input.rfind("\"method\":\"initialize\"").unwrap_or(0);
+        input[last..].to_owned()
+    }
+}
+
+#[test]
+fn skip_set_during_a_codex_turn_waits_for_its_end_and_the_queued_prompt_goes_to_full_access() {
+    let mut s = EditorShare::start_stub(true, false, &codex_that_finishes_on_a_word());
+    let set = s.conn.call("share.level", json!({"share": s.share, "level": "skip"})).unwrap();
+    assert_eq!(set["skip_state"], "starting", "{set}");
+    assert!(set["level_note"].as_str().is_some_and(|note| note.contains("when its turn ends")), "{set}");
+    s.conn.call("conversation.queue", json!({"session": s.session, "id": "q-1", "text": "queued after the switch"})).unwrap();
+    assert_eq!(s.launches().len(), 1, "codex keeps its turn");
+    std::fs::remove_file(s.codex.with_extension("hold")).unwrap();
+    s.conn.call("conversation.send", json!({"session": s.session, "text": "finish"})).unwrap();
+    let reached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wait_for("the queued prompt reaches a new codex", || s.input_of_the_last_process().contains("queued after the switch"))));
+    if reached.is_err() {
+        let conv = s.conn.call("conversation.show", json!({"session": s.session})).unwrap();
+        let shown = s.conn.call("share.show", json!({"share": s.share})).unwrap();
+        panic!("launches {:?}\nstatus {} queue {}\nshare {}\ninput:\n{}", s.launches(), conv["status"], conv["queue"], shown, s.codex_input());
+    }
+    let launches = s.launches();
+    assert!(launches.len() == 2 && launches[1].contains("danger-full-access"), "{launches:?}");
+    assert!(!s.input_of_the_last_process().contains("finish"), "the old turn ended in the old process");
+}
+
+#[test]
+fn leaving_skip_during_a_full_access_turn_says_codex_finishes_it_and_the_next_turn_is_in_its_own_mode() {
+    let mut s = EditorShare::start_stub(false, false, &codex_that_finishes_on_a_word());
+    s.conn.call("share.level", json!({"share": s.share, "level": "skip"})).unwrap();
+    std::fs::write(s.codex.with_extension("hold"), "").unwrap();
+    s.conn.call("conversation.send", json!({"session": s.session, "text": "long work"})).unwrap();
+    wait_for("codex starts in Full access", || s.launches().last().is_some_and(|l| l.contains("danger-full-access")) && s.reads_of("long work") > 0);
+    conversation_until(&mut s.conn, &s.session, |v| v["status"] == "working");
+    let back = s.conn.call("share.level", json!({"share": s.share, "level": "editors"})).unwrap();
+    assert_eq!(back["level"], "editors", "{back}");
+    let finishing = share_until(&mut s.conn, &s.share, |v| v["skip_state"] == "finishing");
+    assert!(finishing["level_note"].as_str().is_some_and(|note| note.contains("finishes this turn in Full access")), "{finishing}");
+    std::fs::remove_file(s.codex.with_extension("hold")).unwrap();
+    s.conn.call("conversation.send", json!({"session": s.session, "text": "finish"})).unwrap();
+    share_until(&mut s.conn, &s.share, |v| v.get("skip_state").is_none());
+    s.host_says("next turn");
+    let last = s.launches().last().cloned().unwrap_or_default();
+    assert!(last.contains("--sandbox read-only") && !last.contains("danger-full-access"), "{last}");
 }

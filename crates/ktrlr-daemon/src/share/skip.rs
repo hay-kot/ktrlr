@@ -32,6 +32,8 @@ pub(super) struct Restore {
     /// codex finishes its running turn in the skip mode first.
     finishing: bool,
     notified: bool,
+    /// The agent's program, kept from the share that owed the restore: the share may be gone when the notification is due.
+    program: String,
 }
 
 pub(super) type Restores = BTreeMap<ConvKey, Restore>;
@@ -310,7 +312,11 @@ pub(crate) fn restore_owed(inner: &Arc<Inner>, key: &ConvKey) {
             }
         };
         let now = state.shares.now();
-        state.shares.restores.entry(key.clone()).or_insert(Restore { since: now, ..Restore::default() });
+        let program = state.shares.hosted.values().find(|h| h.is_for(key)).map(|h| h.program.clone()).unwrap_or_default();
+        let restore = state.shares.restores.entry(key.clone()).or_insert(Restore { since: now, ..Restore::default() });
+        if restore.program.is_empty() {
+            restore.program = program;
+        }
         crate::conversation::mode_stored(&mut state, key);
         row.earlier_live
     };
@@ -429,7 +435,7 @@ pub(super) fn tell_stuck(state: &mut State) {
         .restores
         .iter()
         .filter(|(key, restore)| !restore.notified && now.saturating_sub(restore.since) >= RESTORE_CONFIRM_MS && !state.shares.hosted.values().any(|h| h.is_for(key) && h.ended.is_none()))
-        .map(|(key, _)| (key.clone(), state.shares.hosted.values().find(|h| h.is_for(key)).map(|h| h.program.clone()).unwrap_or_default()))
+        .map(|(key, restore)| (key.clone(), restore.program.clone()))
         .collect();
     for (key, program) in stuck {
         if super::answers::run_of(state, &key).is_none() {
