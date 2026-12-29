@@ -33,9 +33,14 @@ impl Approval {
         }
     }
 
-    /// The preset these settings are: `read-only` when codex asks for each command and its sandbox only reads, else `other`.
+    /// The preset these settings are, as `conversation.mode` names it (`read-only`, `auto`, `full-access`), else `other`.
     pub(crate) fn mode(&self) -> &'static str {
-        if self.policy == "on-request" && matches!(self.sandbox.as_str(), "readOnly" | "read-only") { "read-only" } else { "other" }
+        match (self.policy.as_str(), self.sandbox.as_str()) {
+            ("on-request", "readOnly" | "read-only") => "read-only",
+            ("on-request", "workspaceWrite" | "workspace-write") => "auto",
+            ("never", "dangerFullAccess" | "danger-full-access") => "full-access",
+            _ => "other",
+        }
     }
 
     /// Whether the sandbox cuts off the network and the person is the one who answers an approval. A missing field reads as no.
@@ -607,7 +612,9 @@ mod tests {
         assert_eq!((good.mode(), good.is_locked_to_the_host()), ("read-only", true));
         assert_eq!(reply(json!("never"), read_only.clone(), json!("user")).mode(), "other");
         assert_eq!(reply(json!({"granular": {}}), read_only.clone(), json!("user")).mode(), "other");
-        assert_eq!(reply(json!("on-request"), json!({"type": "workspaceWrite"}), json!("user")).mode(), "other");
+        assert_eq!(reply(json!("on-request"), json!({"type": "workspaceWrite"}), json!("user")).mode(), "auto");
+        assert_eq!(reply(json!("never"), json!({"type": "dangerFullAccess"}), json!("user")).mode(), "full-access");
+        assert_eq!(reply(json!("never"), json!({"type": "workspaceWrite"}), json!("user")).mode(), "other");
         assert!(!reply(json!("on-request"), json!({"type": "readOnly", "networkAccess": true}), json!("user")).is_locked_to_the_host());
         assert!(!reply(json!("on-request"), json!({"type": "readOnly"}), json!("user")).is_locked_to_the_host(), "no network field is not a blocked network");
         assert!(!reply(json!("on-request"), read_only.clone(), json!("auto_review")).is_locked_to_the_host());

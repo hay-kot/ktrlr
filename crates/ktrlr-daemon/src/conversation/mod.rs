@@ -5171,7 +5171,8 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let mut expires = false;
     let mut status_moved = false;
     let mut began_unsent = false;
-    let mut mode_seen = news.mode.take();
+    // codex names its mode only through the settings its thread reply reports.
+    let mut mode_seen = news.mode.take().or_else(|| news.approval.as_ref().map(|approval| approval.mode().to_owned()));
     let refused_pick = news.refused_pick.take();
     let mut undone = None;
     let mut mode_refused = None;

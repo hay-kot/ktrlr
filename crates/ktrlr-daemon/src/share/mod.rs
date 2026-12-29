@@ -539,8 +539,14 @@ impl Hosted {
             level: self.level(),
             levels: self.levels(),
             skip_mode: self.skip_mode_label(),
-            skip_state: self.commands.skip_state,
-            level_note: self.commands.level_note.clone().or_else(|| (!self.has_level()).then(|| format!("{} never asks before it acts, so there is nothing to answer", self.program))),
+            // A switch still under way belongs to a live share; an ended one shows only what `Shares::level_view` adds.
+            skip_state: self.commands.skip_state.filter(|_| self.ended.is_none()),
+            level_note: self
+                .commands
+                .level_note
+                .clone()
+                .filter(|_| self.ended.is_none())
+                .or_else(|| (!self.has_level()).then(|| format!("{} never asks before it acts, so there is nothing to answer", self.program))),
         }
     }
 

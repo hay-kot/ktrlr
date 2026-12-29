@@ -17,6 +17,7 @@ const TOOLSET: &str = "share";
 /// Who answers the agent's questions and command approvals in a share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
 pub enum CommandLevel {
     /// Only the host answers. Guests see the asks faded.
     OnlyMe,
@@ -80,7 +81,7 @@ impl Op for ShareLevel {
         guidance: "only_me: only the host answers. editors (where a share starts): the host and every Editor a person made answer. skip: the agent switches to its own mode that never asks (claude: Bypass permissions, codex: Full access), \
                    and Editors answer what it still asks. The daemon keeps the agent's earlier mode and puts it back when the level leaves skip or the share ends, also after a crash or a restart. codex switches when its turn ends. \
                    Only a person at the host changes the level: a call from an agent session, an unverified claim or a call relayed for one fails with kind conflict. \
-                   Fails with kind conflict for an ended share, for skip with an agent that has no such mode, and for a share of an agent that never asks (pi), which has no level. \
+                   Fails with kind conflict for an ended share, and with kind invalid for skip with an agent that has no such mode and for a share of an agent that never asks (pi), which has no level. \
                    Answers the share, with level, skip_state and level_note. Sharing is off by default and not usable yet.",
     };
     type In = ShareLevelIn;

@@ -4613,12 +4613,16 @@ fn a_code_made_for_a_viewer_lets_in_a_guest_that_reads_only() {
 
 const STUB_CODEX_EDITOR: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
+case "$*" in
+  *danger-full-access*) settings='"approvalPolicy":"never","approvalsReviewer":"user","sandbox":{"type":"dangerFullAccess"}' ;;
+  *) settings='"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false}' ;;
+esac
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$0.in"
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
-    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-1","turns":[]},"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false}}}\n' "$id" ;;
+    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th-1","turns":[]},%s}}\n' "$id" "$settings" ;;
     *'"method":"turn/start"'*)
       printf '{"id":%s,"result":{"turn":{"id":"tu-1"}}}\n' "$id"
       if [ ! -e "$0.hold" ]; then printf '%s\n' '{"method":"turn/completed","params":{"turn":{"id":"tu-1","status":"completed"}}}'; fi ;;
@@ -5985,6 +5989,11 @@ fn skip_set_during_a_codex_turn_waits_for_its_end_and_the_queued_prompt_goes_to_
     let launches = s.launches();
     assert!(launches.len() == 2 && launches[1].contains("danger-full-access"), "{launches:?}");
     assert!(!s.input_of_the_last_process().contains("finish"), "the old turn ended in the old process");
+    let on = share_until(&mut s.conn, &s.share, |v| v["skip_state"] == "on");
+    assert!(on.get("level_note").is_none(), "codex reported Full access, so it no longer waits for a turn's end: {on}");
+    s.conn.call("share.stop", json!({"share": s.share})).unwrap();
+    let ended = share_until(&mut s.conn, &s.share, |v| v["state"] == "ended" && v.get("skip_state").is_none());
+    assert!(ended.get("level_note").is_none(), "an ended share keeps no note of a switch: {ended}");
 }
 
 #[test]
