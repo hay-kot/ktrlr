@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use core_client::types::SendOptions;
+use core_client::types::{SendOptions, Status, StatusState};
 use ktrlr_kernel::Timestamp;
 use ktrlr_ops::agent::asks::{Ask, AskStatus, late_answer_start};
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -171,7 +171,12 @@ fn may_be_free(inner: &Arc<Inner>, (session, agent): &AgentKey) -> bool {
     }
     let state = inner.state();
     let live = state.live.terminals.get(session).map_or(&[][..], Vec::as_slice);
-    agent_sessions::agent_terminal(live, agent).is_none_or(|t| t.status.as_ref().is_some_and(|status| status.state == "idle"))
+    agent_sessions::agent_terminal(live, agent).is_none_or(|t| is_between_turns(t.status.as_ref()))
+}
+
+/// Some programs report `done` after a turn and `idle` only before the first one (claude), others `idle` for both (codex).
+fn is_between_turns(status: Option<&Status>) -> bool {
+    status.is_some_and(|status| matches!(status.state(), StatusState::Idle | StatusState::Done))
 }
 
 fn deliver(inner: &Arc<Inner>, key: &AgentKey, ask: &Ask, delivery: Delivery) -> Try {
@@ -221,7 +226,8 @@ fn to_terminal(inner: &Arc<Inner>, (session, agent): &AgentKey, ask: &Ask, text:
     let live = agent_sessions::live_terminals(inner, &record);
     let terminal = agent_sessions::agent_terminal(&live, agent).ok_or_else(|| not_free("the agent has no terminal"))?;
     crate::terminals::refuse_shell(terminal, session)?;
-    if terminal.status.as_ref().is_none_or(|status| status.state != "idle") {
+    let status = terminal.status.as_ref();
+    if !is_between_turns(status) {
         return Err(not_free("the agent is not idle"));
     }
     // Core holds a send for a draft too, but types over one that stands longer than its `draft_wait`.
@@ -230,7 +236,7 @@ fn to_terminal(inner: &Arc<Inner>, (session, agent): &AgentKey, ask: &Ask, text:
         return Err(not_free("a draft stands in the agent's input box"));
     }
     begin(inner, ask)?;
-    // Core checks the status again with the send, so a permission prompt that comes up now gets nothing typed.
-    let only_idle = SendOptions { only_if: Some("idle".to_owned()), ..SendOptions::default() };
-    inner.terminals.send(&terminal.address, text, &only_idle).map(drop)
+    // Core checks the status again with the send. It has no condition for `done`, but types nothing for a blocked program either way.
+    let only_if = status.filter(|status| status.state() == StatusState::Idle).map(|status| status.state.clone());
+    inner.terminals.send(&terminal.address, text, &SendOptions { only_if, ..SendOptions::default() }).map(drop)
 }

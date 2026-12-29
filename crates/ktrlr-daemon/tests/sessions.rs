@@ -29720,6 +29720,19 @@ fn a_late_answer_waits_for_an_idle_terminal_with_no_draft_and_is_typed_once() {
     assert!(core.sent_if.iter().all(|only_if| only_if.as_deref() == Some("idle")));
 }
 
+/// claude reports `done` after a turn, and core refuses a send "if idle" for it.
+#[test]
+fn a_terminal_that_finished_a_turn_gets_its_late_answer_with_no_idle_condition() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let id = create_id(&mut h.conn(), json!({"name": "done", "path": h.folder("done"), "agent": "claude"}));
+    let address = live_agents(&h, "claude").pop().unwrap().address;
+    terminal_is(&h, &address, "done");
+    let ask = asked_and_answered(&h, &id, "claude", "Ship it?");
+    delivered(&h, &ask);
+    let core = h.fake.core.lock().unwrap();
+    assert_eq!((core.sent.len(), core.sent_if.clone()), (1, vec![None]));
+}
+
 #[test]
 fn an_ask_that_ended_without_an_answer_tells_its_agent_nothing_and_a_deleted_session_keeps_the_answer_readable() {
     let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
