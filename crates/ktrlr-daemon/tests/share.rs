@@ -4795,7 +4795,11 @@ fn a_role_approval_is_logged_with_kind_role_and_the_guest_role() {
     s.raise_to_editor();
     s.guest.send(GuestMsg::Propose { id: "p1".into(), text: "log this one".into() });
     s.proposal("p1", "approved");
-    let logged = s.conn.call("share.decisions", json!({"share": s.share})).unwrap();
+    // The daemon logs an Editor's message once it reached the agent, which is after the proposal turns approved.
+    let logged = test_support::wait_for_some("the approval is logged", || {
+        let logged = s.conn.call("share.decisions", json!({"share": s.share})).unwrap();
+        logged["decisions"][0].is_object().then_some(logged)
+    });
     let entry = &logged["decisions"][0];
     assert_eq!(
         (entry["decided_by"]["kind"].as_str(), entry["decided_by"]["name"].as_str(), entry["guest_role"].as_str(), entry["decision"].as_str()),
