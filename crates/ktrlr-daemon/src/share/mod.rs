@@ -20,6 +20,9 @@ mod proposals;
 mod roles;
 pub(crate) mod skip;
 mod tasks;
+mod thread_requests;
+mod thread_text;
+mod threads;
 mod typing;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -45,6 +48,9 @@ use self::proposals::Proposed;
 use self::roles::RoleWork;
 pub(crate) use self::roles::asks_before_changes;
 pub(crate) use self::tasks::tasks_changed;
+pub(crate) use self::thread_requests::document_moved;
+use self::thread_requests::{Asked, HostTicket, ThreadWork, Underway, publish_threads};
+use self::threads::{Sending, SharedThreads};
 use crate::conversation::ConvKey;
 pub(crate) use crate::conversation::Unasked;
 use crate::conversation::images::Source;
@@ -307,6 +313,8 @@ struct Guest {
     proposals_from: u64,
     /// The first chat line (by `Hosted::chat_count` at the time) this guest may read, by the same rule.
     chat_from: u64,
+    /// The first comment thread (by `Threads::started` at the time) this guest may see, by the same rule.
+    threads_from: u64,
     /// Set while the guest is `Lost`: the state it returns to and the start of its grace.
     lost: Option<Lost>,
     /// What the guest may do. The host reads it at the moment a message arrives, so a change applies to the next one.
@@ -407,6 +415,20 @@ struct Hosted {
     tasks: Arc<tasks::SharedTasks>,
     /// Who answers the agent, and the share's ids for its asks.
     commands: answers::Commands,
+    /// The comment threads on the documents. Only memory: the share's end drops them.
+    threads: Arc<SharedThreads>,
+    /// When each guest, and the host's side as 0, last asked something about a thread.
+    thread_rates: HashMap<u8, chat::Rate>,
+    /// The Editors' sends of threads that did not reach the agent yet, by their proposal.
+    sendings: HashMap<String, Underway>,
+    /// Messages on their way that the host let through, by ticket. Unlike `tickets`, no role and no switch takes one back.
+    host_tickets: BTreeMap<String, HostTicket>,
+    /// The last sends that were written for the agent, by row: one that turns out not to be delivered opens its threads again.
+    threads_written: VecDeque<(String, Sending)>,
+    /// The documents whose threads changed since the clients of this machine were told.
+    threads_moved: std::collections::BTreeSet<String>,
+    /// A card of a send changed by itself, so the clients of this machine need the share again.
+    cards_moved: bool,
 }
 
 impl Hosted {
@@ -485,6 +507,9 @@ impl Hosted {
         }
         for id in &gone {
             self.settle_waiting(now, |p| p.guest == *id, ProposalState::Dropped, true);
+        }
+        if !gone.is_empty() {
+            self.write_sends_again(now);
         }
         !gone.is_empty()
     }
@@ -596,6 +621,8 @@ pub(crate) struct Shares {
     documents_tx: Option<mpsc::Sender<Look>>,
     /// Wakes the `share-tasks` thread. None before `start` and after `shutdown`.
     tasks_tx: Option<mpsc::SyncSender<()>>,
+    /// To the `share-threads` thread, by the same rule.
+    threads_tx: Option<mpsc::Sender<ThreadWork>>,
     /// Guests of ended shares that may still hear the end, oldest first. Each holds its place on the allow list.
     untold: VecDeque<Untold>,
     /// The agents that owe their earlier mode after Skip and have not reported it yet.
@@ -623,6 +650,7 @@ impl Shares {
             role_tx: None,
             documents_tx: None,
             tasks_tx: None,
+            threads_tx: None,
             untold: VecDeque::new(),
             restores: skip::Restores::new(),
         }
@@ -808,6 +836,7 @@ impl Shares {
         share.tasks.switch(false);
         // Nothing that waited was sent, and nothing more can be: the guests hear the end, not each proposal.
         share.settle_waiting(at, |_| true, ProposalState::Dropped, false);
+        share.end_threads();
         share.used_ids.clear();
         share.code = None;
         share.unpaired_until = None;
@@ -1111,6 +1140,7 @@ impl Shares {
                         engine.forget(guest.endpoint);
                     }
                     hosted.settle_waiting(now, |p| p.guest == id, ProposalState::Dropped, true);
+                    hosted.write_sends_again(now);
                 } else {
                     guest.lost = Some(Lost { was: guest.state, at: now });
                     guest.open_documents.clear();
@@ -1147,6 +1177,23 @@ impl Shares {
                     Err(why) => answers::refuse(hosted, work.guest, &work.asked.ask, why),
                 }
                 Vec::new()
+            }
+            Report::Thread { share, guest, msg } => {
+                let now = self.now();
+                let Some(hosted) = self.hosted.get_mut(&share).filter(|h| h.ended.is_none()) else { return Vec::new() };
+                match hosted.guest_asks(now, guest, msg) {
+                    Asked::Nothing => Vec::new(),
+                    Asked::Work(work) => {
+                        self.hand_thread_work_over(work);
+                        Vec::new()
+                    }
+                    Asked::Send(proposal) => {
+                        if hosted.mark_by_role(guest, &proposal) {
+                            self.role_work.push(RoleWork::Approve { share: share.clone(), proposal });
+                        }
+                        vec![share]
+                    }
+                }
             }
             Report::Stop { share, guest } => {
                 let may = self.hosted.get(&share).is_some_and(|hosted| hosted.may_stop(guest));
@@ -1219,6 +1266,7 @@ impl Shares {
             shown_after: None,
             proposals_from: 0,
             chat_from: 0,
+            threads_from: 0,
             lost: None,
             role: peer.role,
             role_by: None,
@@ -1349,6 +1397,7 @@ impl Shares {
             engine.forget(found.endpoint);
         }
         hosted.settle_waiting(now, |p| p.guest == guest, ProposalState::Dropped, true);
+        hosted.write_sends_again(now);
         vec![share.to_owned()]
     }
 }
@@ -1371,6 +1420,7 @@ fn publish_all(state: &mut State, ids: impl IntoIterator<Item = String>) {
     for key in queues {
         crate::conversation::queue_changed(state, &key);
     }
+    publish_threads(state);
 }
 
 /// The share ids' changes as events, and a look at whether the engine is still needed.
@@ -1439,8 +1489,9 @@ pub(crate) fn queued_sender(state: &State, session: &str, id: &str, text: &str) 
     if let Some(found) = sender_of(state, session, id, text) {
         return Some(found);
     }
-    let (hosted, proposal) = state.shares.hosted.values().find_map(|hosted| hosted.tickets.get(id).map(|(_, proposal)| (hosted, proposal)))?;
-    let view = &hosted.proposals.iter().find(|p| p.view.id == *proposal)?.view;
+    let proposal_of = |hosted: &'_ Hosted| hosted.tickets.get(id).map(|(_, proposal)| proposal.clone()).or_else(|| hosted.proposal_of_host_ticket(id).map(str::to_owned));
+    let (hosted, proposal) = state.shares.hosted.values().find_map(|hosted| proposal_of(hosted).map(|proposal| (hosted, proposal)))?;
+    let view = &hosted.proposals.iter().find(|p| p.view.id == proposal)?.view;
     // `sent` starts with the plain-text character already, so the queue holds it as it is.
     if hosted.session != session || view.sent != text {
         return None;
@@ -1472,6 +1523,14 @@ pub(crate) fn editor_may_write(state: &State, ticket: &str) -> Result<(), String
 /// The Editor's message with ticket `ticket` became the conversation's row `item`, under the lock that wrote it. The decision is logged
 /// here, so the log holds each message that reached the agent and none that the share took back while it waited.
 pub(crate) fn editor_wrote(state: &mut State, ticket: &str, item: &str) {
+    // The host let this one through, so its decision is in the log since then and lacks only the row.
+    if let Some((id, proposal)) = state.shares.hosted.iter_mut().find_map(|(id, hosted)| hosted.host_wrote(ticket, item).map(|proposal| (id.clone(), proposal))) {
+        if let Some(proposal) = proposal {
+            bind_approval(state, &id, &proposal, item);
+        }
+        changed(state, vec![id]);
+        return;
+    }
     let Some((id, proposal)) = state.shares.hosted.iter_mut().find_map(|(id, hosted)| hosted.tickets.remove(ticket).map(|(_, proposal)| (id.clone(), proposal))) else { return };
     if let Some(hosted) = state.shares.hosted.get_mut(&id) {
         let _ = hosted.finish_approval(&proposal, Ok(Some(item.to_owned())));
@@ -1484,6 +1543,10 @@ pub(crate) fn editor_wrote(state: &mut State, ticket: &str, item: &str) {
 /// the guest's proposal is turned down by `by`, the caller as `caller_decider` reads it, and logged so.
 pub(crate) fn editor_taken_out(state: &mut State, ticket: &str, by: ShareDecider) {
     let now = state.shares.now();
+    if let Some(id) = state.shares.hosted.iter_mut().find_map(|(id, hosted)| hosted.host_did_not_send(ticket, "it was taken out of the queue").then(|| id.clone())) {
+        changed(state, vec![id]);
+        return;
+    }
     let Some((id, proposal)) = state.shares.hosted.iter_mut().find_map(|(id, hosted)| hosted.turn_down_ticket(ticket, now, by.clone()).map(|proposal| (id.clone(), proposal))) else { return };
     ops::log_rejected(state, &id, &proposal);
     changed(state, vec![id]);
@@ -1492,8 +1555,14 @@ pub(crate) fn editor_taken_out(state: &mut State, ticket: &str, by: ShareDecider
 /// The queued write of the Editor's message with ticket `ticket` failed before the message had a row, so the conversation parks it as not
 /// sent (`why`). The guest's proposal reads as not delivered, and the ticket goes with it.
 pub(crate) fn editor_not_sent(state: &mut State, ticket: &str, why: &str) {
-    let Some(id) = state.shares.hosted.iter_mut().find_map(|(id, hosted)| hosted.ticket_not_sent(ticket, why).then(|| id.clone())) else { return };
+    let Some(id) = state.shares.hosted.iter_mut().find_map(|(id, hosted)| (hosted.host_did_not_send(ticket, why) || hosted.ticket_not_sent(ticket, why)).then(|| id.clone())) else { return };
     changed(state, vec![id]);
+}
+
+/// Row `item` of conversation `key` did not reach the agent after all: comment threads it held can be sent again.
+pub(crate) fn message_not_delivered(state: &mut State, key: &ConvKey, item: &str) {
+    let moved: Vec<String> = state.shares.hosted.values_mut().filter(|h| h.is_for(key)).filter_map(|h| h.threads_not_delivered(item).then(|| h.id.clone())).collect();
+    changed(state, moved);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1568,6 +1637,7 @@ pub(crate) fn shutdown(inner: &Arc<Inner>) {
         state.shares.role_tx = None;
         state.shares.documents_tx = None;
         state.shares.tasks_tx = None;
+        state.shares.threads_tx = None;
         state.shares.engine.take()
     };
     if let Some(engine) = engine {
@@ -1581,17 +1651,20 @@ pub(crate) fn start(inner: &Arc<Inner>) {
     let (role_tx, role_rx) = mpsc::channel();
     let (documents_tx, documents_rx) = mpsc::channel();
     let (tasks_tx, tasks_rx) = mpsc::sync_channel(1);
+    let (threads_tx, threads_rx) = mpsc::channel();
     let passes = {
         let mut state = inner.state();
         state.shares.reports = Some(tx);
         state.shares.role_tx = Some(role_tx);
         state.shares.documents_tx = Some(documents_tx);
         state.shares.tasks_tx = Some(tasks_tx);
+        state.shares.threads_tx = Some(threads_tx);
         state.shares.passes.clone()
     };
     start_role_worker(inner, role_rx);
     documents::start_worker(inner, documents_rx);
     tasks::start_worker(inner, tasks_rx);
+    thread_requests::start_worker(inner, threads_rx);
     let reach = Arc::downgrade(inner);
     let spawned = std::thread::Builder::new().name("share-apply".into()).spawn(move || {
         // The timers run on their own deadline, not after every report: a busy share must not rescan them for each frame.
@@ -1790,10 +1863,17 @@ mod tests {
             session_name: "address-form".into(),
             documents: None,
             commands: answers::Commands::default(),
+            threads: Arc::default(),
+            thread_rates: HashMap::new(),
+            sendings: HashMap::new(),
+            host_tickets: BTreeMap::new(),
+            threads_written: VecDeque::new(),
+            threads_moved: Default::default(),
+            cards_moved: false,
         }
     }
 
-    fn lost_guest(id: u8, endpoint: EndpointId, was: ShareGuestState, at: u64) -> Guest {
+    pub(super) fn lost_guest(id: u8, endpoint: EndpointId, was: ShareGuestState, at: u64) -> Guest {
         Guest {
             id,
             name: "Lou".into(),
@@ -1805,6 +1885,7 @@ mod tests {
             shown_after: None,
             proposals_from: 0,
             chat_from: 0,
+            threads_from: 0,
             lost: Some(Lost { was, at }),
             role: ShareRole::Participant,
             role_by: None,
@@ -1883,6 +1964,7 @@ mod tests {
             shown_after: Some(100),
             proposals_from: 0,
             chat_from: 0,
+            threads_from: 0,
             lost: None,
             role: ShareRole::Participant,
             role_by: None,
@@ -2132,7 +2214,7 @@ mod tests {
         assert_eq!((view.code, view.code_off), (None, Some(ShareCodeOff::WrongCode)));
     }
 
-    fn by(name: &str) -> ktrlr_ops::agent::share::ShareDecider {
+    pub(super) fn by(name: &str) -> ktrlr_ops::agent::share::ShareDecider {
         ktrlr_ops::agent::share::ShareDecider { kind: ktrlr_ops::agent::share::ShareDeciderKind::Person, name: name.into() }
     }
 
@@ -2787,7 +2869,7 @@ mod tests {
         let now = shares.now();
         let hosted = shares.hosted.get_mut("sh-1").unwrap();
         hosted.set_role(1, ShareRole::Editor, by("hayden"), Some(by("hayden")), now, "Priya").unwrap();
-        let send = vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::Answer];
+        let send = vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads, Can::Answer];
         assert_eq!(roles_heard(&mut queue), [(Role::Editor, send.clone(), "Priya".to_owned())], "the guest hears Send once, from its own role frame");
         let view = hosted.view(now);
         assert_eq!((view.guests[0].approval_on.clone(), view.editors.unwrap().yes_by.map(|by| by.name)), (None, Some("hayden".to_owned())));
@@ -2811,7 +2893,11 @@ mod tests {
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on, None, "while messages skip approval there is nothing to explain");
 
         assert_eq!(shares.brake(&key, Err(settled("codex is in Auto")), "Priya"), ["sh-1"]);
-        assert_eq!(roles_heard(&mut queue), [(Role::Editor, vec![Can::Propose, Can::Stop, Can::Chat, Can::Typing], "Priya".to_owned())], "the guest hears at once, with no Send");
+        assert_eq!(
+            roles_heard(&mut queue),
+            [(Role::Editor, vec![Can::Propose, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads], "Priya".to_owned())],
+            "the guest hears at once, with no Send"
+        );
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on.as_deref(), Some("approval on: codex is in Auto"), "and the host reads why");
 
         assert_eq!(shares.brake(&key, Err(settled("codex is in Full access")), "Priya"), ["sh-1"], "a new reason changes the host's view");
@@ -2819,7 +2905,7 @@ mod tests {
         assert!(shares.brake(&key, Err(settled("codex is in Full access")), "Priya").is_empty(), "the same again changes nothing");
 
         assert_eq!(shares.brake(&key, Ok(()), "Priya"), ["sh-1"]);
-        assert_eq!(roles_heard(&mut queue), [(Role::Editor, vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing], "Priya".to_owned())]);
+        assert_eq!(roles_heard(&mut queue), [(Role::Editor, vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads], "Priya".to_owned())]);
         assert_eq!(shares.hosted["sh-1"].view(0).guests[0].approval_on, None);
     }
 
@@ -3467,6 +3553,7 @@ mod tests {
         hosted.next_guest = 2;
         let proposals_from = if hides_history { hosted.next_proposal } else { 0 };
         let chat_from = if hides_history { hosted.chat_count } else { 0 };
+        let threads_from = if hides_history { hosted.threads.held().started() } else { 0 };
         hosted.guests.push(Guest {
             id: 2,
             name: "Dana".into(),
@@ -3478,6 +3565,7 @@ mod tests {
             shown_after: Some(200),
             proposals_from,
             chat_from,
+            threads_from,
             lost: None,
             role: ShareRole::Participant,
             role_by: None,

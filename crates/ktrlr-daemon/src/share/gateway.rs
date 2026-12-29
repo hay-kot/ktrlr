@@ -26,7 +26,10 @@ use tokio::time::{Instant, timeout};
 use super::Source;
 use super::documents::{self, Listed, SharedDocuments, list_frames};
 use super::images::{ImageCache, LinkImages, NOT_AVAILABLE, prepare};
+use super::proposals::words_of;
 use super::tasks::{SharedTasks, TaskFrame};
+use super::thread_text;
+use super::threads::{self, SharedThreads};
 
 /// Frames a guest's queue holds. Past it the guest gets a fresh snapshot in place of the backlog.
 pub(crate) const GUEST_QUEUE: usize = 256;
@@ -122,6 +125,12 @@ pub(crate) enum Report {
         share: String,
         room: String,
         taken: bool,
+    },
+    /// A guest's request about a thread: one of the messages that `GuestMsg::thread_request` names.
+    Thread {
+        share: String,
+        guest: u8,
+        msg: GuestMsg,
     },
     /// A paired guest connected and sent its hello. `share` is the one a guest that was welcomed before says it belongs to.
     Hello {
@@ -312,6 +321,12 @@ pub(crate) enum Out {
     Documents(Listed),
     /// Frames about the tasks, which the writer reads when each one's turn comes.
     Tasks(Arc<SharedTasks>, Vec<TaskFrame>),
+    /// The threads on a document from the given one on, which the writer reads when their turn comes.
+    Threads {
+        threads: Arc<SharedThreads>,
+        document: String,
+        sees_from: u64,
+    },
 }
 
 /// A frame whose turn comes next.
@@ -344,6 +359,8 @@ pub(crate) struct Outbox {
     /// that asks and does not read costs no more than its ids.
     documents: mpsc::UnboundedSender<String>,
     documents_waiting: Arc<Mutex<HashSet<String>>>,
+    /// The documents whose threads are queued, so a guest that opens one again and again has one list wait.
+    threads_waiting: Arc<Mutex<HashSet<String>>>,
     last: Option<oneshot::Sender<Option<HostMsg>>>,
     /// The connection, to read the path it takes when a view of the share is made. None for a queue no link sits behind.
     link: Option<LinkHandle>,
@@ -358,6 +375,7 @@ pub(crate) struct Queue {
     queued: Arc<Mutex<HashSet<String>>>,
     pub(crate) documents: mpsc::UnboundedReceiver<String>,
     documents_waiting: Arc<Mutex<HashSet<String>>>,
+    threads_waiting: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Queue {
@@ -367,6 +385,7 @@ impl Queue {
         while self.frames.try_recv().is_ok() {}
         while self.images.try_recv().is_ok() {}
         crate::lock(&self.queued).clear();
+        crate::lock(&self.threads_waiting).clear();
     }
 }
 
@@ -379,8 +398,19 @@ impl Outbox {
         let queued = Arc::<Mutex<HashSet<String>>>::default();
         let (documents, asked) = mpsc::unbounded_channel();
         let documents_waiting = Arc::<Mutex<HashSet<String>>>::default();
-        let outbox = Outbox { frames, behind: behind.clone(), images, queued: queued.clone(), documents, documents_waiting: documents_waiting.clone(), last: Some(last), link: None };
-        (outbox, Queue { frames: rx, last: final_frame, behind, images: images_rx, queued, documents: asked, documents_waiting })
+        let threads_waiting = Arc::<Mutex<HashSet<String>>>::default();
+        let outbox = Outbox {
+            frames,
+            behind: behind.clone(),
+            images,
+            queued: queued.clone(),
+            documents,
+            documents_waiting: documents_waiting.clone(),
+            threads_waiting: threads_waiting.clone(),
+            last: Some(last),
+            link: None,
+        };
+        (outbox, Queue { frames: rx, last: final_frame, behind, images: images_rx, queued, documents: asked, documents_waiting, threads_waiting })
     }
 
     fn queue(&self, out: Out) {
@@ -410,6 +440,13 @@ impl Outbox {
 
     pub(crate) fn push_tasks(&self, tasks: Arc<SharedTasks>, frames: Vec<TaskFrame>) {
         self.queue(Out::Tasks(tasks, frames));
+    }
+
+    /// Has the writer send the threads of `document` from thread `sees_from` on.
+    pub(crate) fn push_threads(&self, threads: Arc<SharedThreads>, document: &str, sees_from: u64) {
+        if crate::lock(&self.threads_waiting).insert(document.to_owned()) {
+            self.queue(Out::Threads { threads, document: document.to_owned(), sees_from });
+        }
     }
 
     /// Has the writer send image `id` after the frames queued so far, once per link. `source` is where its bytes are; none says the host
@@ -497,8 +534,14 @@ fn snapshot_frames(rows: Vec<Row>, status: Status) -> Vec<HostMsg> {
     frames
 }
 
-fn frames_of(out: Out) -> Vec<Due> {
+fn frames_of(out: Out, documents: Option<&SharedDocuments>, threads_waiting: &Mutex<HashSet<String>>) -> Vec<Due> {
     match out {
+        Out::Threads { threads, document, sees_from } => {
+            // Taken off first: a change after this read queues the list again or goes as a frame of its own.
+            crate::lock(threads_waiting).remove(&document);
+            let path = documents.and_then(|documents| documents.path_of(&document));
+            path.map_or_else(Vec::new, |path| threads::frames(&threads, &document, &path, sees_from).into_iter().map(Due::Msg).collect())
+        }
         Out::Msg(msg) => vec![Due::Msg(msg)],
         Out::Snapshot { rows, status } => snapshot_frames(rows, status).into_iter().map(Due::Msg).collect(),
         Out::Documents(listed) => list_frames(&listed).into_iter().map(Due::Msg).collect(),
@@ -572,7 +615,7 @@ async fn write_loop(
                     if let Out::Documents(listed) = &out {
                         listing = Some(listed.clone());
                     }
-                    frames_of(out)
+                    frames_of(out, documents.as_deref(), &queue.threads_waiting)
                 }
                 None => break 'frames,
             },
@@ -596,6 +639,9 @@ async fn write_loop(
             let may_list = || documents.as_ref().zip(listing.as_ref()).is_some_and(|(documents, listing)| documents.may_list(listing));
             if matches!(msg, HostMsg::Documents { .. }) && !may_list() {
                 break;
+            }
+            if !documents.as_ref().is_none_or(|documents| documents.may_send_threads(&msg)) {
+                continue;
             }
             let send = timeout(timing.send_wait, writer.send(&msg));
             tokio::pin!(send);
@@ -701,10 +747,15 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
     let mut budget = Budget::new(timing);
     // Documents have a budget of their own, so a guest that reads many cannot use up what chat and typing need.
     let mut document_budget = Budget::new(timing);
+    let mut thread_budget = Budget::new(timing);
     loop {
         let broke = match reader.recv::<GuestMsg>().await {
             Ok(msg) => {
-                let budget = if matches!(msg, GuestMsg::OpenDocument { .. } | GuestMsg::CloseDocument { .. }) { &mut document_budget } else { &mut budget };
+                let budget = match &msg {
+                    GuestMsg::OpenDocument { .. } | GuestMsg::CloseDocument { .. } => &mut document_budget,
+                    msg if msg.thread_request().is_some() => &mut thread_budget,
+                    _ => &mut budget,
+                };
                 if !budget.take() || msg.validate().is_err() {
                     true
                 } else {
@@ -732,6 +783,15 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
                         }
                         GuestMsg::CloseDocument { id } => {
                             report_in_order(&reports, Report::CloseDocument { share: share.clone(), guest, id }).await;
+                            continue;
+                        }
+                        msg @ (GuestMsg::StartThread { .. }
+                        | GuestMsg::Reply { .. }
+                        | GuestMsg::EditComment { .. }
+                        | GuestMsg::DeleteComment { .. }
+                        | GuestMsg::ResolveThread { .. }
+                        | GuestMsg::SendThreads { .. }) => {
+                            report_in_order(&reports, Report::Thread { share: share.clone(), guest, msg }).await;
                             continue;
                         }
                         GuestMsg::Stop => {
@@ -1003,6 +1063,8 @@ fn code_off_of(error: &PairError) -> ShareCodeOff {
 /// agent never took and the agent's todo list stay with the host. An image goes as its name and type; its bytes follow in an image frame.
 /// The row goes to a guest of share `share`: a sender keeps its guest id only when it sent the message through that same share.
 pub(crate) fn row_of(item: &Item, share: &str) -> Row {
+    let threads = (item.kind == ItemKind::User).then(|| words_of(&item.text).as_deref().map_or_else(|| thread_text::for_guests(&item.text), thread_text::for_guests)).flatten();
+    let text = threads.unwrap_or_else(|| item.text.clone());
     Row {
         id: item.id.clone(),
         kind: match item.kind {
@@ -1013,7 +1075,7 @@ pub(crate) fn row_of(item: &Item, share: &str) -> Row {
             ItemKind::Notice => RowKind::Notice,
             ItemKind::Event => RowKind::Event,
         },
-        text: clip(&item.text, MAX_ROW_TEXT),
+        text: clip(&text, MAX_ROW_TEXT),
         tool: item.tool.as_ref().map(tool_of),
         event: item.event.as_ref().map(|event| RowEvent { kind: word(&event.kind), summary: event.summary.clone(), failed: event.failed }),
         streaming: item.streaming,

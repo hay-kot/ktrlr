@@ -331,6 +331,13 @@ fn create(inner: &Arc<Inner>, input: ShareCreateIn) -> Result<ShareView, RpcErro
             chat_count: 0,
             documents,
             commands: super::answers::Commands::default(),
+            threads: Arc::default(),
+            thread_rates: std::collections::HashMap::new(),
+            sendings: std::collections::HashMap::new(),
+            host_tickets: std::collections::BTreeMap::new(),
+            threads_written: std::collections::VecDeque::new(),
+            threads_moved: std::collections::BTreeSet::new(),
+            cards_moved: false,
         },
     );
     state.shares.look_at_documents(documents::Look::Share(id.clone()));
@@ -652,6 +659,7 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     let room = guest.from_link.clone();
     guest.proposals_from = if history { 0 } else { hosted.next_proposal };
     guest.chat_from = if history { 0 } else { hosted.chat_count };
+    guest.threads_from = if history { 0 } else { hosted.threads.held().started() };
     hosted.working = working(status);
     hosted.link_guest_allowed(room.as_deref());
     hosted.tell_all_to(input.guest);
@@ -711,6 +719,7 @@ fn remove(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError
         engine.forget(guest.endpoint);
     }
     hosted.settle_waiting(now, |p| p.guest == input.guest, ProposalState::Dropped, true);
+    hosted.write_sends_again(now);
     changed(state, vec![id.clone()]);
     state.shares.view(&id).ok_or_else(|| not_found(&id))
 }
@@ -1019,13 +1028,17 @@ fn approve_core(inner: &Arc<Inner>, by: Decide, share: &str, proposal: &str, dig
         let text = hosted.decide_checked(&id, proposal, digest, now, ProposalState::Approved, decided_by)?;
         // An Editor's message is logged when it reaches the agent (`editor_wrote`): until then a lowered role takes it back.
         let through = match straight {
-            None => crate::conversation::LetThrough::Person { share: id.clone(), proposal: proposal.to_owned() },
+            // A send of threads goes under a ticket, which tells when it is written: only then are its threads sent.
+            None => match hosted.ticket_for_approved(proposal) {
+                Some(ticket) => crate::conversation::LetThrough::Yes(ticket),
+                None => crate::conversation::LetThrough::Person { share: id.clone(), proposal: proposal.to_owned() },
+            },
             Some(yes) => {
                 let ticket = hosted.new_ticket(proposal).ok_or_else(|| not_found(&id))?;
                 if yes { crate::conversation::LetThrough::Yes(ticket) } else { crate::conversation::LetThrough::Brake(ticket) }
             }
         };
-        if through.ticket().is_none() {
+        if straight.is_none() {
             log_decision(&mut state, &id, proposal, on_behalf_of.as_deref());
         }
         (text, through)
@@ -1045,7 +1058,7 @@ fn approve_core(inner: &Arc<Inner>, by: Decide, share: &str, proposal: &str, dig
         (Some(hosted), Some(ticket)) if !hosted.holds_ticket(ticket) => sent.map(|_| ()),
         (Some(hosted), Some(ticket)) => {
             hosted.drop_ticket(ticket);
-            failed_to_log = true;
+            failed_to_log = by_role;
             hosted.finish_approval(proposal, sent)
         }
         (None, _) => sent.map(|_| ()),

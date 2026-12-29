@@ -2033,7 +2033,11 @@ async fn on_message(session: &Session, progress: &mut Progress, pending: &mut Op
         | HostMsg::Task { .. }
         | HostMsg::Role { .. }
         | HostMsg::Level { .. }
-        | HostMsg::Answered { .. } => {}
+        | HostMsg::Answered { .. }
+        | HostMsg::Threads { .. }
+        | HostMsg::ThreadChanged { .. }
+        | HostMsg::ThreadGone { .. }
+        | HostMsg::ThreadAnswer { .. } => {}
     }
     None
 }

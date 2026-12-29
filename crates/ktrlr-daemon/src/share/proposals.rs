@@ -71,7 +71,7 @@ fn state_word(state: ProposalState) -> &'static str {
 
 /// Characters that draw nothing or turn the text around them. The same set as `is_invisible` in the app's `sharing/state.rs`: the host's card
 /// and the author line the agent gets must show one name, and the app cannot link this crate (`the_author_name_is_the_one_the_app_shows` holds the two together).
-fn is_invisible(c: char) -> bool {
+pub(super) fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}'
         | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
@@ -188,6 +188,7 @@ impl Hosted {
 
     /// Every allowed guest hears about `proposal`, unless it was let in later and hides history.
     fn tell(&self, proposal: &Proposed) {
+        debug_assert!(proposal.view.threads.is_none(), "a send of threads goes to no guest as a proposal");
         for guest in self.guests.iter().filter(|g| g.state == ShareGuestState::Allowed && g.proposals_from <= proposal.seq) {
             if let Some(out) = &guest.out {
                 out.push(wire_of(&proposal.view, guest.id));
@@ -195,22 +196,42 @@ impl Hosted {
         }
     }
 
+    /// Tells of proposal `at`, which moved: every guest, or for a send of threads its sender alone, in an answer that holds no text. A send can hold
+    /// threads that other guests may not see.
+    pub(super) fn tell_at(&mut self, at: usize) {
+        if self.proposals[at].view.threads.is_some() {
+            let view = self.proposals[at].view.clone();
+            self.tell_sending(&view);
+        } else {
+            self.tell(&self.proposals[at]);
+        }
+    }
+
+    /// Keeps a new proposal and tells of it.
+    pub(super) fn keep_proposal(&mut self, view: ShareProposal) {
+        self.proposals.push(Proposed { view, seq: self.next_proposal, settled: None });
+        self.next_proposal += 1;
+        self.tell_at(self.proposals.len() - 1);
+    }
+
     /// One guest hears where the share stands -- every proposal it may see, the earlier chat and the tasks: when it is let in, when it comes back, and when it gets the conversation again after it fell behind.
     pub(super) fn tell_all_to(&self, guest: u8) {
         let Some(guest) = self.guests.iter().find(|g| g.id == guest && g.state == ShareGuestState::Allowed) else { return };
         let Some(out) = &guest.out else { return };
-        for proposal in self.proposals.iter().filter(|p| p.seq >= guest.proposals_from) {
+        for proposal in self.proposals.iter().filter(|p| p.seq >= guest.proposals_from && p.view.threads.is_none()) {
             out.push(wire_of(&proposal.view, guest.id));
         }
+        self.tell_waiting_sends_to(guest.id);
         let lines = self.chat_since(guest.chat_from);
         if !lines.is_empty() {
             out.push(HostMsg::ChatHistory { lines });
         }
         self.tell_documents_to(&guest.open_documents, out);
+        self.tell_threads_to(guest, out);
         self.tell_tasks_to(out);
     }
 
-    fn waiting_of(&self, guest: u8) -> usize {
+    pub(super) fn waiting_of(&self, guest: u8) -> usize {
         self.proposals.iter().filter(|p| p.view.guest == guest && p.view.state == ProposalState::Waiting).count()
     }
 
@@ -253,11 +274,9 @@ impl Hosted {
             by_role: false,
             declined: None,
             not_sent: None,
+            threads: None,
         };
-        let proposed = Proposed { view, seq: self.next_proposal, settled: None };
-        self.next_proposal += 1;
-        self.tell(&proposed);
-        self.proposals.push(proposed);
+        self.keep_proposal(view);
         true
     }
 
@@ -287,6 +306,7 @@ impl Hosted {
             by_role: false,
             declined: None,
             not_sent: None,
+            threads: None,
         };
         self.tell_author(guest, wire_of(&view, guest));
     }
@@ -309,7 +329,7 @@ impl Hosted {
             proposal.settled = Some(settled);
             moved = true;
             if announce {
-                self.tell(&self.proposals[at]);
+                self.tell_at(at);
             }
         }
         if moved {
@@ -332,7 +352,7 @@ impl Hosted {
             back.view.decided_by = None;
             back.view.decided_at = None;
             back.view.not_sent = None;
-            self.tell(&self.proposals[at]);
+            self.tell_at(at);
         }
         self.queue_moved |= !taken.is_empty();
         !taken.is_empty()
@@ -352,7 +372,7 @@ impl Hosted {
         view.not_sent = None;
         view.decided_by = Some(by);
         view.decided_at = Some(now);
-        self.tell(&self.proposals[at]);
+        self.tell_at(at);
         Some(proposal)
     }
 
@@ -363,7 +383,7 @@ impl Hosted {
         let Some((_, proposal)) = self.tickets.remove(ticket) else { return false };
         if let Some(at) = self.proposals.iter().position(|p| p.view.id == proposal && p.view.state == ProposalState::Approved && p.view.item.is_none()) {
             self.proposals[at].view.not_sent = Some(why.to_owned());
-            self.tell(&self.proposals[at]);
+            self.tell_at(at);
         }
         true
     }
@@ -371,6 +391,11 @@ impl Hosted {
     /// A guest takes back one of its own waiting proposals.
     pub(super) fn withdraw(&mut self, now: u64, guest: u8, id: &str) -> bool {
         self.guests.iter().any(|g| g.id == guest && g.state == ShareGuestState::Allowed) && self.settle_waiting(now, |p| p.guest == guest && p.id == id, ProposalState::Withdrawn, true)
+    }
+
+    /// Drops waiting proposal `id` and tells of it.
+    pub(super) fn drop_waiting(&mut self, now: u64, id: &str) {
+        self.settle_waiting(now, |p| p.id == id, ProposalState::Dropped, true);
     }
 
     fn next_settled(&self) -> u64 {
@@ -435,7 +460,7 @@ impl Hosted {
         view.decided_by = Some(by);
         view.decided_at = Some(now);
         let sent = view.sent.clone();
-        self.tell(&self.proposals[at]);
+        self.tell_at(at);
         self.trim_decided();
         Ok(sent)
     }
@@ -480,7 +505,7 @@ impl Hosted {
                     && let Some(item) = item
                 {
                     self.proposals[at].view.item = Some(item);
-                    self.tell(&self.proposals[at]);
+                    self.tell_at(at);
                 }
                 Ok(())
             }
@@ -489,7 +514,7 @@ impl Hosted {
                     proposal.view.not_sent = Some(error.message.clone());
                 }
                 if let Some(at) = self.proposals.iter().position(|p| p.view.id == id && p.view.not_sent.is_some()) {
-                    self.tell(&self.proposals[at]);
+                    self.tell_at(at);
                 }
                 Err(RpcError::new(error.data.kind, format!("proposal {id} is approved, but sending it failed and it may not have reached the agent: {}", error.message))
                     .hint("it is not sent again; ask the guest to propose it again if the agent did not get it"))

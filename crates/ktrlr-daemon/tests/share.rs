@@ -16,7 +16,7 @@ use core_client::watch::Change;
 use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, Terminals};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
-use share::wire::{Can, EndReason, GuestMsg, HostMsg, NoDocument, PROTOCOL_VERSION, Row, RowKind, SharePart};
+use share::wire::{Can, EndReason, GuestMsg, HostMsg, NoDocument, PROTOCOL_VERSION, Row, RowKind, SharePart, ThreadRefused};
 use share::{Code, EndpointConfig, Link, LinkError, Mailbox, ShareEndpoint, WsMailbox, pairing};
 use share_mailbox::{MailboxConfig, MailboxServer, RateKey, RateLimit, websocket_builder};
 use test_support::wait_for;
@@ -4273,7 +4273,7 @@ fn a_raw_guest_made_a_viewer_live_hears_what_waits_dropped_and_its_next_proposal
 
     conn.call("share.role", json!({"share": share, "guest": gid, "role": "participant"})).unwrap();
     let heard = guest.heard_until(|m| matches!(m, HostMsg::Role { role: share::wire::Role::Participant, .. }));
-    assert!(matches!(heard.last(), Some(HostMsg::Role { can, .. }) if *can == [share::wire::Can::Propose, share::wire::Can::Chat, share::wire::Can::Typing]), "{heard:?}");
+    assert!(matches!(heard.last(), Some(HostMsg::Role { can, .. }) if *can == [share::wire::Can::Propose, share::wire::Can::Chat, share::wire::Can::Typing, share::wire::Can::Comment]), "{heard:?}");
     waiting_proposal(&mut conn, &share, &mut guest, "p3");
     let log = conn.call("share.decisions", json!({"share": share})).unwrap();
     assert!(log["decisions"].as_array().unwrap().is_empty(), "a dropped proposal is no decision: {log}");
@@ -4306,7 +4306,15 @@ fn a_code_and_a_link_never_carry_editor_and_share_role_makes_one_whose_messages_
     let Some(HostMsg::Role { can, .. }) = heard.last() else { unreachable!() };
     assert_eq!(
         *can,
-        [share::wire::Can::Propose, share::wire::Can::Stop, share::wire::Can::Chat, share::wire::Can::Typing, share::wire::Can::Answer],
+        [
+            share::wire::Can::Propose,
+            share::wire::Can::Stop,
+            share::wire::Can::Chat,
+            share::wire::Can::Typing,
+            share::wire::Can::Comment,
+            share::wire::Can::SendThreads,
+            share::wire::Can::Answer
+        ],
         "claude is not a mode in which the agent asks, so Send stays off; a person made the Editor, so it answers the agent"
     );
 
@@ -4368,7 +4376,7 @@ fn only_a_person_says_yes_and_then_an_editors_message_goes_straight_to_claude() 
 fn a_guest_made_a_viewer_live_sees_its_role_and_a_note_and_can_no_longer_propose() {
     let mut p = joined_pair("Alex Kim");
     let (gid, live) = p.live("Alex Kim");
-    assert_eq!((live["role"].as_str(), live["can"].clone()), (Some("participant"), json!(["propose", "chat", "typing"])), "{live}");
+    assert_eq!((live["role"].as_str(), live["can"].clone()), (Some("participant"), json!(["propose", "chat", "typing", "comment"])), "{live}");
     let id = p.propose("one");
     p.host_sees(&id, "waiting");
 
@@ -4382,7 +4390,7 @@ fn a_guest_made_a_viewer_live_sees_its_role_and_a_note_and_can_no_longer_propose
     assert_eq!((kind(&refused), refused["message"].as_str()), ("conflict", Some("you can only read this share")), "{refused}");
 
     p.hconn.call("share.role", json!({"share": p.share, "guest": gid, "role": "participant"})).unwrap();
-    let back = joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "participant" && v["can"] == json!(["propose", "chat", "typing"]));
+    let back = joined_until(&mut p.gconn, &p.joined, |v| v["role"] == "participant" && v["can"] == json!(["propose", "chat", "typing", "comment"]));
     let id = p.propose("three");
     p.host_sees(&id, "waiting");
 
@@ -5210,6 +5218,89 @@ fn a_document_over_the_limit_or_past_a_frame_says_too_big_and_one_that_is_no_tex
     assert_eq!(guest.open(&list["wide.md"]), no_text(NoDocument::TooBig));
     assert_eq!(guest.open(&list["bytes.md"]), no_text(NoDocument::Unreadable));
     assert_eq!(guest.open(&list["plans/a.md"]).1, None, "the link stays");
+}
+
+impl Guest {
+    /// What the host answers request `msg`, and everything heard before it.
+    fn asks(&mut self, msg: GuestMsg) -> (Option<ThreadRefused>, Vec<HostMsg>) {
+        let asked = msg.thread_request().expect("a request about a thread").to_owned();
+        self.send(msg);
+        let mut heard = self.heard_until(|m| matches!(m, HostMsg::ThreadAnswer { req, .. } if *req == asked));
+        let Some(HostMsg::ThreadAnswer { why, .. }) = heard.pop() else { unreachable!() };
+        (why, heard)
+    }
+
+    fn threads_of(&mut self, id: &str) -> Vec<share::wire::Thread> {
+        self.send(GuestMsg::OpenDocument { id: id.to_owned() });
+        let heard = self.heard_until(|m| matches!(m, HostMsg::Threads { document, .. } if document == id));
+        let Some(HostMsg::Threads { threads, .. }) = heard.into_iter().last() else { unreachable!() };
+        threads
+    }
+
+    fn changed_thread(&mut self) -> (share::wire::ThreadHead, Option<share::wire::ThreadComment>) {
+        let heard = self.heard_until(|m| matches!(m, HostMsg::ThreadChanged { .. }));
+        let Some(HostMsg::ThreadChanged { head, comment, .. }) = heard.into_iter().last() else { unreachable!() };
+        (head, comment)
+    }
+}
+
+fn start_thread(document: &str, quote: &str) -> GuestMsg {
+    GuestMsg::StartThread { req: "r-start".into(), document: document.to_owned(), quote: quote.to_owned(), line: 1, text: "Is this right?".into() }
+}
+
+#[test]
+fn a_guests_thread_reaches_every_guest_at_once_and_goes_outdated_with_the_file() {
+    let mut s = DocumentShare::start();
+    let share = s.create(Some(true));
+    let (mut alex, alex_id) = s.let_in(&share, "Alex Kim");
+    let id = alex.list_until(|l| l.contains_key("plans/a.md"))["plans/a.md"].clone();
+    let link = s.conn.call("share.invite", json!({"share": share["id"]})).unwrap();
+    let (mut sam, _) = s.let_in(&link, "Sam");
+    sam.list_until(|l| l.contains_key("plans/a.md"));
+    assert!(alex.threads_of(&id).is_empty() && sam.threads_of(&id).is_empty());
+
+    assert_eq!(alex.asks(start_thread(&id, "Plan A")).0, None);
+    let (head, comment) = sam.changed_thread();
+    let comment = comment.expect("the first comment");
+    assert_eq!((head.quote.as_str(), head.by.guest, head.by.name.as_str()), ("Plan A", Some(share::wire::GuestId(alex_id)), "Alex Kim"), "the name is the connection's");
+    assert_eq!((comment.text.as_str(), comment.by.agent), ("Is this right?", false));
+
+    let (why, _) = sam.asks(GuestMsg::EditComment { req: "r-1".into(), thread: head.id.clone(), comment: comment.id.clone(), text: "Mine".into() });
+    assert_eq!(why, Some(ThreadRefused::NotAllowed));
+    let (why, _) = sam.asks(GuestMsg::ResolveThread { req: "r-2".into(), thread: head.id.clone(), resolved: true });
+    assert_eq!(why, Some(ThreadRefused::NotAllowed), "only the one who started it, or the host");
+    let (why, _) = sam.asks(GuestMsg::SendThreads { req: "r-3".into(), document: id.clone(), seen: u64::MAX });
+    assert_eq!(why, Some(ThreadRefused::NotAllowed), "a Participant sends nothing to the agent");
+
+    s.write("plans/a.md", "# Something else entirely\n");
+    s.look();
+    let outdated = sam.heard_until(|m| matches!(m, HostMsg::ThreadChanged { head, .. } if head.outdated));
+    assert!(!outdated.is_empty());
+}
+
+#[test]
+fn a_hostile_guest_gets_no_thread_onto_what_it_may_not_read_and_a_bad_id_ends_its_link() {
+    let mut s = DocumentShare::start();
+    std::fs::write(s.host.dir.path().join("secret.md"), "# Secret\n").unwrap();
+    let share = s.create(Some(true));
+    let (mut guest, _) = s.let_in(&share, "Alex Kim");
+    let id = guest.list_until(|l| l.contains_key("plans/a.md"))["plans/a.md"].clone();
+    assert_eq!(guest.asks(start_thread(&id, "Plan A")).0, Some(ThreadRefused::Gone), "it did not open the document");
+    guest.threads_of(&id);
+    assert_eq!(guest.asks(start_thread("d-none", "Plan A")).0, Some(ThreadRefused::Gone));
+    assert_eq!(guest.asks(start_thread(&id, "words that are not there")).0, Some(ThreadRefused::DocumentChanged));
+
+    // The document is swapped for a link out of the project before the host looks again.
+    let path = s.folder.join("plans/a.md");
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(s.host.dir.path().join("secret.md"), &path).unwrap();
+    assert!(matches!(guest.asks(start_thread(&id, "Secret")).0, Some(ThreadRefused::Gone | ThreadRefused::Other)));
+
+    let long = GuestMsg::Reply { req: "r-9".into(), thread: "aaaa".into(), text: "x".repeat(share::wire::MAX_THREAD_TEXT_BYTES + 1) };
+    assert_eq!(guest.asks(long).0, Some(ThreadRefused::Gone), "a thread that is not there says so first");
+    guest.send_raw(br#"{"type":"reply","req":"r-10","thread":"../../secret","text":"x"}"#);
+    let heard = guest.heard_to_the_end();
+    assert!(matches!(heard.last(), Some(HostMsg::Ended { reason: EndReason::Other, .. })), "{heard:?}");
 }
 
 #[test]

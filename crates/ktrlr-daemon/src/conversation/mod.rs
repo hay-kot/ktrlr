@@ -3660,6 +3660,7 @@ fn deliver_message(inner: &Arc<Inner>, key: &ConvKey, id: &str, stdin: &Input, t
     let unsent = state.conversations.by_key.get(key).and_then(|c| c.not_sent.iter().find(|item| item.id == id)).cloned();
     if let Some(item) = &unsent {
         publish_item(&mut state, key, item);
+        crate::share::message_not_delivered(&mut state, key, id);
     }
     let ends = ended.is_some();
     if let Some(process) = ended {

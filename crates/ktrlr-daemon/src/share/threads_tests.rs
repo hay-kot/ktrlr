@@ -1,0 +1,175 @@
+use super::*;
+
+const PATH: &str = "plans/address-form.md";
+const TEXT: &str = "# Address form\n\nStreet and number are one field.\n\nThe postcode is checked.\n";
+
+fn guest(id: u8) -> Who {
+    Who { by: Author::Guest { id, name: format!("Guest {id}") }, sees_from: 0 }
+}
+
+fn host() -> Who {
+    Who { by: Author::Host { name: "Priya".into() }, sees_from: 0 }
+}
+
+fn agent() -> Who {
+    Who { by: Author::Agent { name: "claude".into() }, sees_from: 0 }
+}
+
+fn started(threads: &mut Threads, who: &Who, id: &str) {
+    threads.start(who, id.into(), PATH, place(TEXT, "one field", 3).unwrap(), "Split this?", 1_000).unwrap();
+}
+
+fn send(threads: &Threads, seen: u64) -> Result<Sending, ThreadRefused> {
+    let none = HashSet::new();
+    threads.to_send(&Named { path: PATH, file: None }, seen, &Scope { sees_from: 0, takes: &|_| true, under_way: &none })
+}
+
+fn why(result: Result<Change, ThreadRefused>) -> Option<ThreadRefused> {
+    result.err()
+}
+
+#[test]
+fn only_the_author_edits_and_only_the_author_or_the_hosts_side_deletes() {
+    let mut threads = Threads::default();
+    started(&mut threads, &guest(1), "aaaa");
+    threads.reply(&host(), "aaaa", "From the host", 1_001).unwrap();
+    threads.reply(&agent(), "aaaa", "From the agent", 1_002).unwrap();
+    for (who, comment) in [(guest(2), "c1"), (host(), "c1"), (agent(), "c1"), (guest(1), "c2"), (agent(), "c2"), (guest(1), "c3"), (host(), "c3")] {
+        assert_eq!(why(threads.edit(&who, "aaaa", comment, "Other words", 1_003)), Some(ThreadRefused::NotAllowed), "{who:?} on {comment}");
+    }
+    for (who, comment) in [(guest(2), "c1"), (guest(1), "c2"), (guest(1), "c3")] {
+        assert_eq!(why(threads.delete(&who, "aaaa", comment, 1_003)), Some(ThreadRefused::NotAllowed), "{who:?} on {comment}");
+    }
+    let (_, Some(edited)) = threads.edit(&guest(1), "aaaa", "c1", "Split it.", 1_004).unwrap().now.unwrap() else { panic!("the comment") };
+    assert!(edited.edited && edited.text == "Split it.");
+    threads.delete(&agent(), "aaaa", "c2", 1_005).unwrap();
+    threads.delete(&host(), "aaaa", "c3", 1_006).unwrap();
+    assert_eq!(threads.list(PATH, 0).0[0].comments.len(), 1);
+}
+
+#[test]
+fn a_guest_resolves_and_reopens_only_what_it_started_and_the_hosts_side_any() {
+    let mut threads = Threads::default();
+    started(&mut threads, &guest(1), "aaaa");
+    assert_eq!(why(threads.resolve(&guest(2), "aaaa", true, 1_001)), Some(ThreadRefused::NotAllowed));
+    for who in [guest(1), host(), agent()] {
+        for resolved in [true, false] {
+            let (head, _) = threads.resolve(&who, "aaaa", resolved, 1_002).unwrap().now.unwrap();
+            assert_eq!(head.resolved_by.is_some(), resolved);
+        }
+    }
+    threads.resolve(&host(), "aaaa", true, 1_003).unwrap();
+    let (head, _) = threads.reply(&guest(2), "aaaa", "One more", 1_004).unwrap().now.unwrap();
+    assert!(head.resolved_by.is_some(), "a reply does not reopen");
+}
+
+#[test]
+fn a_first_comment_stays_as_deleted_while_others_follow_and_an_empty_thread_goes() {
+    let mut threads = Threads::default();
+    started(&mut threads, &guest(1), "aaaa");
+    threads.reply(&guest(2), "aaaa", "Yes", 1_001).unwrap();
+    let (_, Some(comment)) = threads.delete(&guest(1), "aaaa", "c1", 1_002).unwrap().now.unwrap() else { panic!("the comment") };
+    assert!(comment.deleted && comment.text.is_empty(), "its words are gone");
+    assert_eq!(why(threads.edit(&guest(1), "aaaa", "c1", "Back", 1_003)), Some(ThreadRefused::Gone));
+    assert!(threads.delete(&guest(2), "aaaa", "c2", 1_004).unwrap().now.is_none());
+    assert!(threads.list(PATH, 0).0.is_empty() && !threads.knows("aaaa"));
+}
+
+#[test]
+fn a_guest_that_came_late_gets_gone_for_an_older_thread_and_no_sign_of_it() {
+    let mut threads = Threads::default();
+    started(&mut threads, &guest(1), "aaaa");
+    let late = Who { sees_from: threads.started(), ..guest(2) };
+    let gone = Some(ThreadRefused::Gone);
+    let long = "x".repeat(::share::wire::MAX_THREAD_TEXT_BYTES + 1);
+    assert_eq!(why(threads.reply(&late, "aaaa", "Hi", 1_001)), gone);
+    assert_eq!(why(threads.reply(&late, "aaaa", &long, 1_001)), gone, "not even that the text is too long");
+    assert_eq!(why(threads.edit(&late, "aaaa", "c1", "Hi", 1_001)), gone);
+    assert_eq!(why(threads.delete(&late, "aaaa", "c1", 1_001)), gone);
+    assert_eq!(why(threads.resolve(&late, "aaaa", true, 1_001)), gone);
+    assert_eq!(threads.path_of(&late, "aaaa"), Err(ThreadRefused::Gone));
+    let shared = SharedThreads(Mutex::new(threads));
+    let frames = frames(&shared, "d-1", PATH, late.sees_from);
+    assert_eq!(frames, [HostMsg::Threads { document: "d-1".into(), revision: 0, from: 0, total: 0, threads: Vec::new() }], "the counts and the revision tell nothing");
+}
+
+#[test]
+fn a_guests_room_depends_on_what_it_wrote_itself() {
+    let mut threads = Threads::default();
+    let start = |threads: &mut Threads, who: &Who, n: usize| threads.start(who, format!("t{n}"), PATH, Place { quote: "q".into(), line: 1 }, "x", 1_000).map(|_| ());
+    (0..GUEST_ROOM.threads).for_each(|n| start(&mut threads, &guest(1), n).unwrap());
+    assert_eq!(start(&mut threads, &guest(1), 900), Err(ThreadRefused::TooMany));
+    start(&mut threads, &guest(2), 901).unwrap();
+    (0..LATER_ROOM.threads).for_each(|n| start(&mut threads, &guest(FULL_ROOMS + 1), 1_000 + n).unwrap());
+    assert_eq!(start(&mut threads, &guest(FULL_ROOMS + 1), 902), Err(ThreadRefused::TooMany));
+    start(&mut threads, &host(), 903).unwrap();
+
+    let words = "x".repeat(::share::wire::MAX_THREAD_TEXT_BYTES);
+    let kept = (0..200).take_while(|n| threads.reply(&guest(3), &format!("t{n}"), &words, 1_000).is_ok()).count();
+    assert!(kept * words.len() <= GUEST_ROOM.bytes && (kept + 1) * (words.len() + COST) > GUEST_ROOM.bytes, "{kept}");
+}
+
+#[test]
+fn a_thread_never_outgrows_its_frame() {
+    let mut threads = Threads::default();
+    started(&mut threads, &host(), "aaaa");
+    let words = "x".repeat(::share::wire::MAX_THREAD_TEXT_BYTES);
+    let refused = (1..=8).flat_map(|id| (0..40).map(move |_| guest(id))).find_map(|who| threads.reply(&who, "aaaa", &words, 1_001).err());
+    assert_eq!(refused, Some(ThreadRefused::TooMany));
+    let shared = SharedThreads(Mutex::new(threads));
+    assert!(frames(&shared, "d-1", PATH, 0).iter().all(|frame| serde_json::to_vec(frame).unwrap().len() <= ::share::MAX_FRAME as usize));
+}
+
+#[test]
+fn a_thread_moves_with_its_passage_and_is_outdated_without_it() {
+    let mut threads = Threads::default();
+    started(&mut threads, &guest(1), "aaaa");
+    assert!(threads.place_again(PATH, TEXT, 1_001).is_empty(), "nothing moved");
+    let moved = threads.place_again(PATH, &format!("New first line\n\n{TEXT}"), 1_002);
+    assert_eq!(moved[0].now.as_ref().map(|(head, _)| (head.line, head.outdated)), Some((5, false)));
+    let moved = threads.place_again(PATH, "Something else\n", 1_003);
+    assert_eq!(moved[0].now.as_ref().map(|(head, _)| (head.line, head.outdated)), Some((5, true)));
+    assert_eq!(threads.place_again(PATH, TEXT, 1_004)[0].now.as_ref().map(|(head, _)| head.outdated), Some(false), "the passage is back");
+    threads.moved("plans", "done/plans");
+    assert_eq!(threads.list("done/plans/address-form.md", 0).0.len(), 1);
+    threads.moved("done/plan", "elsewhere");
+    assert_eq!(threads.list("done/plans/address-form.md", 0).0.len(), 1, "a folder with a longer name is another folder");
+}
+
+#[test]
+fn a_send_holds_open_threads_with_news_from_people_once() {
+    let mut threads = Threads::default();
+    for id in ["aaaa", "bbbb", "cccc"] {
+        started(&mut threads, &guest(1), id);
+    }
+    threads.resolve(&host(), "bbbb", true, 1_001).unwrap();
+    let seen = threads.list(PATH, 0).1;
+    threads.reply(&guest(2), "cccc", "Written after the sender looked", 1_010).unwrap();
+    let sending = send(&threads, seen).unwrap();
+    assert_eq!(sending.ids().collect::<Vec<_>>(), ["aaaa"]);
+    assert!(threads.sent(&sending, true, 1_020).iter().all(|change| change.now.as_ref().is_some_and(|(head, _)| head.sent)));
+    assert_eq!(send(&threads, seen), Err(ThreadRefused::NothingNew));
+    threads.reply(&agent(), "aaaa", "Done", 1_021).unwrap();
+    assert_eq!(send(&threads, u64::MAX).unwrap().ids().collect::<Vec<_>>(), ["cccc"], "the agent's own answer is no news to it");
+    threads.sent(&sending, false, 1_022);
+    assert_eq!(send(&threads, u64::MAX).unwrap().count(), 2, "one that was not delivered can be sent again");
+    threads.edit(&guest(1), "cccc", "c1", "Other words", 1_023).unwrap();
+    assert!(send(&threads, u64::MAX).unwrap().text.contains("Other words"));
+}
+
+#[test]
+fn a_send_leaves_out_a_thread_with_words_of_a_guest_whose_words_may_not_go() {
+    let mut threads = Threads::default();
+    started(&mut threads, &guest(1), "aaaa");
+    started(&mut threads, &guest(2), "bbbb");
+    threads.reply(&guest(3), "aaaa", "Hi", 1_001).unwrap();
+    let none = HashSet::new();
+    let scope = Scope { sees_from: 0, takes: &|id| id != 3, under_way: &none };
+    let named = Named { path: PATH, file: None };
+    let sending = threads.to_send(&named, u64::MAX, &scope).unwrap();
+    assert_eq!(sending.ids().collect::<Vec<_>>(), ["bbbb"]);
+    let not_two = Scope { sees_from: 0, takes: &|id| id == 1, under_way: &none };
+    assert!(!threads.still_holds(&sending, &not_two) && threads.write_again(&sending, &named, false, &not_two).is_none());
+    threads.delete(&guest(2), "bbbb", "c1", 1_002).unwrap();
+    assert!(!threads.still_holds(&sending, &scope));
+}

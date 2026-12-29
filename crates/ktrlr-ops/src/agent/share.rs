@@ -684,6 +684,17 @@ pub struct ShareProposal {
     /// Why an approved message did not reach the agent. The proposal stays approved and is not sent again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_sent: Option<String>,
+    /// Set when this is an Editor's send of comment threads: the daemon wrote `text` from the threads, and writes it again while it waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads: Option<ShareProposalThreads>,
+}
+
+/// The threads an Editor asked to send to the agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShareProposalThreads {
+    /// The document they are on, as its path in the Drive project.
+    pub path: String,
+    pub count: usize,
 }
 
 /// One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.

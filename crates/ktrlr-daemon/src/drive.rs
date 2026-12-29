@@ -672,6 +672,9 @@ fn announce(inner: &Inner, project: Option<String>, paths: Vec<String>, moves: &
     inner.drive_index.queue(project.as_deref().and_then(|id| id.strip_prefix(&format!("{LOCAL}/drive/"))));
     crate::drive_tags::follow_changes(inner, project.as_deref(), &paths, moves);
     let mut data = json!({ "machine": LOCAL, "project": project, "paths": paths });
+    if let Some(project) = project.as_deref().and_then(|id| id.strip_prefix(&format!("{LOCAL}/drive/"))) {
+        moves.iter().for_each(|(from, to)| crate::share::document_moved(inner, project, from, to));
+    }
     if !moves.is_empty() {
         data["moves"] = moves.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
     }

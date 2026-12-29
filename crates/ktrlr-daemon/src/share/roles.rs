@@ -75,9 +75,9 @@ pub(crate) fn asks_before_changes(program: &str, mode: &str) -> bool {
 pub(super) fn can_of(role: ShareRole, straight: bool) -> Vec<Can> {
     match role {
         ShareRole::Viewer => Vec::new(),
-        ShareRole::Participant => vec![Can::Propose, Can::Chat, Can::Typing],
-        ShareRole::Editor if straight => vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing],
-        ShareRole::Editor => vec![Can::Propose, Can::Stop, Can::Chat, Can::Typing],
+        ShareRole::Participant => vec![Can::Propose, Can::Chat, Can::Typing, Can::Comment],
+        ShareRole::Editor if straight => vec![Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads],
+        ShareRole::Editor => vec![Can::Propose, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads],
     }
 }
 
@@ -107,6 +107,8 @@ pub(super) fn can_word(can: Can) -> &'static str {
         Can::Chat => "chat",
         Can::Typing => "typing",
         Can::Answer => "answer",
+        Can::Comment => "comment",
+        Can::SendThreads => "send_threads",
         Can::Other => "other",
     }
 }
@@ -165,9 +167,14 @@ impl Hosted {
 
     /// Takes the mark off proposal `id` when it still waits, and keeps why: it is an ordinary card now. Answers whether the proposal changed.
     pub(super) fn decline_by_role(&mut self, id: &str, why: String) -> bool {
-        let Some(proposal) = self.proposals.iter_mut().find(|p| p.view.id == id && p.view.state == ProposalState::Waiting && p.view.by_role) else { return false };
-        proposal.view.by_role = false;
-        proposal.view.declined = Some(why);
+        let Some(at) = self.proposals.iter().position(|p| p.view.id == id && p.view.state == ProposalState::Waiting && p.view.by_role) else { return false };
+        let view = &mut self.proposals[at].view;
+        view.by_role = false;
+        view.declined = Some(why);
+        // Its sender was not told that it waits while it was on its way.
+        if view.threads.is_some() {
+            self.tell_at(at);
+        }
         true
     }
 
@@ -231,21 +238,32 @@ impl Hosted {
     }
 
     pub(super) fn holds_ticket(&self, ticket: &str) -> bool {
-        self.tickets.contains_key(ticket)
+        self.tickets.contains_key(ticket) || self.has_host_ticket(ticket)
     }
 
     pub(super) fn drop_ticket(&mut self, ticket: &str) {
         self.tickets.remove(ticket);
+        self.drop_host_ticket(ticket);
     }
 
     /// None when `ticket` is not this share's.
     pub(super) fn ticket_holds(&self, ticket: &str) -> Option<Result<(), String>> {
-        let (guest, _) = self.tickets.get(ticket)?;
+        // The host let this one through itself, so no guest's role and no switch takes it back.
+        if self.has_host_ticket(ticket) {
+            return Some(Ok(()));
+        }
+        let (guest, proposal) = self.tickets.get(ticket)?;
         if self.ended.is_some() {
             return Some(Err("the share has ended".to_owned()));
         }
         let editor = self.guests.iter().any(|g| g.id == *guest && g.state == ShareGuestState::Allowed && g.role == ShareRole::Editor);
-        Some(if editor { Ok(()) } else { Err("the guest is no longer an Editor".to_owned()) })
+        Some(if !editor {
+            Err("the guest is no longer an Editor".to_owned())
+        } else if !self.sending_holds(proposal) {
+            Err("a comment in it can no longer be sent".to_owned())
+        } else {
+            Ok(())
+        })
     }
 
     /// Sets the role of guest `guest` and tells it. The caller holds the state lock, so a proposal that arrives after this is judged by
@@ -290,6 +308,7 @@ impl Hosted {
             found.typing_until = None;
         }
         self.tell_editors_if_flipped(was, host, Some(guest));
+        self.write_sends_again(now);
         self.typing_changed(now);
         Ok(())
     }
@@ -303,14 +322,14 @@ mod tests {
     fn a_viewer_can_do_nothing_and_a_participant_can_propose_and_type() {
         for holds in [false, true] {
             assert!(can_of(ShareRole::Viewer, holds).is_empty());
-            assert_eq!(can_of(ShareRole::Participant, holds), [Can::Propose, Can::Chat, Can::Typing]);
+            assert_eq!(can_of(ShareRole::Participant, holds), [Can::Propose, Can::Chat, Can::Typing, Can::Comment]);
         }
     }
 
     #[test]
     fn an_editor_can_send_only_while_its_messages_go_straight_and_can_always_stop() {
-        assert_eq!(can_of(ShareRole::Editor, true), [Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing]);
-        assert_eq!(can_of(ShareRole::Editor, false), [Can::Propose, Can::Stop, Can::Chat, Can::Typing]);
+        assert_eq!(can_of(ShareRole::Editor, true), [Can::Propose, Can::Send, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads]);
+        assert_eq!(can_of(ShareRole::Editor, false), [Can::Propose, Can::Stop, Can::Chat, Can::Typing, Can::Comment, Can::SendThreads]);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! nearest the old place, whole words first; with no match the thread is outdated and keeps its old lines, and every
 //! later push searches for it again.
 //!
-//! It is in this crate because the ktrl daemon places the threads of a live share by the same rule (`find_passage`).
+//! It is in this crate because the ktrl daemon places the threads of a live share by the same rule (`Passages`).
 //!
 //! Lines are 1-based and count the front matter, as the reader numbers them. A final line without a newline counts.
 
@@ -70,23 +70,51 @@ pub struct Passage {
     pub text: String,
 }
 
-/// Finds `quote`, rendered text, in Markdown source, nearest line `hint`. A quote across a link is found too: where the link points is no
-/// part of what a reader selects.
-pub fn find_passage(source: &str, quote: &str, hint: u32) -> Option<Passage> {
-    let quote = normalize_quote(quote);
-    [false, true].into_iter().find_map(|without_targets| {
+/// The words of a Markdown document, to find quotes in.
+pub struct Passages<'a> {
+    source: &'a str,
+    plain: Words,
+    /// Read when a quote is not in `plain`: the words without where the links point.
+    without_targets: std::cell::OnceCell<Words>,
+}
+
+struct Words {
+    normalized: Normalized,
+    kept: Vec<(char, u32)>,
+    /// For each byte of the normalized text, the character of `kept` it came from.
+    from: Vec<usize>,
+}
+
+impl<'a> Passages<'a> {
+    pub fn new(source: &'a str) -> Self {
+        Passages { source, plain: Words::new(source, false), without_targets: std::cell::OnceCell::new() }
+    }
+
+    /// Finds `quote`, rendered text, nearest line `hint`. A quote across a link is found too: where the link points is no part of what a
+    /// reader selects.
+    pub fn find(&self, quote: &str, hint: u32) -> Option<Passage> {
+        let quote = normalize_quote(quote);
+        self.plain.find(&quote, hint).or_else(|| self.without_targets.get_or_init(|| Words::new(self.source, true)).find(&quote, hint))
+    }
+}
+
+impl Words {
+    fn new(source: &str, without_targets: bool) -> Self {
         let kept = kept_chars(source, without_targets);
         let mut normalized = Normalized { text: String::new(), line_of: Vec::new() };
-        // For each byte of the normalized text, the character of `kept` it came from.
         let mut from = Vec::new();
         for (at, (c, line)) in kept.iter().enumerate() {
             append_normalized(&mut normalized.text, c.encode_utf8(&mut [0; 4]), Some((&mut normalized.line_of, *line)));
             from.resize(normalized.text.len(), at);
         }
-        let start = normalized.find_at(&quote, hint)?;
-        let end = start + quote.len() - 1;
-        Some(Passage { line: normalized.line_of[start], text: kept[from[start]..=from[end]].iter().map(|(c, _)| c).collect() })
-    })
+        Words { normalized, kept, from }
+    }
+
+    fn find(&self, quote: &str, hint: u32) -> Option<Passage> {
+        let start = self.normalized.find_at(quote, hint)?;
+        let (first, last) = (self.from[start], self.from[start + quote.len() - 1]);
+        Some(Passage { line: self.normalized.line_of[start], text: self.kept[first..=last].iter().map(|(c, _)| c).collect() })
+    }
 }
 
 /// The characters of `source` with their lines, without the marks that start a line and, when asked, without where its links point.
@@ -534,7 +562,8 @@ mod tests {
     #[test]
     fn a_passage_is_the_documents_own_words_nearest_the_line() {
         let source = "# Plan\n\nWe rotate **every** token.\n\n1. first step\n2. second step\n\nSee [the plan](plans/a.md) now.\nWe rotate every token.\n";
-        let at = |quote: &str, hint| find_passage(source, quote, hint).map(|p| (p.line, p.text));
+        let passages = Passages::new(source);
+        let at = |quote: &str, hint| passages.find(quote, hint).map(|p| (p.line, p.text));
         assert_eq!(at("rotate every token", 1), Some((3, "rotate **every** token".into())));
         assert_eq!(at("Rotate   EVERY token.", 9), Some((9, "rotate every token".into())), "the copy a guest sent is not what is kept");
         assert_eq!(at("first step second step", 5), Some((5, "first step\nsecond step".into())));
@@ -544,7 +573,7 @@ mod tests {
         for (line, text) in ["every token", "the plan now"].map(|quote| at(quote, 1).unwrap()) {
             assert_eq!(at(&text, line), Some((line, text)), "what was found is found again");
         }
-        assert_eq!(find_passage("Ünï [ö", "ünï ö", 1).unwrap().text, "Ünï [ö");
+        assert_eq!(Passages::new("Ünï [ö").find("ünï ö", 1).unwrap().text, "Ünï [ö");
     }
 
     /// Hive's `TestReanchor`, case for case.

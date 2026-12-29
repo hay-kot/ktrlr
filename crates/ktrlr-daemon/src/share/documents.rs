@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use ::share::MAX_FRAME;
-use ::share::wire::{DocumentKind, DocumentRef, HostMsg, MAX_DOCUMENT_BYTES, MAX_DOCUMENTS, MAX_OPEN_DOCUMENTS, NoDocument, valid_document_id};
+use ::share::wire::{DocumentKind, DocumentRef, HostMsg, MAX_DOCUMENT_BYTES, MAX_DOCUMENTS, MAX_OPEN_DOCUMENTS, NoDocument, ThreadRefused, valid_document_id};
 use ktrlr_drive::{DriveError, Entry, EntryKind, ProjectKind, Root};
 use ktrlr_ops::agent::share::ShareGuestState;
 use tokio::sync::mpsc::{Sender, UnboundedReceiver};
@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::gateway::Outbox;
-use super::{Hosted, Shares, changed};
+use super::{Guest, Hosted, Shares, changed};
 use crate::{Inner, lock};
 
 /// The least time between two sends of the same document to one guest: an agent that writes a file many times in a row costs one text per
@@ -89,6 +89,8 @@ pub(super) struct Moved {
     list: Option<Listed>,
     /// Ids whose document changed or is gone.
     touched: Vec<String>,
+    /// The paths whose text is new or changed: the threads on them may have moved.
+    again: Vec<String>,
 }
 
 fn without_text(id: &str, why: NoDocument) -> HostMsg {
@@ -138,6 +140,44 @@ impl SharedDocuments {
         lock(&self.held).by_id.contains_key(id)
     }
 
+    /// The path of document `id`, while it is shared.
+    pub(super) fn path_of(&self, id: &str) -> Option<String> {
+        let held = lock(&self.held);
+        held.by_id.get(id).filter(|_| held.on).map(|known| known.path.clone())
+    }
+
+    pub(super) fn id_of(&self, path: &str) -> Option<String> {
+        let held = lock(&self.held);
+        held.ids.get(path).filter(|_| held.on).cloned()
+    }
+
+    /// Where the document at `path` is on this computer.
+    pub(super) fn file_of(&self, path: &str) -> Option<String> {
+        let held = lock(&self.held);
+        held.ids.get(path).filter(|_| held.on).map(|_| held.root.join(&self.project).join(path).display().to_string())
+    }
+
+    pub(super) fn is_of(&self, project: &str) -> bool {
+        self.project == project
+    }
+
+    /// The text of Markdown document `id`, read as a guest's own read is. Reads the disk.
+    pub(super) fn markdown(&self, id: &str) -> Result<String, ThreadRefused> {
+        match self.read(id) {
+            HostMsg::Document { text, why: None, .. } => Ok(text),
+            HostMsg::Document { why: Some(NoDocument::Gone), .. } => Err(ThreadRefused::Gone),
+            _ => Err(ThreadRefused::Other),
+        }
+    }
+
+    /// Whether `msg`, a frame about threads, may go out now: only while its document is shared. True for any other frame.
+    pub(super) fn may_send_threads(&self, msg: &HostMsg) -> bool {
+        match msg {
+            HostMsg::Threads { document, .. } | HostMsg::ThreadChanged { document, .. } | HostMsg::ThreadGone { document, .. } => self.path_of(document).is_some(),
+            _ => true,
+        }
+    }
+
     /// Takes in what is in the project under `root` now. None while the documents are off.
     pub(super) fn scanned(&self, root: &Root, found: Vec<Entry>) -> Option<Moved> {
         let mut held = lock(&self.held);
@@ -146,6 +186,7 @@ impl SharedDocuments {
         }
         let held = &mut *held;
         let mut touched = Vec::new();
+        let mut again = Vec::new();
         if held.root != root.path() {
             touched.extend(held.by_id.drain().map(|(id, _)| id));
             held.ids.clear();
@@ -163,10 +204,12 @@ impl SharedDocuments {
             if let Some(listed) = listed.cleaned() {
                 documents.push(listed);
             }
-            if let Some(before) = held.by_id.insert(id.clone(), Known { path: entry.path.clone(), kind: entry.kind, stamp: stamp.clone() })
-                && before.stamp != stamp
-            {
+            let before = held.by_id.insert(id.clone(), Known { path: entry.path.clone(), kind: entry.kind, stamp: stamp.clone() });
+            if before.as_ref().is_some_and(|before| before.stamp != stamp) {
                 touched.push(id.clone());
+            }
+            if before.is_none_or(|before| before.stamp != stamp) {
+                again.push(entry.path.clone());
             }
             ids.insert(entry.path, id);
         }
@@ -178,7 +221,7 @@ impl SharedDocuments {
         let now = Listed { documents: Arc::new(documents), left_out, switches: held.switches };
         let list = (held.list.as_ref() != Some(&now)).then(|| now.clone());
         held.list = Some(now);
-        Some(Moved { list, touched })
+        Some(Moved { list, touched, again })
     }
 
     /// Document `id` as a guest may read it at this moment. Reads the disk: call it where blocking is fine.
@@ -314,6 +357,11 @@ impl Hosted {
         }
     }
 
+    /// The threads of each document guest `guest` has open.
+    pub(super) fn tell_threads_to(&self, guest: &Guest, out: &Outbox) {
+        guest.open_documents.iter().for_each(|id| out.push_threads(self.threads.clone(), id, guest.threads_from));
+    }
+
     /// Guest `guest` opens document `id`. Ignored, and the link stays, for a guest that is not let in, while documents are off, and past
     /// `MAX_OPEN_DOCUMENTS`: a switch can cross the request. An id this share does not know gets the answer of a deleted document.
     pub(super) fn guest_opens(&mut self, guest: u8, id: &str) {
@@ -331,6 +379,7 @@ impl Hosted {
             guest.open_documents.push(id.to_owned());
         }
         out.push_document(id);
+        out.push_threads(self.threads.clone(), id, guest.threads_from);
     }
 
     pub(super) fn guest_closes(&mut self, guest: u8, id: &str) {
@@ -351,6 +400,7 @@ impl Hosted {
                 out.push(about.clone());
             }
         }
+        self.write_sends_again(crate::share::thread_requests::wall_clock());
         true
     }
 
@@ -438,5 +488,7 @@ fn list_share(inner: &Inner, share: &str) {
         && let Some(hosted) = state.shares.hosted.get_mut(share)
     {
         hosted.documents_moved(&moved);
+        let commented: Vec<String> = hosted.threads.held().paths().filter(|path| moved.again.contains(path)).cloned().collect();
+        commented.iter().for_each(|path| state.shares.look_at_threads(share, path));
     }
 }
