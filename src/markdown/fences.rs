@@ -346,7 +346,7 @@ pub fn extensions_with(column: ColumnWidth, full_screen: Option<OpenFullScreen>,
                     card::render(source, key, Sizing::Column(column.get()), full_screen, window, cx)
                 }
                 Some(Fence::Invalid { lang, error, source }) => render_invalid(lang, error, source),
-                Some(Fence::Header(header)) => super::reader::render_header(header, window, cx),
+                Some(Fence::Header(header)) => super::reader::render_header(header, column.get(), window, cx),
                 Some(Fence::End) => super::reader::render_end(),
                 None => div().into_any_element(),
             }

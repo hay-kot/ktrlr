@@ -182,7 +182,8 @@ pub fn render_end() -> AnyElement {
     div().debug_selector(|| "drive-doc-end".into()).h(z(reader.text_size * reader.line_spacing * END_LINES)).into_any_element()
 }
 
-pub fn render_header(header: &Header, window: &mut Window, cx: &mut App) -> AnyElement {
+/// `column` is the width of the text it stands over.
+pub fn render_header(header: &Header, column: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
     // One fold for every document, so the choice holds as the person moves between them.
     let open = window.use_keyed_state("drive-properties-open", cx, |_, _| true);
     let is_open = *open.read(cx);
@@ -218,7 +219,7 @@ pub fn render_header(header: &Header, window: &mut Window, cx: &mut App) -> AnyE
         .pt(z(16.0))
         .pb(z(8.0))
         .child(properties)
-        .when(is_open, |d| d.children(front_matter(&header.rows).map(|t| t.mt(z(4.0)).mb(z(8.0)))))
+        .when(is_open, |d| d.children(front_matter(&header.rows, column, window).map(|t| t.mt(z(4.0)).mb(z(8.0)))))
         .when_some(header.title.clone(), |d, title| {
             let h1 = super::typography::heading_size(1, settings().text_size);
             d.child(
@@ -323,16 +324,23 @@ fn push_rows(rows: &mut Vec<(String, String)>, key: String, value: &Value) {
     rows.push((key, text));
 }
 
-/// The front matter as a small key table.
-pub fn front_matter(rows: &[(String, String)]) -> Option<Div> {
+const LONGEST_WORD: usize = 512;
+const KEY_WIDTH: f32 = 120.0;
+const KEY_GAP: f32 = 12.0;
+const TABLE_PADDING: f32 = 12.0;
+
+/// The front matter as a small key table. In a column narrower than the reader's own, a value goes under its key when
+/// a word of it would break beside the key and has room on a line of its own.
+pub fn front_matter(rows: &[(String, String)], column: Pixels, window: &Window) -> Option<Div> {
     if rows.is_empty() {
         return None;
     }
+    let stacked = column < z(settings().width) && breaks_a_word_that_fits(rows, column, window);
     let table = div()
         .flex()
         .flex_col()
-        .gap(z(4.0))
-        .px(z(12.0))
+        .gap(z(if stacked { 8.0 } else { 4.0 }))
+        .px(z(TABLE_PADDING))
         .py(z(8.0))
         .rounded(z(tokens::radius::LG))
         .border_1()
@@ -341,8 +349,25 @@ pub fn front_matter(rows: &[(String, String)]) -> Option<Div> {
         .text_size(z(tokens::text::BODY))
         .line_height(relative(1.4));
     Some(table.children(rows.iter().map(|(k, v)| {
-        div().flex().gap(z(12.0)).child(div().flex_none().w(z(120.0)).truncate().text_color(c("dim")).child(k.clone())).child(div().flex_1().min_w_0().text_color(c("foreground")).child(v.clone()))
+        let key = div().debug_selector(|| format!("drive-property-key-{k}")).flex_none().truncate().text_color(c("dim")).child(k.clone());
+        let value = div().debug_selector(|| format!("drive-property-value-{k}")).min_w_0().text_color(c("foreground")).child(v.clone());
+        if stacked { div().flex().flex_col().child(key.w_full()).child(value.w_full()) } else { div().flex().gap(z(KEY_GAP)).child(key.w(z(KEY_WIDTH))).child(value.flex_1()) }
     })))
+}
+
+fn breaks_a_word_that_fits(rows: &[(String, String)], column: Pixels, window: &Window) -> bool {
+    let line = column - z(TABLE_PADDING) * 2.0 - px(2.0);
+    let beside_the_key = line - z(KEY_WIDTH + KEY_GAP);
+    let font = window.text_style().font();
+    rows.iter().flat_map(|(_, value)| value.split_whitespace()).any(|word| {
+        // A longer word fits no line, and front matter can hold a whole file in one.
+        if word.len() > LONGEST_WORD {
+            return false;
+        }
+        let run = gpui::TextRun { len: word.len(), font: font.clone(), color: c("foreground"), background_color: None, underline: None, strikethrough: None };
+        let width = window.text_system().shape_line(word.to_owned().into(), z(tokens::text::BODY), &[run], None).width();
+        width > beside_the_key && width <= line
+    })
 }
 
 #[cfg(test)]
@@ -405,5 +430,50 @@ mod tests {
         assert_eq!(serde_json::from_str::<super::Header>(json).unwrap(), header);
         assert_eq!(super::side_padding(px(1000.0), px(760.0), px(28.0)), px(120.0));
         assert_eq!(super::side_padding(px(500.0), px(760.0), px(28.0)), px(28.0));
+    }
+
+    struct Table {
+        width: f32,
+        long_word: String,
+    }
+
+    impl gpui::Render for Table {
+        fn render(&mut self, window: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            let rows = [("status".to_owned(), "draft".to_owned()), ("owner".to_owned(), "a documentation-maintainers team".to_owned()), ("id".to_owned(), self.long_word.clone())];
+            gpui::div().w(px(self.width)).children(super::front_matter(&rows, px(self.width), window))
+        }
+    }
+
+    #[gpui::test]
+    fn a_value_goes_under_its_key_only_where_a_word_would_break_beside_it(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let (table, cx) = cx.add_window_view(|_, _| Table { width: 1000.0, long_word: String::new() });
+        let word = cx.update(|window, _| {
+            let word = "documentation-maintainers";
+            let run = gpui::TextRun { len: word.len(), font: window.text_style().font(), color: gpui::Hsla::default(), background_color: None, underline: None, strikethrough: None };
+            f32::from(window.text_system().shape_line(word.into(), crate::settings::z(crate::ui::tokens::text::BODY), &[run], None).width())
+        });
+        // Too wide beside the key at the reader's full width, where nothing may move.
+        table.update(cx, |table, _| table.long_word = "documentation-maintainers".repeat((920.0 / word) as usize));
+        let mut stacked_at = Vec::new();
+        for width in [1000.0, word + 200.0, word + 100.0, word + 40.0, word - 20.0] {
+            table.update(cx, |table, cx| {
+                table.width = width;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let bounds = |cx: &mut gpui::VisualTestContext, selector| cx.debug_bounds(selector).unwrap();
+            let (key, value) = (bounds(cx, "drive-property-key-owner"), bounds(cx, "drive-property-value-owner"));
+            let stacked = value.top() >= key.bottom();
+            assert_eq!(bounds(cx, "drive-property-value-status").top() >= bounds(cx, "drive-property-key-status").bottom(), stacked, "every row alike at {width}");
+            if !stacked {
+                assert_eq!(f32::from(key.size.width), f32::from(crate::settings::z(super::KEY_WIDTH)), "at {width}");
+            }
+            let fits = f32::from(value.size.width) >= word;
+            assert!(fits || width < word, "the word breaks at {width}");
+            stacked_at.push(stacked);
+        }
+        assert_eq!(stacked_at, [false, false, true, true, true]);
     }
 }

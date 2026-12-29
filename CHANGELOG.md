@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Drive
+
+#### Fixes
+
+- In a narrow pane, a document's Properties no longer break a value inside a word. The value moves under its name when it needs the room.
+
 ## [0.1.357] - 2026-12-29
 
 ### Sessions
