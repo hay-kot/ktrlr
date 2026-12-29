@@ -554,7 +554,7 @@ mod tests {
         assert_eq!(rows, [("The summary did not reach gemini".to_owned(), Some("switch".to_owned()), Some("gemini".to_owned())), ("Checks failed on #4".to_owned(), Some("ship".to_owned()), None)]);
     }
 
-    fn hub_of_box() -> (tempfile::TempDir, crate::Daemon) {
+    fn hub_of_box() -> (tempfile::TempDir, crate::TestDaemon) {
         let dir = tempfile::tempdir().unwrap();
         let daemon = crate::Daemon::open_for_test(dir.path());
         daemon.inner.state().links.entries.insert("box".into(), super::super::Entry::new(None, false));

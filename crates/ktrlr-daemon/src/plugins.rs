@@ -116,6 +116,8 @@ struct Watching {
     /// Asks the reload thread to run. `daemon.json` reloads send here instead of reloading themselves: they run under the lock of the
     /// config writes, which a reload takes again when it writes the default collection into the file.
     wake: Option<mpsc::Sender<()>>,
+    /// The thread `wake` runs, which writes the default collection: a stop waits for it.
+    reloader: Option<std::thread::JoinHandle<()>>,
     switches: Option<Watch>,
     /// The folders the newest reload wants watched.
     wanted: Option<BTreeSet<PathBuf>>,
@@ -454,6 +456,26 @@ pub(crate) fn rebind_soon(inner: &Inner) {
 /// `daemon.json` changed: the collections may have too.
 pub(crate) fn config_changed(inner: &Inner) {
     wake(inner);
+}
+
+/// Ends the watch of `plugins.json` and the reload thread, and waits for both: after a stop nothing here writes into the config home,
+/// which a test removes next. A reload that runs ends first, unless `until` passes. Called once `stopping` is set, which the thread
+/// reads after a wake.
+pub(crate) fn stop(inner: &Inner, until: std::time::Instant) {
+    let (switches, wake, reloader) = {
+        let mut watching = lock(&inner.plugins.watching);
+        (watching.switches.take(), watching.wake.take(), watching.reloader.take())
+    };
+    if let Some(switches) = switches {
+        switches.stop(until);
+    }
+    // The folder watches keep senders of their own, so the channel stays open: this wake is what ends the thread.
+    if let Some(wake) = wake {
+        let _ = wake.send(());
+    }
+    if let Some(reloader) = reloader {
+        ktrlr_config_watch::ended_by(&reloader, until);
+    }
 }
 
 // ---- Rows ---------------------------------------------------------------------------------------------------------------------
@@ -1029,11 +1051,15 @@ pub(crate) fn start(inner: &Arc<Inner>) {
         while requests.recv().is_ok() {
             while requests.recv_timeout(DEBOUNCE).is_ok() {}
             let Some(inner) = reach.upgrade() else { return };
+            if inner.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
             reload(&inner);
         }
     });
-    if let Err(e) = spawned {
-        tracing::error!(error = %e, "cannot start the plugin reload thread");
+    match spawned {
+        Ok(thread) => lock(&inner.plugins.watching).reloader = Some(thread),
+        Err(e) => tracing::error!(error = %e, "cannot start the plugin reload thread"),
     }
     let reach = Arc::downgrade(inner);
     if let Err(e) = std::thread::Builder::new().name("plugins-check".into()).spawn(move || check_every_second(&reach)) {
@@ -1390,6 +1416,21 @@ mod tests {
         }
     }
 
+    /// A test removes its daemon's home after the daemon. The plugin reload, woken by the daemon.json watch or the plugin check, made
+    /// `config/plugins/personal` there again, and test runs left dozens of such folders in TMPDIR (t-14xchxd5). A stop waits for both.
+    #[test]
+    fn a_stopped_daemon_does_not_make_its_removed_home_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        drop(crate::Daemon::open_for_test(&root));
+        drop(dir);
+        let window = std::time::Instant::now() + std::time::Duration::from_secs(3); // timing: nothing may come back; both looks run each second.
+        while std::time::Instant::now() < window {
+            assert!(!root.exists(), "the stopped daemon made {} again", root.display());
+            std::thread::sleep(std::time::Duration::from_millis(20)); // timing: part of the window above.
+        }
+    }
+
     #[test]
     fn the_first_collection_gets_an_index_and_a_personal_plugin_and_an_existing_index_stays() {
         let dir = tempfile::tempdir().unwrap();
@@ -1612,7 +1653,7 @@ mod tests {
         assert_eq!(row.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
     }
 
-    fn open_daemon(config: Value, collection: &Path) -> (tempfile::TempDir, crate::Daemon) {
+    fn open_daemon(config: Value, collection: &Path) -> (tempfile::TempDir, crate::TestDaemon) {
         let dir = tempfile::tempdir().unwrap();
         let paths = ktrlr_proto::Paths::under(dir.path());
         std::fs::create_dir_all(&paths.config_home).unwrap();
@@ -1621,7 +1662,7 @@ mod tests {
         std::fs::write(paths.config_home.join(config::FILE), config.to_string()).unwrap();
         let mut options = crate::DaemonOptions::new(paths);
         options.built_in_plugin = false;
-        (dir, crate::Daemon::open(options).unwrap())
+        (dir, crate::TestDaemon(crate::Daemon::open(options).unwrap()))
     }
 
     #[test]

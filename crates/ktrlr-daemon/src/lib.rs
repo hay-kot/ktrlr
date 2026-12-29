@@ -462,6 +462,27 @@ pub struct Daemon {
     inner: Arc<Inner>,
 }
 
+/// A unit test's daemon, stopped when it drops. A daemon that was never stopped keeps its threads, and they write into its home after
+/// the test removed it: the plugin reload made `config/plugins/personal` again, and runs left dozens of such folders in TMPDIR.
+#[cfg(test)]
+pub(crate) struct TestDaemon(pub(crate) Daemon);
+
+#[cfg(test)]
+impl std::ops::Deref for TestDaemon {
+    type Target = Daemon;
+
+    fn deref(&self) -> &Daemon {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDaemon {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
 struct Inner {
     state: Mutex<State>,
     router: Router,
@@ -754,7 +775,7 @@ impl Daemon {
 
     /// A daemon on a scratch home for unit tests of functions that take `Inner`: no core, no real agent folders, no listener.
     #[cfg(test)]
-    pub(crate) fn open_for_test(root: &Path) -> Self {
+    pub(crate) fn open_for_test(root: &Path) -> TestDaemon {
         let paths = Paths::under(root);
         std::fs::create_dir_all(&paths.run_dir).unwrap();
         std::fs::create_dir_all(&paths.data_home).unwrap();
@@ -769,7 +790,7 @@ impl Daemon {
         options.curl_program = paths.data_home.join("fake-curl");
         options.tea_config = paths.data_home.join("tea.yml");
         options.local_bin = paths.data_home.join("local-bin");
-        Daemon::open(options).unwrap()
+        TestDaemon(Daemon::open(options).unwrap())
     }
 
     /// Deals with every schedule that came due by `now`, as the scheduler thread does each minute. Returns how many chats it started.

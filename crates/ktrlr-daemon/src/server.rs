@@ -26,6 +26,9 @@ const WAITS_GRACE: Duration = Duration::from_secs(2);
 /// How long a stop waits for a change under way: longer than the daemon's own work for any op may take, plugin fetches included.
 const WRITES_GRACE: Duration = Duration::from_secs(300);
 const _: () = assert!(WRITES_GRACE.as_secs() > ::plugins::fetch::OP_LIMIT.as_secs());
+/// How long a stop waits for the config watches and the plugin reload to end, together. A reload takes milliseconds; one that waits
+/// longer waits on the state of a stuck call, which `WAITS_GRACE` gives up on too.
+const WATCH_STOP_WAIT: Duration = Duration::from_secs(2);
 
 /// What the call of one connection would lose if the process ended now.
 #[derive(Default)]
@@ -148,6 +151,15 @@ impl Daemon {
         for stream in lock(&inner.connections).streams.values() {
             let _ = stream.shutdown(Shutdown::Both);
         }
+        // Waited for, so that nothing writes into the homes once a stop returns: the daemon.json watch first, as it wakes the plugin reload.
+        // Each can wait on the state that a stuck call holds, so the wait has an end.
+        let until = Instant::now() + WATCH_STOP_WAIT;
+        let config_watcher = lock(&inner.config_watcher).take();
+        if let Some(watch) = config_watcher {
+            watch.stop(until);
+        }
+        crate::actions::stop(inner, until);
+        crate::plugins::stop(inner, until);
         // Last: a stuck call may hold the state for good, and then this thread stays here with nothing left to lose.
         CALL.with_borrow(|call| call.iter().for_each(|call| call.changes.store(false, Ordering::SeqCst)));
         let mut state = inner.state();

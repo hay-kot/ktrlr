@@ -152,6 +152,14 @@ fn forget(inner: &Arc<Inner>) {
     }
 }
 
+/// Ends the watch of `actions.yml` and waits for its thread until `until`.
+pub(crate) fn stop(inner: &Inner, until: std::time::Instant) {
+    let watch = lock(&inner.actions.watch).take();
+    if let Some(watch) = watch {
+        watch.stop(until);
+    }
+}
+
 fn start_watch(inner: &Arc<Inner>) -> Option<Watch> {
     let reach = Arc::downgrade(inner);
     let watch = config_file::start("actions-watch", &inner.options.paths.config_home, FILE, inner.options.file_events, move || {

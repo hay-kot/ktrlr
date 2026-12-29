@@ -1244,7 +1244,7 @@ mod tests {
         drop(release);
     }
 
-    fn seeded_for_rekey(root: &Path) -> crate::Daemon {
+    fn seeded_for_rekey(root: &Path) -> crate::TestDaemon {
         let daemon = crate::Daemon::open_for_test(root);
         let drive = crate::drive::root_path(&daemon.inner);
         std::fs::create_dir_all(drive.join("workspaces/old")).unwrap();

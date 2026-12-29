@@ -31,9 +31,31 @@ enum Signal {
     Stop,
 }
 
-/// Keeps a file's watch and its reload thread alive. Dropping it stops both.
+/// Keeps a file's watch and its reload thread alive. Dropping it stops both without waiting; [`Watch::stop`] waits.
 pub struct Watch {
     signals: mpsc::Sender<Signal>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watch {
+    /// Stops the watch and waits, until `until` at the latest, for its thread to end, so that no reload runs after this returns. A
+    /// reload can wait on a lock that a stuck caller holds for good, so the wait has an end. Answers whether the thread ended. Called on
+    /// the watch's own thread (from `reload`), it waits for nothing, as that wait could never end.
+    pub fn stop(mut self, until: Instant) -> bool {
+        let _ = self.signals.send(Signal::Stop);
+        self.thread.take().is_none_or(|thread| ended_by(&thread, until))
+    }
+}
+
+/// Waits until `thread` ended or `until` passed. Answers whether it ended; the thread that asks about itself never has.
+pub fn ended_by<T>(thread: &std::thread::JoinHandle<T>, until: Instant) -> bool {
+    if thread.thread().id() == std::thread::current().id() {
+        return false;
+    }
+    while !thread.is_finished() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    thread.is_finished()
 }
 
 impl Drop for Watch {
@@ -62,7 +84,7 @@ pub fn start(thread_name: &str, folder: &Path, file: &'static str, file_events: 
     let events = tx.clone();
     let setup_name = format!("{thread_name}-setup");
     let running = Running::default();
-    std::thread::Builder::new().name(thread_name.into()).spawn(move || {
+    let thread = std::thread::Builder::new().name(thread_name.into()).spawn(move || {
         let path = folder.join(file);
         // Set up apart: it can take longer than a test waits for an edit to apply, and the stat check must run meanwhile.
         if file_events {
@@ -99,7 +121,7 @@ pub fn start(thread_name: &str, folder: &Path, file: &'static str, file_events: 
             };
         }
     })?;
-    Ok(Watch { signals: tx })
+    Ok(Watch { signals: tx, thread: Some(thread) })
 }
 
 /// Waits for the next look at `path`, last seen as `seen`: a signal, or the stat check. None when the watch stops.
@@ -347,6 +369,16 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(60)).expect("the first read");
         drop(watch);
         wait_for_the_thread_to_end(&rx);
+    }
+
+    #[test]
+    fn a_stopped_watch_runs_no_reload_after_the_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let watch = start("config-stop-wait-test", dir.path(), "daemon.json", false, move || tx.send(()).is_ok()).unwrap();
+        rx.recv_timeout(Duration::from_secs(60)).expect("the first read");
+        assert!(watch.stop(Instant::now() + Duration::from_secs(60)), "the thread did not end");
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)), "the thread still ran when stop returned");
     }
 
     #[test]

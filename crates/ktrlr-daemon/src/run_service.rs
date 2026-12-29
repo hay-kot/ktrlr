@@ -707,13 +707,13 @@ pub fn run_handlers(router: &mut Router) {
 mod tests {
     use super::*;
 
-    fn open_daemon() -> (tempfile::TempDir, crate::Daemon) {
+    fn open_daemon() -> (tempfile::TempDir, crate::TestDaemon) {
         let dir = tempfile::tempdir().unwrap();
         let paths = ktrlr_proto::Paths::under(dir.path());
         std::fs::create_dir_all(&paths.data_home).unwrap();
         let mut options = crate::DaemonOptions::new(paths);
         options.built_in_plugin = false;
-        (dir, crate::Daemon::open(options).unwrap())
+        (dir, crate::TestDaemon(crate::Daemon::open(options).unwrap()))
     }
 
     fn spec() -> RunSpec {

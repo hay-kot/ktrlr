@@ -6298,7 +6298,7 @@ mod tests {
         options.migrate_workflows = false;
         options.terminals = Some(Arc::new(crate::terminals::CoreLink::unreachable()));
         options.codex_probe_shell = Some(fake_login_shell(&folder, root.path()));
-        let daemon = crate::Daemon::open(options).unwrap();
+        let daemon = crate::TestDaemon(crate::Daemon::open(options).unwrap());
         let inner = &daemon.inner;
         let key = ConvKey::new("s-1", "codex");
         {
