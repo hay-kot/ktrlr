@@ -18,7 +18,7 @@ use crate::daemon;
 use crate::question_card::{Place, QuestionCard, is_shift_tab};
 use crate::sessions::agents;
 use crate::settings::{color as c, z};
-use crate::sharing::proposals::{Card, STALE};
+use crate::sharing::proposals::{Card, NOT_SENT, STALE};
 use crate::ui::list_nav::{self, Edge, Nav, NavKey};
 use crate::ui::{self, Button, ButtonKind, Load, tokens};
 
@@ -92,6 +92,8 @@ pub enum NeedsYouEvent {
     Open(Value),
     /// Go to a part of a share: `share.show`'s arguments.
     ShowShare(Value),
+    /// A toast for what failed when its row is gone, so no row can say it.
+    Failed { title: &'static str, why: String },
 }
 
 impl EventEmitter<NeedsYouEvent> for NeedsYouView {}
@@ -218,7 +220,13 @@ impl NeedsYouView {
         }
         self.cards.retain(|key, _| listed.contains(key.as_str()));
         self.answered.retain(|key| listed.contains(key.as_str()));
-        self.refused.retain(|key, _| listed.contains(key.as_str()));
+        // An approved message leaves the list even when its send failed, and that news can come right after the refusal.
+        let unread = self.moved.is_some_and(|(at, _)| Self::is_fresh(at, cx));
+        for (key, why) in self.refused.extract_if(|key, _| !listed.contains(key.as_str())) {
+            if unread && self.snapshot.item(&key).is_some_and(|item| matches!(item.kind, Kind::Message(_))) {
+                cx.emit(NeedsYouEvent::Failed { title: NOT_SENT, why });
+            }
+        }
         let was_empty = self.snapshot.list.items.is_empty();
         self.snapshot = next;
         for item in self.snapshot.list.items.clone() {
@@ -286,8 +294,9 @@ impl NeedsYouView {
     /// What a row's button sends. A refusal shows under the row. The list takes the keyboard back, since the button goes with its
     /// row. After a key press nothing has the keys: a second Enter must not answer something else.
     fn press(&mut self, key: &str, method: &'static str, params: Value, by_key: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // The button keeps the keyboard when the words beside it change, so Enter can be meant for the words before.
-        if by_key && self.moved.is_some_and(|(at, own)| !own && Self::is_fresh(at, cx)) {
+        // The button keeps the keyboard, or the mouse that went down on it, when the words beside it change. So the press can be meant
+        // for the words before.
+        if self.moved.is_some_and(|(at, own)| !own && Self::is_fresh(at, cx)) {
             return;
         }
         window.focus(&self.focus, cx);
@@ -301,12 +310,14 @@ impl NeedsYouView {
         let sent = ask_card::send_call(Call { ask: key.to_owned(), method, params }, cx, move |reply, cx| {
             let _ = view.update(cx, |this, cx| {
                 let ok = reply.is_ok();
-                if let Err(why) = reply
-                    && this.snapshot.item(&pressed).is_some()
-                {
-                    let why = if method.starts_with("share.") && why.contains("digest") { STALE.to_owned() } else { why };
-                    this.refused.insert(pressed.clone(), why);
-                    this.moved = Some((cx.background_executor().now(), false));
+                if let Err(why) = reply {
+                    if this.snapshot.item(&pressed).is_some() {
+                        let why = if method.starts_with("share.") && why.contains("digest") { STALE.to_owned() } else { why };
+                        this.refused.insert(pressed.clone(), why);
+                        this.moved = Some((cx.background_executor().now(), false));
+                    } else if method == "share.approve" {
+                        cx.emit(NeedsYouEvent::Failed { title: NOT_SENT, why });
+                    }
                 }
                 this.replied(&pressed, ok, cx);
                 cx.notify();
@@ -816,8 +827,10 @@ mod tests {
         let seen = opened.clone();
         cx.update(|_, cx| {
             cx.subscribe(view, move |_, event: &NeedsYouEvent, _| {
-                let (NeedsYouEvent::Open(args) | NeedsYouEvent::ShowShare(args)) = event;
-                seen.borrow_mut().push(args.clone());
+                seen.borrow_mut().push(match event {
+                    NeedsYouEvent::Open(args) | NeedsYouEvent::ShowShare(args) => args.clone(),
+                    NeedsYouEvent::Failed { title, why } => json!([title, why]),
+                });
             })
             .detach();
         });
@@ -1331,6 +1344,92 @@ mod tests {
         click(cx, "needs-you-open-held/local/sh-1/.env");
         assert_eq!(opened.borrow().as_slice(), [json!({ "share": "local/sh-1", "part": "people" })]);
         assert!(sent(cx).is_empty(), "the yes is given there, with its warning");
+    }
+
+    #[gpui::test]
+    fn a_failed_approve_is_said_whichever_of_reply_and_event_comes_first(cx: &mut gpui::TestAppContext) {
+        let waiting = || shared(json!([message("p1", "Cover tabs too", "d1")]), json!([]));
+        let mut decided = message("p1", "Cover tabs too", "d1");
+        decided["state"] = "approved".into();
+        decided["not_sent"] = "claude is not running".into();
+        let left = shared(json!([decided]), json!([]));
+        let (view, cx) = show(cx, waiting());
+        let said = opened(&view, cx);
+        let fail = |cx: &mut VisualTestContext| cx.update(|_, cx| ask_card::reply_for_test("message/local/sh-1#p1", Err("sending it failed".into()), cx));
+        let toast = json!(["Couldn't send the message to the agent", "sending it failed"]);
+
+        cx.update(|_, cx| ask_card::hold_replies_for_test(cx));
+        click(cx, "needs-you-allow-message/local/sh-1#p1");
+        apply(&view, cx, left.clone());
+        fail(cx);
+        redraw(cx);
+        assert_eq!(said.borrow().as_slice(), [toast.clone()], "event first");
+
+        apply(&view, cx, waiting());
+        cx.update(|_, cx| ask_card::hold_replies_for_test(cx));
+        click(cx, "needs-you-allow-message/local/sh-1#p1");
+        fail(cx);
+        apply(&view, cx, left.clone());
+        assert_eq!(said.borrow().as_slice(), [toast.clone(), toast.clone()], "reply first");
+
+        apply(&view, cx, waiting());
+        cx.update(|_, cx| ask_card::hold_replies_for_test(cx));
+        click(cx, "needs-you-allow-message/local/sh-1#p1");
+        fail(cx);
+        redraw(cx);
+        apply(&view, cx, left);
+        assert_eq!(said.borrow().len(), 2, "the row said it before it left");
+    }
+
+    /// GPUI ends a click on the button that is there when the mouse comes up, with that button's new digest.
+    #[gpui::test]
+    fn a_click_held_while_the_text_changes_approves_nothing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, shared(json!([message("p1", "Cover tabs too", "d1")]), json!([])));
+        let at = cx.debug_bounds("needs-you-allow-message/local/sh-1#p1").expect("Approve").center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        view.update_in(cx, |view, window, cx| view.apply(shared(json!([message("p1", "Delete the tests", "d2")]), json!([])), window, cx));
+        redraw_at_once(cx);
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        redraw(cx);
+        assert_eq!(sent(cx), []);
+    }
+
+    #[gpui::test]
+    fn a_message_row_marks_blank_lines_and_draws_its_warnings_above_its_buttons(cx: &mut gpui::TestAppContext) {
+        let tall = format!("a{}b", "\n".repeat(40));
+        let (view, cx) = show(cx, shared(json!([message("p1", &tall, "d1")]), json!([])));
+        let body = |cx: &mut VisualTestContext| cx.debug_bounds("needs-you-message-message/local/sh-1#p1").expect("text");
+        let marked = body(cx);
+        assert!(marked.size.height < gpui::px(200.0), "blank lines are counted, not drawn: {marked:?}");
+        let approve = cx.debug_bounds("needs-you-allow-message/local/sh-1#p1").expect("Approve");
+        assert!(approve.top() >= marked.bottom(), "{approve:?} under {marked:?}");
+        apply(&view, cx, shared(json!([message("p1", "Read notes.md", "d2")]), json!([])));
+        let plain = body(cx).size.height;
+        apply(&view, cx, shared(json!([message("p1", "Read @notes.md", "d3")]), json!([])));
+        assert!(body(cx).size.height > plain, "the warning takes a line");
+    }
+
+    #[gpui::test]
+    fn another_refusal_of_approve_keeps_its_own_words(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = show(cx, shared(json!([message("p1", "Cover tabs too", "d1")]), json!([])));
+        cx.update(|_, cx| ask_card::hold_replies_for_test(cx));
+        click(cx, "needs-you-allow-message/local/sh-1#p1");
+        cx.update(|_, cx| ask_card::reply_for_test("message/local/sh-1#p1", Err("box is offline; nothing changed".into()), cx));
+        redraw(cx);
+        let refused = view.read_with(cx, |view, _| view.refused.get("message/local/sh-1#p1").cloned());
+        assert_eq!(refused.as_deref(), Some("box is offline; nothing changed"));
+    }
+
+    #[test]
+    fn a_held_file_shows_its_exact_path_and_leaves_with_its_share() {
+        let listed = |state: &str| {
+            let mut shares = Shares::default();
+            shares.apply(&json!({ "id": "sh-1", "machine": "local", "session": "s-1", "agent": "claude", "state": state, "guests": [],
+                "diff_held": [{ "path": "a  \u{202e}b\n.env", "why": "its name is that of a key file", "version": "v1" }] }));
+            built(Vec::new(), &sessions(), &OpenRequests::default(), &shares, &[], |_| true).list
+        };
+        assert_eq!(listed("live").items.iter().map(Item::words).collect::<Vec<_>>(), ["Held back from guests: a  \\u{202E}b\\u{000A}.env"]);
+        assert_eq!(listed("ended").items.len(), 0);
     }
 
     #[test]

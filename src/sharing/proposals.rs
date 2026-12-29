@@ -16,6 +16,9 @@ pub const MAX_BYTES: usize = 8 * 1024;
 /// What the host reads when the text changed after it was drawn and the daemon refused the digest of the old one.
 pub const STALE: &str = "This message changed. Read it again.";
 
+/// The title of the toast for an Approve that failed.
+pub const NOT_SENT: &str = "Couldn't send the message to the agent";
+
 /// What the composer says about a message over `MAX_BYTES`.
 pub const TOO_LONG: &str = "That message is too long to suggest. The limit is 8 KiB.";
 

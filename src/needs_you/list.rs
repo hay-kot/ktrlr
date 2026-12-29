@@ -130,7 +130,7 @@ impl List {
         }
         for (share, file) in from.shares.files_to_show() {
             let id = share.qualified_id();
-            let kind = Kind::HeldFile { share: id.clone(), path: one_line(&revealed(&file.path)), why: file.why.clone() };
+            let kind = Kind::HeldFile { share: id.clone(), path: revealed(&file.path).replace('\n', "\\u{000A}"), why: file.why.clone() };
             items.push(share_item(share, format!("held/{id}/{}", file.path), None, kind, &from));
         }
         items.sort_by(|a, b| (a.rank(), a.at, &a.key).cmp(&(b.rank(), b.at, &b.key)));

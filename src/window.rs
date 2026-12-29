@@ -2745,6 +2745,7 @@ impl AppWindow {
                 let (command, args) = match event {
                     NeedsYouEvent::Open(args) => ("nav.go", args),
                     NeedsYouEvent::ShowShare(args) => ("share.show", args),
+                    NeedsYouEvent::Failed { title, why } => return this.open_error_toast(title, why, window, cx),
                 };
                 this.close_overlay(needs_you::OVERLAY, window, cx);
                 this.run(command, args.clone(), window, cx);
@@ -9668,7 +9669,7 @@ impl AppWindow {
     /// button that asked work again; the daemon's news brings the result into the rows.
     fn proposal_call(&mut self, op: &str, params: Value, window: &mut Window, cx: &mut Context<Self>) {
         let title = match op {
-            "share.approve" => "Couldn't send the message to the agent",
+            "share.approve" => crate::sharing::proposals::NOT_SENT,
             "share.reject" => "Couldn't reject the message",
             "share.propose" => "Couldn't suggest the message",
             "share.chat" | "share.joined_chat" => "Couldn't send the chat line",
@@ -21125,6 +21126,29 @@ mod tests {
             assert_eq!(this.needs_you.as_ref().map(|(v, _)| v.entity_id()), Some(needs_you.entity_id()), "the same view, with what was typed");
             assert_eq!(needs_you.read(cx).armed(), Some("a2"));
         });
+    }
+
+    #[test]
+    fn a_held_file_in_needs_you_opens_the_people_of_its_share() {
+        in_own_process("held_file_opens_its_share_run");
+    }
+
+    #[gpui::test]
+    fn held_file_opens_its_share_run(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("held_file_opens_its_share_run") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::apply_share_for_test(json!({ "id": "sh-1", "machine": "local", "session": "s-1", "agent": "claude", "state": "live", "guests": [] }));
+        let needs_you = view.update_in(cx, |this, window, cx| {
+            this.run_as("needs_you.open", json!({}), true, window, cx);
+            this.needs_you.as_ref().expect("the view").0.clone()
+        });
+        needs_you.update(cx, |_, cx| cx.emit(crate::needs_you::NeedsYouEvent::ShowShare(json!({ "share": "local/sh-1", "part": "people" }))));
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert_eq!(this.model.active, Some(crate::model::shared_space("local/sh-1"))));
     }
 
     #[test]
