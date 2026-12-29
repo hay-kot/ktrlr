@@ -3329,11 +3329,18 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
     let (stdin, message, tickets) = {
         let (stdin, mut state) = running(inner, &slot)?;
         may_go(&state, &slot.key, braked, ticket)?;
-        // A level that left Skip after `hold_until_turn_ends` looked is caught here, under the lock that writes the message.
+        // A level that left Skip, or a turn that began, after `hold_until_turn_ends` looked is caught here, under the lock that writes the
+        // message: the snapshot above takes a while, and another send or the end of a replay can start a turn in it.
+        let waits = queue::waits_for_turn_end(&state, &slot.key);
+        let turn_began = waits && state.conversations.by_key.get(&slot.key).is_some_and(|c| in_turn(c.status));
         if matches!(sender, Sender::Person | Sender::Approved { .. } | Sender::Editor { brake: false, .. })
-            && (queue::goes_before_a_message(&state, &slot.key) || queue::owes_mode(&state, &slot.key) || (ticket.is_some() && queue::owes_mode_to_editors(&state, &slot.key)))
+            && (waits || queue::goes_before_a_message(&state, &slot.key) || (ticket.is_some() && queue::owes_mode_to_editors(&state, &slot.key)))
             && let Some(queued) = queue::add_last(inner, &mut state, &slot, &input, verbatim, ticket)?
         {
+            // The message is in the queue, so a failure here is no failed send: the person would send it twice.
+            if turn_began && let Err(e) = queue::put_first(&mut state, &slot.key, &queued) {
+                tracing::warn!(conversation = %slot.key.address(), "cannot put a message for the running turn first in the queue: {}", e.message);
+            }
             if let Sender::Approved { share, proposal } = sender {
                 crate::share::bind_approval(&state, share, proposal, &queued);
             }

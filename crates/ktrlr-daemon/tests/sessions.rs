@@ -21167,6 +21167,23 @@ fn a_message_held_by_a_replay_goes_out_after_the_snapshot_its_turn_begins_from()
 
 #[cfg(unix)]
 #[test]
+fn a_message_sent_during_the_snapshot_at_the_end_of_a_replay_waits_behind_the_held_one() {
+    let EndOfReplay { h, id, gemini, end, .. } = at_the_end_of_a_replay_that_holds_a_message(true);
+    let mut conn = h.conn();
+    queue_up(&mut conn, &id, "q-later", "later");
+    end.send(()).unwrap();
+    wait_until("the snapshot", || flagged(&gemini, "snapshots"));
+    conn.call("conversation.send", json!({"session": id, "text": "three"})).unwrap();
+    let view = conversation_until(&mut conn, &id, |v| v["status"] == "blocked");
+    assert_eq!((acp_prompts(&gemini), queued_texts(&view)), (vec!["one".to_owned(), "two".to_owned()], vec!["three".to_owned(), "later".to_owned()]), "{view}");
+    allow_acp(&h, &id);
+    let view = conversation_until(&mut conn, &id, |v| v["turns"].as_array().is_some_and(|t| t.len() == 2));
+    assert_eq!(view["turns"][1]["files"][0]["path"], "z.txt", "{view}");
+    wait_until("the next prompt", || acp_prompts(&gemini) == ["one", "two", "three"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_stop_during_the_snapshot_at_the_end_of_a_replay_keeps_the_held_message_from_the_agent() {
     let EndOfReplay { h, id, gemini, end, .. } = at_the_end_of_a_replay_that_holds_a_message(true);
     let mut conn = h.conn();

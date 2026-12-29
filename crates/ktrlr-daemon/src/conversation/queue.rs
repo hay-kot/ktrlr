@@ -114,7 +114,7 @@ pub(super) fn owes_mode_to_editors(state: &crate::State, key: &ConvKey) -> bool 
 
 /// Gives waiting prompt `id` the first place in the conversation's queue after the held steers, so it is the next one
 /// written and the steers keep the order the person sent them in.
-fn put_first(state: &mut crate::State, key: &ConvKey, id: &str) -> Result<(), RpcError> {
+pub(super) fn put_first(state: &mut crate::State, key: &ConvKey, id: &str) -> Result<(), RpcError> {
     let mut order: Vec<String> = state.sessions.queue(&key.session, &key.agent).map_err(store_error)?.into_iter().filter(|row| row.state == QueueState::Waiting).map(|row| row.id).collect();
     let Some(at) = order.iter().position(|waiting| waiting == id) else {
         return Err(RpcError::new(ErrorKind::NotFound, format!("the conversation has no waiting prompt {id}")));
