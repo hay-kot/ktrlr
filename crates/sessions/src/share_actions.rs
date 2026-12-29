@@ -7,6 +7,14 @@ use rusqlite::{OptionalExtension, Row, params};
 use crate::model::SessionError;
 use crate::store::SessionStore;
 
+/// What a dropped skip row left: the first `record_len` bytes of the agent's record of `conversation` may name `skip_mode`, which nobody chose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkipLeft {
+    pub skip_mode: String,
+    pub conversation: String,
+    pub record_len: u64,
+}
+
 /// An agent a share switched to its skip mode. While the row exists, the agent's stored mode is never the skip mode (`write_agent`), and the
 /// daemon owes the agent `earlier_live` until it reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,24 +116,31 @@ impl SessionStore {
         Ok(rows)
     }
 
-    /// Forgets the skip row: the agent reported its earlier mode, no process of it runs, or the host picked a mode of its own. It notes that the
-    /// agent's own record may name the skip mode up to `now_ms` (wall clock), as `skip_left` reads.
-    pub fn drop_share_skip(&mut self, session: &str, agent: &str, now_ms: u64) -> Result<(), SessionError> {
+    /// Forgets the skip row: the agent reported its earlier mode, no process of it runs, or the host picked a mode of its own. `record` is the
+    /// agent's own record of its conversation and its length now: that much of it may name the skip mode, as `skip_left` reads. A drop with no
+    /// row changes nothing.
+    pub fn drop_share_skip(&mut self, session: &str, agent: &str, record: Option<(&str, u64)>) -> Result<(), SessionError> {
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT OR REPLACE INTO share_skips_left (machine, session, agent, skip_mode, until) SELECT machine, session, agent, skip_mode, ? FROM share_skips WHERE session = ? AND agent = ?",
-            params![now_ms as i64, session, agent],
-        )?;
+        tx.execute("DELETE FROM share_skips_left WHERE session = ? AND agent = ? AND EXISTS (SELECT 1 FROM share_skips WHERE session = ? AND agent = ?)", params![session, agent, session, agent])?;
+        if let Some((conversation, len)) = record {
+            tx.execute(
+                "INSERT INTO share_skips_left (machine, session, agent, skip_mode, conversation, record_len) SELECT machine, session, agent, skip_mode, ?, ? FROM share_skips WHERE session = ? AND agent = ?",
+                params![conversation, len as i64, session, agent],
+            )?;
+        }
         tx.execute("DELETE FROM share_skips WHERE session = ? AND agent = ?", params![session, agent])?;
         tx.commit()?;
         Ok(())
     }
 
-    /// The skip mode the agent's own record may still name though nobody chose it, and until when (ms, wall clock).
-    pub fn skip_left(&self, session: &str, agent: &str) -> Result<Option<(String, u64)>, SessionError> {
+    /// The skip mode the agent's own record of a conversation may still name though nobody chose it: its skip mode, the conversation, and how
+    /// many bytes of the record were written when the row went.
+    pub fn skip_left(&self, session: &str, agent: &str) -> Result<Option<SkipLeft>, SessionError> {
         let found = self
             .conn
-            .query_row("SELECT skip_mode, until FROM share_skips_left WHERE session = ? AND agent = ?", params![session, agent], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64)))
+            .query_row("SELECT skip_mode, conversation, record_len FROM share_skips_left WHERE session = ? AND agent = ?", params![session, agent], |row| {
+                Ok(SkipLeft { skip_mode: row.get(0)?, conversation: row.get(1)?, record_len: row.get::<_, i64>(2)? as u64 })
+            })
             .optional()?;
         Ok(found)
     }
@@ -221,14 +236,18 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_skip_row_notes_until_when_the_agents_record_may_name_the_skip_mode() {
+    fn a_dropped_skip_row_notes_how_much_of_the_agents_record_may_name_the_skip_mode() {
         let mut store = SessionStore::open_in_memory().unwrap();
         assert_eq!(store.skip_left("s-1", "claude").unwrap(), None);
         store.put_share_skip(&skip(None)).unwrap();
-        store.drop_share_skip("s-1", "claude", 5_000).unwrap();
-        assert_eq!(store.skip_left("s-1", "claude").unwrap(), Some(("bypassPermissions".to_owned(), 5_000)));
-        store.drop_share_skip("s-1", "claude", 9_000).unwrap();
-        assert_eq!(store.skip_left("s-1", "claude").unwrap().map(|left| left.1), Some(5_000), "a drop with no row notes nothing");
+        store.drop_share_skip("s-1", "claude", Some(("c-1", 5_000))).unwrap();
+        let left = SkipLeft { skip_mode: "bypassPermissions".to_owned(), conversation: "c-1".to_owned(), record_len: 5_000 };
+        assert_eq!(store.skip_left("s-1", "claude").unwrap(), Some(left.clone()));
+        store.drop_share_skip("s-1", "claude", Some(("c-1", 9_000))).unwrap();
+        assert_eq!(store.skip_left("s-1", "claude").unwrap(), Some(left), "a drop with no row notes nothing");
+        store.put_share_skip(&skip(None)).unwrap();
+        store.drop_share_skip("s-1", "claude", None).unwrap();
+        assert_eq!(store.skip_left("s-1", "claude").unwrap(), None, "a drop with no record forgets the old note");
     }
 
     #[test]
@@ -239,7 +258,7 @@ mod tests {
         assert_eq!(store.share_skip("s-1", "claude").unwrap().unwrap().earlier_mode.as_deref(), Some("acceptEdits"));
         assert_eq!(store.share_skips("local").unwrap().len(), 1);
         assert!(store.share_skips("box").unwrap().is_empty());
-        store.drop_share_skip("s-1", "claude", 1).unwrap();
+        store.drop_share_skip("s-1", "claude", None).unwrap();
         assert_eq!(store.share_skip("s-1", "claude").unwrap(), None);
     }
 
@@ -252,7 +271,7 @@ mod tests {
         assert_eq!(stored_mode(&store).as_deref(), Some("acceptEdits"), "the reported skip mode is not stored");
         store.upsert_agent(&agent(Some("plan"))).unwrap();
         assert_eq!(stored_mode(&store).as_deref(), Some("plan"), "another mode is");
-        store.drop_share_skip("s-1", "claude", 1).unwrap();
+        store.drop_share_skip("s-1", "claude", None).unwrap();
         store.upsert_agent(&agent(Some("bypassPermissions"))).unwrap();
         assert_eq!(stored_mode(&store).as_deref(), Some("bypassPermissions"), "the host's own pick, once the row is gone");
     }
@@ -275,7 +294,7 @@ mod tests {
             assert_eq!(store.restore_share_skip("s-1", "claude").unwrap().map(|row| row.earlier_live), Some("default".into()));
             assert_eq!(stored_mode(&store), None, "none before: cleared");
         }
-        store.drop_share_skip("s-1", "claude", 1).unwrap();
+        store.drop_share_skip("s-1", "claude", None).unwrap();
         assert_eq!(store.restore_share_skip("s-1", "claude").unwrap(), None);
     }
 

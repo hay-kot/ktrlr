@@ -285,7 +285,7 @@ pub(crate) fn switched(inner: &Arc<Inner>, key: &ConvKey, switched: Switched) {
     } else {
         match switched {
             Switched::NotRunning | Switched::Restarted => {
-                drop_row(&mut state, key);
+                drop_row(inner, &mut state, key);
             }
             Switched::AtTurnEnd => {
                 state.shares.restores.entry(key.clone()).or_default().finishing = true;
@@ -300,13 +300,9 @@ fn shares_of(state: &State, key: &ConvKey) -> Vec<String> {
     state.shares.hosted.values().filter(|h| h.is_for(key)).map(|h| h.id.clone()).collect()
 }
 
-/// The wall clock, as the file times of an agent's own record read: the share clock is not one.
-fn wall_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
-fn drop_row(state: &mut State, key: &ConvKey) {
-    if let Err(e) = state.sessions.drop_share_skip(key.session(), key.agent(), wall_ms()) {
+fn drop_row(inner: &Inner, state: &mut State, key: &ConvKey) {
+    let record = crate::conversation::record_len(inner, state, key);
+    if let Err(e) = state.sessions.drop_share_skip(key.session(), key.agent(), record.as_ref().map(|(id, len)| (id.as_str(), *len))) {
         tracing::warn!(session = %key.session(), "cannot drop the agent's skip row: {e}");
     }
     state.shares.restores.remove(key);
@@ -356,7 +352,7 @@ pub(crate) fn mode_seen(inner: &Arc<Inner>, key: &ConvKey, mode: &str) {
             }
         }
     } else if mode != row.skip_mode {
-        drop_row(&mut state, key);
+        drop_row(inner, &mut state, key);
         changed(&mut state, ids);
         drop(state);
         crate::conversation::deliver_queued(inner, key);
@@ -381,7 +377,7 @@ pub(crate) fn mode_refused(inner: &Arc<Inner>, key: &ConvKey, why: &str) {
         ids.push(share.id.clone());
     }
     if !ids.is_empty() && !skipping(&state, key) {
-        drop_row(&mut state, key);
+        drop_row(inner, &mut state, key);
     }
     changed(&mut state, ids);
 }
@@ -393,7 +389,7 @@ pub(crate) fn mode_refused(inner: &Arc<Inner>, key: &ConvKey, why: &str) {
 /// owes the pick: the agent may refuse it, and only its report of a mode other than the skip mode ends the row (`mode_seen`). Till then the
 /// queue holds, and a late confirm starts the agent again in the stored mode (`restart_unconfirmed`). A pick of the skip mode itself owes
 /// nothing: the person chose it.
-pub(crate) fn host_picked_mode(state: &mut State, key: &ConvKey, picked: &str, switches_live: bool) {
+pub(crate) fn host_picked_mode(inner: &Inner, state: &mut State, key: &ConvKey, picked: &str, switches_live: bool) {
     let host = state.user.clone();
     let now = state.shares.now();
     let by = ShareDecider { kind: ShareDeciderKind::Person, name: format!("{host} picked a mode") };
@@ -413,7 +409,7 @@ pub(crate) fn host_picked_mode(state: &mut State, key: &ConvKey, picked: &str, s
             let program = state.shares.hosted.values().find(|h| h.is_for(key)).map(|h| h.program.clone()).unwrap_or_default();
             state.shares.restores.insert(key.clone(), Restore { since: now, program, ..Restore::default() });
         }
-        Some(_) => drop_row(state, key),
+        Some(_) => drop_row(inner, state, key),
         None => {}
     }
     changed(state, ids);

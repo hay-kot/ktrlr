@@ -247,7 +247,7 @@ impl TranscriptStore for Store {
     fn history(&self, cwd: &str, id: &str) -> HistoryMeta {
         let Some(text) = session_file(&self.0, cwd, id).and_then(|file| std::fs::read_to_string(file).ok()) else { return HistoryMeta::default() };
         let (model, effort) = session_choice(&text);
-        HistoryMeta { mode: None, model, effort }
+        HistoryMeta { mode: None, model, effort, mode_end: None }
     }
 
     fn lists(&self) -> bool {

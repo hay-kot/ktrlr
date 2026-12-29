@@ -11,6 +11,8 @@ use super::history::{Scope, Summary};
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct HistoryMeta {
     pub mode: Option<String>,
+    /// Where the record line that names `mode` ends, in bytes, for a record that only grows (claude's transcript).
+    pub mode_end: Option<u64>,
     pub model: Option<String>,
     pub effort: Option<String>,
 }

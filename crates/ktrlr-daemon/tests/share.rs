@@ -5818,9 +5818,6 @@ fn a_skip_mode_left_in_claudes_transcript_never_becomes_its_stored_mode() {
     let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
     a.level("skip");
     a.share_view(|v| v["skip_state"] == "on");
-    a.level("editors");
-    wait_for("claude goes back to the mode it had", || a.switches_to("default") == 1);
-    conversation_until(&mut a.conn, &a.session, |v| v["mode"] == "default");
     // A message sent during Skip leaves bypassPermissions as the transcript's last mode, and nothing writes a newer one.
     let shown = a.status();
     let conversation = shown["agent_session_id"].as_str().unwrap_or_else(|| panic!("a conversation id in {shown}")).to_owned();
@@ -5831,7 +5828,13 @@ fn a_skip_mode_left_in_claudes_transcript_never_becomes_its_stored_mode() {
     let record = json!({"type": "user", "permissionMode": "bypassPermissions", "message": {"role": "user", "content": "make a file"}});
     let transcript = project.join(format!("{conversation}.jsonl"));
     std::fs::write(&transcript, format!("{record}\n")).unwrap();
-    std::fs::File::options().write(true).open(&transcript).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+    a.level("editors");
+    wait_for("claude goes back to the mode it had", || a.switches_to("default") == 1);
+    conversation_until(&mut a.conn, &a.session, |v| v["mode"] == "default");
+    // The turn goes on after the drop: claude appends records that name no mode.
+    let reply = json!({"type": "assistant", "message": {"id": "m9", "role": "assistant", "content": [{"type": "text", "text": "done"}]}});
+    let append = |line: &Value| std::io::Write::write_all(&mut std::fs::File::options().append(true).open(&transcript).unwrap(), format!("{line}\n").as_bytes()).unwrap();
+    append(&reply);
 
     a.conn.call("conversation.switch", json!({"session": a.session, "view": "terminal", "force": true})).unwrap();
     let back = a.conn.call("conversation.switch", json!({"session": a.session, "view": "conversation"})).unwrap();
@@ -5840,7 +5843,7 @@ fn a_skip_mode_left_in_claudes_transcript_never_becomes_its_stored_mode() {
 
     // In the terminal the person picks Bypass themselves: claude writes it again, after the share, and that counts.
     a.conn.call("conversation.switch", json!({"session": a.session, "view": "terminal", "force": true})).unwrap();
-    std::fs::write(&transcript, format!("{record}\n")).unwrap();
+    append(&record);
     let chosen = a.conn.call("conversation.switch", json!({"session": a.session, "view": "conversation"})).unwrap();
     assert_eq!(chosen["mode"], "bypassPermissions", "{chosen}");
 }

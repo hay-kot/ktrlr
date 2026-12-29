@@ -65,7 +65,7 @@ impl TranscriptStore for Store {
         let mode = turn_payloads(&text).find_map(|payload| preset_of(payload["approval_policy"].as_str()?, payload["sandbox_policy"]["type"].as_str()?));
         let Some(payload) = turn_payloads(&text).next() else { return HistoryMeta { mode, ..HistoryMeta::default() } };
         let effort = payload["effort"].as_str().or_else(|| payload["collaboration_mode"]["settings"]["reasoning_effort"].as_str());
-        HistoryMeta { mode, model: payload["model"].as_str().map(str::to_owned), effort: effort.map(str::to_owned) }
+        HistoryMeta { mode, model: payload["model"].as_str().map(str::to_owned), effort: effort.map(str::to_owned), mode_end: None }
     }
 
     fn lists(&self) -> bool {

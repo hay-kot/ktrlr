@@ -65,9 +65,19 @@ pub(crate) fn command_mode(command: &str) -> Option<String> {
     named.map(|m| if m == "manual" { "default".to_owned() } else { m }).or_else(|| words.contains(&SKIP).then(|| "bypassPermissions".to_owned()))
 }
 
-/// The mode the conversation was last in: claude writes it on every message and on each change.
-pub(crate) fn transcript_mode(text: &str) -> Option<String> {
-    text.lines().rev().filter(|l| l.contains("\"permissionMode\"")).find_map(|line| serde_json::from_str::<Value>(line).ok()?["permissionMode"].as_str().map(str::to_owned))
+/// The mode the conversation was last in, and the byte offset where its line ends: claude writes it on every message and on each change.
+fn transcript_mode_at(text: &str) -> Option<(String, u64)> {
+    let mut end = 0;
+    let mut last = None;
+    for line in text.split_inclusive('\n') {
+        end += line.len() as u64;
+        if line.contains("\"permissionMode\"")
+            && let Some(mode) = serde_json::from_str::<Value>(line.trim_end()).ok().and_then(|record| record["permissionMode"].as_str().map(str::to_owned))
+        {
+            last = Some((mode, end));
+        }
+    }
+    last
 }
 
 /// `command` with its permission flags replaced by `mode`. A structured process also gets `--allow-dangerously-skip-permissions`,
@@ -296,7 +306,8 @@ impl TranscriptStore for Store {
 
     fn history(&self, cwd: &str, id: &str) -> HistoryMeta {
         let Some(text) = transcript_file(&self.0, cwd, id).and_then(|file| std::fs::read_to_string(file).ok()) else { return HistoryMeta::default() };
-        HistoryMeta { mode: transcript_mode(&text), model: transcript_model(&text), effort: None }
+        let mode = transcript_mode_at(&text);
+        HistoryMeta { mode_end: mode.as_ref().map(|(_, end)| *end), mode: mode.map(|(mode, _)| mode), model: transcript_model(&text), effort: None }
     }
 
     fn lists(&self) -> bool {
@@ -2378,8 +2389,12 @@ mod tests {
         ]
         .map(|r| r.to_string())
         .join("\n");
-        assert_eq!(transcript_mode(&text).as_deref(), Some("plan"));
-        assert_eq!(transcript_mode("{\"type\":\"user\"}"), None);
+        assert_eq!(
+            transcript_mode_at(&text).map(|(mode, end)| (mode, end as usize)),
+            Some(("plan".to_owned(), text.find("\"next\"").and_then(|at| text[at..].find('\n').map(|nl| at + nl + 1)).unwrap())),
+            "the offset ends the plan line, before the reply after it"
+        );
+        assert_eq!(transcript_mode_at("{\"type\":\"user\"}"), None);
     }
 
     #[test]

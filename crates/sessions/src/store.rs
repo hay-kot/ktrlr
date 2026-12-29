@@ -372,11 +372,11 @@ CREATE TABLE share_actions (
   guest INTEGER, guest_name TEXT, guest_role TEXT, decided_kind TEXT NOT NULL, decided_by TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX share_actions_by_item ON share_actions (machine, session, agent, item);
 ",
-    // An agent whose skip row went: its own record (claude's transcript) may still name the skip mode, written before `until` (ms since the
-    // epoch, the wall clock the record's file time uses), though nobody chose it.
+    // An agent whose skip row went: the first `record_len` bytes of its own record of `conversation` (claude's transcript, which only grows)
+    // may still name the skip mode, though nobody chose it.
     "
 CREATE TABLE share_skips_left (
-  machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL, skip_mode TEXT NOT NULL, until INTEGER NOT NULL,
+  machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL, skip_mode TEXT NOT NULL, conversation TEXT NOT NULL, record_len INTEGER NOT NULL,
   PRIMARY KEY (session, agent));
 ",
 ];

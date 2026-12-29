@@ -344,6 +344,6 @@ CREATE INDEX share_actions_by_item ON share_actions (machine, session, agent, it
 -- ktrlr migration 36
 
 CREATE TABLE share_skips_left (
-  machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL, skip_mode TEXT NOT NULL, until INTEGER NOT NULL,
+  machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL, skip_mode TEXT NOT NULL, conversation TEXT NOT NULL, record_len INTEGER NOT NULL,
   PRIMARY KEY (session, agent));
 

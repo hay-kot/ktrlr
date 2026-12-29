@@ -2731,10 +2731,13 @@ fn later_conversation(inner: &Arc<Inner>, slot: &Slot, agent: Agent, terminal: &
 }
 
 /// When the agent's own record of conversation `id` last changed, in ms of the wall clock.
-fn record_written_ms(inner: &Arc<Inner>, session: &Session, agent: Agent, id: &str) -> Option<u64> {
-    let file = agent.adapter().store(inner)?.file(&session.path, id)?;
-    let written = std::fs::metadata(file).ok()?.modified().ok()?;
-    written.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+/// The conversation the agent of `key` holds and how long its own record of it is now: what a dropped skip row notes (`skip_left`).
+pub(crate) fn record_len(inner: &Inner, state: &State, key: &ConvKey) -> Option<(String, u64)> {
+    let agent = state.conversations.by_key.get(key)?.agent?;
+    let id = state.sessions.agent(&key.session, &key.agent).ok()?.conversation?;
+    let path = state.sessions.get(&key.session).ok()?.path;
+    let file = agent.adapter().store(inner)?.file(&path, &id)?;
+    Some((id, std::fs::metadata(file).ok()?.len()))
 }
 
 fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, starting: Starting) -> Result<(), RpcError> {
@@ -2752,7 +2755,10 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, st
     // While a share owes the agent its earlier mode, the agent's own record may still say the skip mode: the row holds the earlier one. After
     // the row goes, the record keeps naming the skip mode until the agent writes again, so it counts only when written since.
     let left = inner.state().sessions.skip_left(&key.session, &key.agent).ok().flatten();
-    let stale = |mode: &str| left.as_ref().is_some_and(|(skip, until)| skip == mode && id.as_deref().and_then(|id| record_written_ms(inner, session, agent, id)).is_none_or(|at| at <= *until));
+    // Only a mode line written after the drop is a pick: the record only grows, and the line claude wrote while in Skip stays its last one
+    // until claude writes the mode again, whatever else it appends. A record that gives no place for its mode (codex's) is read as it is.
+    let mode_end = history.mode_end;
+    let stale = |mode: &str| left.as_ref().is_some_and(|left| left.skip_mode == mode && id.as_deref() == Some(left.conversation.as_str()) && mode_end.is_some_and(|end| end <= left.record_len));
     let history_mode = history.mode.filter(|_| !crate::share::skip::has_row(&inner.state(), key)).filter(|mode| !stale(mode));
     let mode = history_mode.or_else(|| row.mode.clone()).or_else(|| agent.adapter().command_mode(command));
     let (command_model, command_effort) = agent.adapter().command_choice(command);
@@ -4281,7 +4287,7 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
         let conversation = entry(&mut state, &slot.key, agent);
         may_take_mode(conversation, agent, &session.id, &input.mode)?;
         let switches_live = agent.adapter().sets_mode_live() && conversation.process.is_some();
-        crate::share::skip::host_picked_mode(&mut state, &slot.key, &input.mode, switches_live);
+        crate::share::skip::host_picked_mode(inner, &mut state, &slot.key, &input.mode, switches_live);
         let conversation = entry(&mut state, &slot.key, agent);
         conversation.error = None;
         conversation.mode_before = slot.agent.mode.clone();

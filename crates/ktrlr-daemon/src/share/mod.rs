@@ -4513,7 +4513,7 @@ mod tests {
                 // An Editor's answer reaches the agent only through `conversation::answer`, which checks the share again under its lock.
                 "answers.rs" => &["ConvKey", "answer", "still_holds"],
                 // Only a person's `share.level`, a mode pick, a share's end or a restart switches the agent's mode; no guest frame reaches it.
-                "skip.rs" => &["ConvKey", "mode_switch", "skip_mode_of", "reported_mode", "mode_stored", "deliver_queued"],
+                "skip.rs" => &["ConvKey", "mode_switch", "skip_mode_of", "reported_mode", "mode_stored", "deliver_queued", "record_len"],
                 // A tick may restart an agent that never confirmed the earlier mode a share owes it, never with a guest's words.
                 "mod.rs" => &["ConvKey", "Unasked", "items_and_status", "image_sources", "images", "queue_changed", "mode_switch"],
                 _ => &[
