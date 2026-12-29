@@ -39,7 +39,7 @@ async function pageBar(tabs: Record<string, unknown>[], store: Record<string, un
     Reorder: class { plan() { return null; } tab(el: Element) { return el; } held() { return false; } down() {} move() {} up() {} },
     pages: () => tabs, layout: () => page.layout ?? { id: "root", children: [] }, pageSidebar: () => page.sidebar ?? null, shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; },
     nextCommand, run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), shell: () => shellStub(), window: () => win, settings: () => ({ zoom: 1 }),
-    notifications: () => ({ unread: 0, changed: 0 }), sharing: () => ({ changed: 0, waiting: Number(store["test.waiting"] ?? 0), on: store["test.sharing"] !== false }),
+    notifications: () => ({ unread: 0, changed: 0 }),
     needsYou: () => store["test.needs"] ?? { count: 0, shown: false },
     BarButton: { new: (_id: string, props: unknown) => Object.assign(element(), { props }) },
     keys: () => [{ section: "global", keys: "cmd-shift-m", action: "machine.menu" }], tint: (c: unknown, level: string) => `${c}/${level}`, daemonMachines: () => [],
@@ -252,26 +252,6 @@ test("the machine picker is the last control: an icon alone, tinted with the acc
   expect((one.nodes[0] as Element).calls.text_color).toBeDefined();
 });
 
-// H8: the Share button sits left of the bell, counts what waits for the host (none at 0) and opens the Share page.
-test("the Share button is left of the bell, counts what waits for the host and opens the Share page", async () => {
-  const waiting = (await pageBar(tabs, { "test.waiting": 3 })).render();
-  const ids = order(waiting);
-  expect(ids.indexOf("page-share")).toBeGreaterThan(-1);
-  expect(ids.indexOf("page-share")).toBeLessThan(ids.indexOf("page-bell"));
-  const button = (row: Element) => (row.findById("page-share")!.nodes[0] as unknown as { props: Record<string, unknown> }).props;
-  expect(button(waiting)).toMatchObject({ label: "Sharing", count: 3 });
-  expect(button((await pageBar(tabs)).render()).count).toBe(0);
-
-  const off = (await pageBar(tabs, { "test.sharing": false })).render();
-  expect(order(off)).toContain("page-share");
-  expect(order(off).indexOf("page-share")).toBeLessThan(order(off).indexOf("page-bell"));
-  expect(button(off).count).toBe(0);
-
-  const bar = await pageBar(tabs);
-  (bar.render().findById("page-share")!.calls.on_click[0] as () => void)();
-  expect(bar.ran).toEqual([["page.open", { kind: "share" }]]);
-});
-
 test("the Needs you button is the first at the right end, and only while the app says it shows", async () => {
   const quiet = order((await pageBar(tabs)).render());
   expect(quiet).not.toContain("page-needs-you");
@@ -290,7 +270,7 @@ test("the right end's buttons sit one gap apart, and a layout with a bar slot ge
   const row = plain.render();
   const end = row.findById("page-bar-end")!;
   expect(end.calls.gap).toEqual([4]);
-  expect(["page-share", "page-bell", "page-machine"].map(id => end.findById(id) !== undefined)).toEqual([true, true, true]);
+  expect((end.nodes as Element[]).map(el => el.calls.id[0])).toEqual(["page-bell", "page-machine"]);
   expect(row.calls.pr).toEqual([8]);
   const slotted = await pageBar(tabs, {}, { platform: "linux" }, {
     layout: { id: "root", children: [{ id: "topbar", children: [{ id: "page-tabs", content: { mod: "page-bar" } }, { id: "status", content: { slot: "bar" } }] }] },
