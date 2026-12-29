@@ -372,6 +372,13 @@ CREATE TABLE share_actions (
   guest INTEGER, guest_name TEXT, guest_role TEXT, decided_kind TEXT NOT NULL, decided_by TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX share_actions_by_item ON share_actions (machine, session, agent, item);
 ",
+    // An agent whose skip row went: its own record (claude's transcript) may still name the skip mode, written before `until` (ms since the
+    // epoch, the wall clock the record's file time uses), though nobody chose it.
+    "
+CREATE TABLE share_skips_left (
+  machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL, skip_mode TEXT NOT NULL, until INTEGER NOT NULL,
+  PRIMARY KEY (session, agent));
+",
 ];
 
 /// The columns a save writes. Tags are in `item_tags`, written beside the row.
@@ -449,6 +456,7 @@ impl SessionStore {
         tx.execute("DELETE FROM conversation_inbox WHERE session = ?", params![old_id])?;
         tx.execute("DELETE FROM conversation_queue_stops WHERE session = ?", params![old_id])?;
         tx.execute("DELETE FROM share_skips WHERE session = ?", params![old_id])?;
+        tx.execute("DELETE FROM share_skips_left WHERE session = ?", params![old_id])?;
         tx.execute("DELETE FROM sessions WHERE id = ?", params![old_id])?;
         insert_session(&tx, "INSERT", next)?;
         write_tags(&tx, (&next.machine, ItemKind::Session, &next.id), &next.tags)?;
@@ -471,6 +479,7 @@ impl SessionStore {
         tx.execute("DELETE FROM conversation_inbox WHERE session = ?", params![id])?;
         tx.execute("DELETE FROM conversation_queue_stops WHERE session = ?", params![id])?;
         tx.execute("DELETE FROM share_skips WHERE session = ?", params![id])?;
+        tx.execute("DELETE FROM share_skips_left WHERE session = ?", params![id])?;
         tx.commit()?;
         Ok(())
     }

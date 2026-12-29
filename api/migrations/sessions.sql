@@ -341,3 +341,9 @@ CREATE TABLE share_actions (
   guest INTEGER, guest_name TEXT, guest_role TEXT, decided_kind TEXT NOT NULL, decided_by TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX share_actions_by_item ON share_actions (machine, session, agent, item);
 
+-- ktrlr migration 36
+
+CREATE TABLE share_skips_left (
+  machine TEXT NOT NULL, session TEXT NOT NULL, agent TEXT NOT NULL, skip_mode TEXT NOT NULL, until INTEGER NOT NULL,
+  PRIMARY KEY (session, agent));
+

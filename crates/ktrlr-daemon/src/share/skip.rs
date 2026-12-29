@@ -292,8 +292,13 @@ fn shares_of(state: &State, key: &ConvKey) -> Vec<String> {
     state.shares.hosted.values().filter(|h| h.is_for(key)).map(|h| h.id.clone()).collect()
 }
 
+/// The wall clock, as the file times of an agent's own record read: the share clock is not one.
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
 fn drop_row(state: &mut State, key: &ConvKey) {
-    if let Err(e) = state.sessions.drop_share_skip(key.session(), key.agent()) {
+    if let Err(e) = state.sessions.drop_share_skip(key.session(), key.agent(), wall_ms()) {
         tracing::warn!(session = %key.session(), "cannot drop the agent's skip row: {e}");
     }
     state.shares.restores.remove(key);

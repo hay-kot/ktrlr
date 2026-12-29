@@ -5812,6 +5812,38 @@ fn the_hosts_own_mode_pick_ends_skip_and_is_what_the_agent_keeps() {
 }
 
 #[test]
+fn a_skip_mode_left_in_claudes_transcript_never_becomes_its_stored_mode() {
+    let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
+    a.level("skip");
+    a.share_view(|v| v["skip_state"] == "on");
+    a.level("editors");
+    wait_for("claude goes back to the mode it had", || a.switches_to("default") == 1);
+    conversation_until(&mut a.conn, &a.session, |v| v["mode"] == "default");
+    // A message sent during Skip leaves bypassPermissions as the transcript's last mode, and nothing writes a newer one.
+    let shown = a.status();
+    let conversation = shown["agent_session_id"].as_str().unwrap_or_else(|| panic!("a conversation id in {shown}")).to_owned();
+    let session = a.conn.call("session.show", json!({"session": a.session})).unwrap();
+    let folder = session["path"].as_str().unwrap_or_else(|| panic!("a folder in {session}")).to_owned();
+    let project = a.h.paths.data_home.join("claude/projects").join(folder.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"));
+    std::fs::create_dir_all(&project).unwrap();
+    let record = json!({"type": "user", "permissionMode": "bypassPermissions", "message": {"role": "user", "content": "make a file"}});
+    let transcript = project.join(format!("{conversation}.jsonl"));
+    std::fs::write(&transcript, format!("{record}\n")).unwrap();
+    std::fs::File::options().write(true).open(&transcript).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+
+    a.conn.call("conversation.switch", json!({"session": a.session, "view": "terminal", "force": true})).unwrap();
+    let back = a.conn.call("conversation.switch", json!({"session": a.session, "view": "conversation"})).unwrap();
+    assert_ne!(back["mode"], "bypassPermissions", "nobody chose Bypass: {back}");
+    assert_ne!(a.stored_mode(), "bypassPermissions");
+
+    // In the terminal the person picks Bypass themselves: claude writes it again, after the share, and that counts.
+    a.conn.call("conversation.switch", json!({"session": a.session, "view": "terminal", "force": true})).unwrap();
+    std::fs::write(&transcript, format!("{record}\n")).unwrap();
+    let chosen = a.conn.call("conversation.switch", json!({"session": a.session, "view": "conversation"})).unwrap();
+    assert_eq!(chosen["mode"], "bypassPermissions", "{chosen}");
+}
+
+#[test]
 fn a_refused_mode_pick_leaves_skip_and_what_the_agent_owes_in_place() {
     let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
     a.level("skip");

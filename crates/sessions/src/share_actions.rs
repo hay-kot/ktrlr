@@ -102,10 +102,26 @@ impl SessionStore {
         Ok(rows)
     }
 
-    /// Forgets the skip row: the agent reported its earlier mode, no process of it runs, or the host picked a mode of its own.
-    pub fn drop_share_skip(&self, session: &str, agent: &str) -> Result<(), SessionError> {
-        self.conn.execute("DELETE FROM share_skips WHERE session = ? AND agent = ?", params![session, agent])?;
+    /// Forgets the skip row: the agent reported its earlier mode, no process of it runs, or the host picked a mode of its own. It notes that the
+    /// agent's own record may name the skip mode up to `now_ms` (wall clock), as `skip_left` reads.
+    pub fn drop_share_skip(&mut self, session: &str, agent: &str, now_ms: u64) -> Result<(), SessionError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO share_skips_left (machine, session, agent, skip_mode, until) SELECT machine, session, agent, skip_mode, ? FROM share_skips WHERE session = ? AND agent = ?",
+            params![now_ms as i64, session, agent],
+        )?;
+        tx.execute("DELETE FROM share_skips WHERE session = ? AND agent = ?", params![session, agent])?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// The skip mode the agent's own record may still name though nobody chose it, and until when (ms, wall clock).
+    pub fn skip_left(&self, session: &str, agent: &str) -> Result<Option<(String, u64)>, SessionError> {
+        let found = self
+            .conn
+            .query_row("SELECT skip_mode, until FROM share_skips_left WHERE session = ? AND agent = ?", params![session, agent], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64)))
+            .optional()?;
+        Ok(found)
     }
 
     /// Puts the earlier mode back in the agent's stored row, in the same transaction that reads the skip row, so a restore that runs twice
@@ -199,14 +215,25 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_skip_row_notes_until_when_the_agents_record_may_name_the_skip_mode() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        assert_eq!(store.skip_left("s-1", "claude").unwrap(), None);
+        store.put_share_skip(&skip(None)).unwrap();
+        store.drop_share_skip("s-1", "claude", 5_000).unwrap();
+        assert_eq!(store.skip_left("s-1", "claude").unwrap(), Some(("bypassPermissions".to_owned(), 5_000)));
+        store.drop_share_skip("s-1", "claude", 9_000).unwrap();
+        assert_eq!(store.skip_left("s-1", "claude").unwrap().map(|left| left.1), Some(5_000), "a drop with no row notes nothing");
+    }
+
+    #[test]
     fn a_second_skip_keeps_the_earlier_mode_of_the_first() {
-        let store = SessionStore::open_in_memory().unwrap();
+        let mut store = SessionStore::open_in_memory().unwrap();
         assert!(store.put_share_skip(&skip(Some("acceptEdits"))).unwrap());
         assert!(!store.put_share_skip(&ShareSkipRow { earlier_mode: Some("bypassPermissions".into()), ..skip(None) }).unwrap());
         assert_eq!(store.share_skip("s-1", "claude").unwrap().unwrap().earlier_mode.as_deref(), Some("acceptEdits"));
         assert_eq!(store.share_skips("local").unwrap().len(), 1);
         assert!(store.share_skips("box").unwrap().is_empty());
-        store.drop_share_skip("s-1", "claude").unwrap();
+        store.drop_share_skip("s-1", "claude", 1).unwrap();
         assert_eq!(store.share_skip("s-1", "claude").unwrap(), None);
     }
 
@@ -219,7 +246,7 @@ mod tests {
         assert_eq!(stored_mode(&store).as_deref(), Some("acceptEdits"), "the reported skip mode is not stored");
         store.upsert_agent(&agent(Some("plan"))).unwrap();
         assert_eq!(stored_mode(&store).as_deref(), Some("plan"), "another mode is");
-        store.drop_share_skip("s-1", "claude").unwrap();
+        store.drop_share_skip("s-1", "claude", 1).unwrap();
         store.upsert_agent(&agent(Some("bypassPermissions"))).unwrap();
         assert_eq!(stored_mode(&store).as_deref(), Some("bypassPermissions"), "the host's own pick, once the row is gone");
     }
@@ -242,7 +269,7 @@ mod tests {
             assert_eq!(store.restore_share_skip("s-1", "claude").unwrap().map(|row| row.earlier_live), Some("default".into()));
             assert_eq!(stored_mode(&store), None, "none before: cleared");
         }
-        store.drop_share_skip("s-1", "claude").unwrap();
+        store.drop_share_skip("s-1", "claude", 1).unwrap();
         assert_eq!(store.restore_share_skip("s-1", "claude").unwrap(), None);
     }
 

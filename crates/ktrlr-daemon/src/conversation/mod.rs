@@ -2735,6 +2735,13 @@ fn later_conversation(inner: &Arc<Inner>, slot: &Slot, agent: Agent, terminal: &
     agent.adapter().store(inner)?.newest(&slot.session.path, since, &held_by_others(inner, &slot.key)).filter(|newest| newest != held)
 }
 
+/// When the agent's own record of conversation `id` last changed, in ms of the wall clock.
+fn record_written_ms(inner: &Arc<Inner>, session: &Session, agent: Agent, id: &str) -> Option<u64> {
+    let file = agent.adapter().store(inner)?.file(&session.path, id)?;
+    let written = std::fs::metadata(file).ok()?.modified().ok()?;
+    written.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+}
+
 fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, starting: Starting) -> Result<(), RpcError> {
     let Slot { key, session, agent: row, command, identity } = &slot;
     if !force && agent_terminal_working(&inner.state(), session, key) {
@@ -2747,8 +2754,11 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, st
     let id = known.or_else(|| guess_id(inner, &slot, agent, terminal));
     let known_models = inner.state().conversations.by_key.get(key).map(|c| c.models.clone()).unwrap_or_default();
     let history = id.as_deref().map(|id| history_of(inner, session, agent, id, &known_models)).unwrap_or_default();
-    // While a share owes the agent its earlier mode, the agent's own record may still say the skip mode: the row holds the earlier one.
-    let history_mode = history.mode.filter(|_| !crate::share::skip::has_row(&inner.state(), key));
+    // While a share owes the agent its earlier mode, the agent's own record may still say the skip mode: the row holds the earlier one. After
+    // the row goes, the record keeps naming the skip mode until the agent writes again, so it counts only when written since.
+    let left = inner.state().sessions.skip_left(&key.session, &key.agent).ok().flatten();
+    let stale = |mode: &str| left.as_ref().is_some_and(|(skip, until)| skip == mode && id.as_deref().and_then(|id| record_written_ms(inner, session, agent, id)).is_none_or(|at| at <= *until));
+    let history_mode = history.mode.filter(|_| !crate::share::skip::has_row(&inner.state(), key)).filter(|mode| !stale(mode));
     let mode = history_mode.or_else(|| row.mode.clone()).or_else(|| agent.adapter().command_mode(command));
     let (command_model, command_effort) = agent.adapter().command_choice(command);
     let model = history.model.or_else(|| row.model.clone()).or(command_model);
