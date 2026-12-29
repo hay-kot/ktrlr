@@ -3,7 +3,7 @@ Ktrlr third-party notices
 Regenerate with mise run notices. See licenses/README.md.
 
 Input-SHA256: 257e42b2eae6af9e140529ce32f56668845ae9c12708bc0d1e6a378333394d40 Cargo.lock
-Input-SHA256: 0788eee3f415e16d662ee3943e9d120627029718f4e994acc16c4afd59ad2637 Cargo.toml
+Input-SHA256: e6407ebaf2775fb8f4ea0b9606ce746e76de5dbbfd12541e5da71eba08266d31 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
 Input-SHA256: 84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847 assets/fonts/LICENSE-SymbolsNerdFont.txt
