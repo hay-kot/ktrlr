@@ -7,6 +7,7 @@
 #### Fixes
 
 - On the iPhone, a long line in a list inside a list wraps. Before, it could end in "...".
+- On the iPhone, a very large or very deeply nested message shows as plain text, 500 lines at a time, so the app stays responsive.
 
 ## [0.1.358] - 2026-12-29
 

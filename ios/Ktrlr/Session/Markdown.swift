@@ -37,6 +37,8 @@ enum Markdown {
     }
 
     static let codeLineLimit = 40
+    /// Lines of a long text that a tap adds.
+    static let pageLines = 500
     /// What an opened tool call shows of a long output or diff before a tap on the rest.
     static let foldedLines = 10
 }
@@ -65,6 +67,24 @@ struct MarkdownText: View {
 
     var body: some View {
         MarkdownBlocksView(blocks: MarkdownCache.parse(text), path: "md", spacing: 12)
+    }
+}
+
+/// Text without formatting. A long one is drawn in pieces and a page at a time: laying out all of it takes seconds.
+struct PlainText: View {
+    let text: String
+    @State private var lines = Markdown.pageLines
+
+    var body: some View {
+        if text.utf8.count <= 4096 {
+            Text(text)
+        } else {
+            let page = plainPage(text: text, lines: UInt32(lines))
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(page.pieces.enumerated()), id: \.offset) { Text($1) }
+                MoreLines(folded: Int(page.hiddenLines), beyond: 0) { lines += Markdown.pageLines }
+            }
+        }
     }
 }
 

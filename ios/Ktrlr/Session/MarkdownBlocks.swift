@@ -49,6 +49,8 @@ struct MarkdownBlockView: View {
             }
         case .table(let aligns, let header, let rows):
             MarkdownTable(aligns: aligns, header: header, rows: rows)
+        case .plain(let text):
+            PlainText(text: text).textSelection(.enabled)
         case .rule:
             Rectangle().fill(theme.color("border")).frame(height: 1).padding(.vertical, 4)
         }
@@ -92,17 +94,17 @@ private struct MarkdownListItem: View {
 }
 
 /// A fenced code block: the language and a copy button above monospaced text that scrolls sideways. A long block shows its first lines
-/// and a "more lines" line that opens the rest; copy always takes the whole text.
+/// and a "more lines" line that opens the next ones; copy always takes the whole text.
 private struct MarkdownCode: View {
     @Environment(\.theme) private var theme
     let language: String?
     let text: String
     let id: String
     @Environment(\.transcriptReader) private var reader
-    @State private var showAll = false
+    @State private var lines = Markdown.codeLineLimit
 
     var body: some View {
-        let cut = showAll ? (shown: text, hidden: 0) : Markdown.cut(text)
+        let cut = Markdown.cut(text, limit: lines)
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language ?? "").font(.system(.caption, design: .monospaced)).foregroundStyle(theme.color("dim"))
@@ -121,7 +123,8 @@ private struct MarkdownCode: View {
             .accessibilityIdentifier("chat-code-scroll")
             if cut.hidden > 0 {
                 Button("\(cut.hidden) more lines") {
-                    if let reader { reader.open { showAll = true } } else { withFold { showAll = true } }
+                    let more = { lines += Markdown.pageLines }
+                    if let reader { reader.open(more) } else { withFold(more) }
                 }
                     .font(.caption)
                     .foregroundStyle(theme.color("dim"))

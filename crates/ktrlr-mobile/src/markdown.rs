@@ -1,5 +1,7 @@
 //! Agent Markdown as a block tree the phone draws. The parse is the desktop's: markdown-rs with the GFM constructs, so a reply
 //! reads the same on both. Swift holds no Markdown rules; it maps these blocks to views.
+//!
+//! A text past the parser's limits, which are the desktop reader's, or past what the phone draws well is shown as the text it is.
 
 use std::collections::HashMap;
 
@@ -7,6 +9,31 @@ use markdown::{
     ParseOptions,
     mdast::{AlignKind, Node},
 };
+
+// The desktop reader's file, so both have one set of limits. The HTML ones in it have no use here.
+#[cfg(test)]
+#[path = "../../../src/markdown/depth_sources.rs"]
+mod depth_sources;
+// `rustfmt::skip`: vendor/ keeps its own format.
+#[allow(dead_code)]
+#[rustfmt::skip]
+#[path = "../../../vendor/gpui-kit/crates/base/src/text/format/markdown_limits.rs"]
+mod limits;
+
+/// Quotes and lists in each other. Each takes from the width: twelve lists leave about 40 points on the narrowest phone.
+const MAX_LEVELS: usize = 12;
+/// Blocks, list items and table cells in one text. Each is a view, and the transcript lays out all of them, not only those in sight.
+const MAX_PARTS: usize = 1500;
+/// Bytes in one paragraph, heading or cell. The time to lay one out grows faster than its length.
+const MAX_PARAGRAPH: usize = 32 * 1024;
+/// Bytes of a text with formatting. The estimate of the parse leaves out what deep indentation costs.
+const MAX_FORMATTED: usize = 128 * 1024;
+/// What a line break inside a paragraph counts as: a styled line takes about as long to lay out as three blocks.
+const BREAK_PARTS: usize = 3;
+/// Bytes of a line without formatting that cost about what a line of its own does.
+const LONG_LINE: usize = 1024;
+/// The parser recurses with the nesting, and the views call it on the main thread, whose stack is 1 MiB.
+const PARSER_STACK: usize = 64 * 1024 * 1024;
 
 /// A stretch of inline text with one style. A hard line break is a "\n" in the text. An image the phone does not load is a run with
 /// the image's alt text and its url as the link.
@@ -73,19 +100,91 @@ pub enum MdBlock {
         rows: Vec<MdRow>,
     },
     Rule,
+    /// The whole text, when it is past a limit: shown as it is, a page at a time.
+    Plain {
+        text: String,
+    },
 }
 
 /// Parses `text` into blocks. A fence or a table the agent has not finished yet (the reply is still streaming) is read as far as it
 /// goes: an open fence is code to the end, and a header row with no delimiter row yet is a paragraph.
 #[uniffi::export]
 pub fn parse_markdown(text: String) -> Vec<MdBlock> {
-    let Ok(root) = markdown::to_mdast(&text, &ParseOptions::gfm()) else {
-        return vec![MdBlock::Paragraph { runs: vec![MdRun { text, ..MdRun::default() }] }];
-    };
+    formatted(&text).unwrap_or_else(|| vec![MdBlock::Plain { text }])
+}
+
+/// The start of a text that is shown without formatting.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PlainPage {
+    /// The text in pieces that each lay out quickly.
+    pub pieces: Vec<String>,
+    /// Lines after it, for the row that shows more. A line cut in its middle counts.
+    pub hidden_lines: u32,
+}
+
+/// The first `lines` lines of `text`. A very long line counts as the lines it wraps to, about.
+#[uniffi::export]
+pub fn plain_page(text: String, lines: u32) -> PlainPage {
+    let mut room = lines as usize;
+    let mut end = 0;
+    for line in text.split_inclusive('\n') {
+        let rows = 1 + line.len() / LONG_LINE;
+        if rows > room {
+            end = text.floor_char_boundary(end + room * LONG_LINE).min(end + line.len());
+            break;
+        }
+        room -= rows;
+        end += line.len();
+    }
+    let (shown, rest) = text.split_at(end);
+    PlainPage {
+        pieces: limits::plain_pieces(shown).into_iter().map(|(_, piece)| piece.to_owned()).filter(|piece| !piece.is_empty()).collect(),
+        hidden_lines: u32::try_from(rest.lines().count()).unwrap_or(u32::MAX),
+    }
+}
+
+/// None when the text is past a limit or the parser cannot read it. The parser panics on some texts (wooorm/markdown-rs#275), which the
+/// thread keeps from the app.
+fn formatted(text: &str) -> Option<Vec<MdBlock>> {
+    if text.len() > MAX_FORMATTED || !limits::within_budget(text, limits::MarkdownBudget::RENDER) {
+        return None;
+    }
+    std::thread::scope(|scope| std::thread::Builder::new().stack_size(PARSER_STACK).spawn_scoped(scope, || parse(text)).ok()?.join().ok()?)
+}
+
+fn parse(text: &str) -> Option<Vec<MdBlock>> {
+    let root = markdown::to_mdast(text, &ParseOptions::gfm()).ok()?;
+    if limits::too_deep(&root) {
+        limits::dismantle(root);
+        return None;
+    }
     let mut definitions = HashMap::new();
     collect_definitions(&root, &mut definitions);
     let cx = Cx { definitions };
-    blocks(&cx, root.children().map(Vec::as_slice).unwrap_or_default())
+    let blocks = blocks(&cx, root.children().map(Vec::as_slice).unwrap_or_default());
+    draws_well(&blocks, MAX_LEVELS, &mut 0).then_some(blocks)
+}
+
+fn draws_well(blocks: &[MdBlock], levels: usize, parts: &mut usize) -> bool {
+    let fits = |runs: &[MdRun], parts: &mut usize| {
+        *parts += BREAK_PARTS * runs.iter().map(|run| run.text.matches('\n').count()).sum::<usize>();
+        *parts <= MAX_PARTS && runs.iter().map(|run| run.text.len()).sum::<usize>() <= MAX_PARAGRAPH
+    };
+    *parts += blocks.len();
+    *parts <= MAX_PARTS
+        && blocks.iter().all(|block| match block {
+            MdBlock::Paragraph { runs } | MdBlock::Heading { runs, .. } => fits(runs, parts),
+            MdBlock::Quote { blocks } => levels > 0 && draws_well(blocks, levels - 1, parts),
+            MdBlock::List { items, .. } => {
+                *parts += items.len();
+                levels > 0 && items.iter().all(|item| draws_well(&item.blocks, levels - 1, parts))
+            }
+            MdBlock::Table { header, rows, .. } => std::iter::once(header).chain(rows).all(|row| {
+                *parts += row.cells.len();
+                *parts <= MAX_PARTS && row.cells.iter().all(|cell| fits(&cell.runs, parts))
+            }),
+            MdBlock::Code { .. } | MdBlock::Rule | MdBlock::Plain { .. } => true,
+        })
 }
 
 struct Cx {
@@ -303,6 +402,62 @@ mod tests {
         let MdBlock::Paragraph { runs } = &blocks[0] else { panic!() };
         assert_eq!(runs[1].link.as_deref(), Some("https://example.com/docs"));
         assert_eq!(blocks.len(), 1);
+    }
+
+    /// Each text through the call Swift makes, on the stack of an iPhone's main thread. It runs in a child process, so a text that ends the
+    /// process fails this test alone and by name.
+    #[test]
+    fn nested_and_large_texts_parse_on_the_main_threads_stack() {
+        const CHILD: &str = "KTRLR_TEST_NESTED_MARKDOWN";
+        if std::env::var_os(CHILD).is_some() {
+            for bytes in [4 * 1024, 32 * 1024, 1024 * 1024] {
+                for (kind, source) in depth_sources::sources(bytes) {
+                    println!("{kind}, {bytes} bytes");
+                    let call = move || {
+                        let blocks = parse_markdown(source);
+                        assert!(draws_well(&blocks, MAX_LEVELS, &mut 0), "past what the phone draws well");
+                        <Vec<MdBlock> as uniffi::Lower<crate::UniFfiTag>>::lower_into_rust_buffer(blocks).destroy();
+                    };
+                    std::thread::Builder::new().stack_size(1024 * 1024).spawn(call).unwrap().join().unwrap();
+                }
+            }
+            println!("all done");
+            return;
+        }
+        let test = "markdown::tests::nested_and_large_texts_parse_on_the_main_threads_stack";
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", test, "--nocapture"]).env(CHILD, "1").output().unwrap();
+        let text = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && text.contains("all done"), "{}: {text}{}", child.status, String::from_utf8_lossy(&child.stderr));
+    }
+
+    #[test]
+    fn a_text_past_a_limit_is_shown_as_it_is() {
+        let lists = |levels: usize| (0..levels).map(|level| format!("{}- **a**\n", "  ".repeat(level))).collect::<String>();
+        let table = |rows: usize| format!("|a|b|\n|-|-|\n{}", "|**x**|y|\n".repeat(rows));
+        let code = |bytes: usize| format!("```\n{}\n```", "x".repeat(bytes));
+        let limits = [
+            ("levels", lists(MAX_LEVELS), lists(MAX_LEVELS + 1)),
+            ("blocks", "**a**\n\n".repeat(MAX_PARTS), "**a**\n\n".repeat(MAX_PARTS + 1)),
+            ("cells", table(MAX_PARTS / 2 - 2), table(MAX_PARTS / 2)),
+            ("lines", "**a**\n".repeat(MAX_PARTS / BREAK_PARTS), "**a**\n".repeat(MAX_PARTS / BREAK_PARTS + 2)),
+            ("a paragraph", format!("**{}**", "a".repeat(MAX_PARAGRAPH)), format!("**{}**", "a".repeat(MAX_PARAGRAPH + 1))),
+            ("all of it", code(MAX_FORMATTED - 8), code(MAX_FORMATTED)),
+        ];
+        for (kind, within, past) in limits {
+            assert!(!matches!(parse_markdown(within)[0], MdBlock::Plain { .. }), "{kind}: still formatted");
+            assert_eq!(parse_markdown(past.clone()), [MdBlock::Plain { text: past }], "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_plain_text_comes_a_page_at_a_time_and_says_what_is_left() {
+        let page = |text: &str, lines| plain_page(text.to_owned(), lines);
+        assert_eq!(page("  a\nb", 2), PlainPage { pieces: vec!["  a\nb".into()], hidden_lines: 0 });
+        assert_eq!(page("a\nb\nc\n", 2).hidden_lines, 1);
+        let line = "\u{20ac}".repeat(10 * LONG_LINE);
+        let cut = page(&line, 5);
+        assert!(line.starts_with(&cut.pieces.concat()) && cut.hidden_lines == 1, "a long line is cut between two characters");
+        assert_eq!(page(&line, 100).pieces.concat(), line);
     }
 
     #[test]

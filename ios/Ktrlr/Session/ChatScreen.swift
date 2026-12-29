@@ -391,7 +391,7 @@ private struct Transcript: View {
             VStack(alignment: .trailing, spacing: 4) {
                 HStack {
                     Spacer(minLength: 48)
-                    Text(turn.text)
+                    PlainText(text: turn.text)
                         .font(.body)
                         .foregroundStyle(theme.color("foreground"))
                         .padding(.horizontal, 12)
@@ -427,7 +427,7 @@ private struct Transcript: View {
                     }
                     .frame(minHeight: 44)
                     if expanded.contains(turn.id) {
-                        Text(turn.text).font(.footnote).italic().foregroundStyle(theme.color("muted")).multilineTextAlignment(.leading)
+                        PlainText(text: turn.text).font(.footnote).italic().foregroundStyle(theme.color("muted")).multilineTextAlignment(.leading)
                             .padding(.leading, 18)
                     }
                 }
@@ -444,7 +444,7 @@ private struct Transcript: View {
                 }
             }
         case .notice:
-            Text(turn.text)
+            PlainText(text: turn.text)
                 .font(.footnote)
                 .foregroundStyle(theme.color("dim"))
                 .frame(maxWidth: .infinity)

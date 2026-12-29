@@ -68,6 +68,25 @@ final class ChatTranscriptTests: XCTestCase {
         }
     }
 
+    /// The deepest nesting the core still formats, on the whole screen. Half of an iPhone's stack stays free for what is above it in the app.
+    func testTheDeepestMessageLeavesRoomOnTheMainStack() async {
+        let hub = FakeHub()
+        let store = hub.makeStore()
+        await flush()
+        let shapes = [
+            ("lists", (0..<12).map { String(repeating: "  ", count: $0) + "- item\n" }.joined()), ("quotes", String(repeating: "> ", count: 12) + "x"),
+            ("lists in quotes", String(repeating: "> - ", count: 6) + "x"),
+        ]
+        for (name, text) in shapes {
+            if case .plain = parseMarkdown(text: text)[0] { XCTFail("\(name) no longer reach the core's limit with a format") }
+            let chat = ChatStore()
+            chat.adopt(FakeConversation(view: view([.turn(turn: turn("a", .assistant, text))])))
+            let screen = ChatScreen(chat: chat, draft: .constant("")).environment(store).environment(\.theme, .hive)
+            let used = mainStackUse { _ = draw(screen, in: CGSize(width: 402, height: 780), fitted: false, folder: "CHAT_SNAPSHOTS", name: "deepest-\(name)") }
+            XCTAssertLessThan(used, 512 * 1024, name)
+        }
+    }
+
     func testARunIsOneLineUntilItOpens() {
         let run = ChatRun(id: "e", text: "Edited alias.rs \u{b7} ran 1 command", failed: 1, live: false, asks: false, turns: [edit, shell])
         func height(open: Bool) -> CGFloat {

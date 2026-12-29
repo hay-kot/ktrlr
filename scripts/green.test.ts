@@ -106,7 +106,7 @@ test("every file the iPhone core includes from outside its crates is an input", 
   const missing: string[] = [];
   for (const crate of crates) {
     for (const file of files(join(root, crate))) {
-      for (const [, included] of readFileSync(file, "utf8").matchAll(/include_(?:str|bytes)!\("([^"]+)"\)/g)) {
+      for (const [, included] of readFileSync(file, "utf8").matchAll(/(?:include_(?:str|bytes)!\(|#\[path = )"([^"]+)"/g)) {
         const path = relative(root, resolve(dirname(file), included));
         if (!covered(path)) missing.push(`${relative(root, file)} includes ${path}`);
       }

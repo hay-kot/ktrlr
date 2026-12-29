@@ -9,6 +9,8 @@ pub mod body;
 pub mod chart;
 pub mod code_header;
 #[cfg(test)]
+mod depth_sources;
+#[cfg(test)]
 mod depth_tests;
 pub mod doc_links;
 pub mod fences;

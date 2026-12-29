@@ -40,6 +40,23 @@ func draw<V: View>(_ view: V, in space: CGSize, fitted: Bool = true, settle: Tim
     return (size, window)
 }
 
+/// About how many bytes of the main thread's stack `work` uses: the room below this call is painted, and what `work` changed was used.
+/// A simulator can give the main thread more stack than an iPhone's 1 MiB, so a test there must measure and not wait for a crash.
+@MainActor
+func mainStackUse(of work: () -> Void) -> Int {
+    let painted = 768 * 1024
+    // The painting's own calls run right below this frame.
+    let margin = 32 * 1024
+    var here: UInt8 = 0
+    let top = withUnsafeMutablePointer(to: &here) { Int(bitPattern: $0) }
+    let area = UnsafeMutableRawBufferPointer(start: UnsafeMutableRawPointer(bitPattern: top - margin - painted), count: painted)
+    let paint: UInt8 = 0xA5
+    memset(area.baseAddress!, Int32(paint), painted)
+    work()
+    let untouched = area.firstIndex { $0 != paint } ?? painted
+    return margin + painted - untouched
+}
+
 /// The tallest picture, in pixels, `drawHierarchy` draws: the GPU's largest texture.
 let largestTexture: CGFloat = 8192
 

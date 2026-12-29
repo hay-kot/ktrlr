@@ -16,7 +16,7 @@ struct AskDock: View {
             Label(ask.source == .permission ? "Asks to run" : "Asks", systemImage: ask.source == .permission ? "lock.shield" : "questionmark.bubble")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(theme.color("blocked"))
-            Text(ask.question)
+            PlainText(text: ask.question)
                 .font(.subheadline)
                 .foregroundStyle(theme.color("foreground"))
                 .frame(maxWidth: .infinity, alignment: .leading)
