@@ -2125,12 +2125,13 @@ Change what a guest of a share may do, as a pick in the guest's role list in the
 
 ## `share.parts`
 
-Show the guests of a share the documents of its project, or take them away: documents is true or false, share the share's id with its machine (`box/sh-1a2b3c4d`). Guests read every Markdown document of the project's Drive folder, and nothing outside it. Only a person may switch them on, with the switch in the share's People pane: an agent's call with true fails, false always works. Sharing is off by default and not usable yet.
+Show the guests of a share the documents of its project or the tasks of its session, or take them away: documents and tasks are true or false, at least one of them, share the share's id with its machine (`box/sh-1a2b3c4d`). Guests read every Markdown document of the project's Drive folder, and nothing outside it, and the tasks assigned to the session with everything under them. Only a person may switch either on, with the switches in the share's People pane: an agent's call with true fails, false always works. Sharing is off by default and not usable yet.
 
 | Argument | Required |
 |---|---|
 | `share` | yes |
-| `documents` | yes |
+| `documents` | no |
+| `tasks` | no |
 
 ## `share.withdraw`
 
@@ -2179,7 +2180,7 @@ Add one hour to a share that ends by itself. A share the host stops by hand has 
 
 ## `share.show`
 
-Show a share on the Share page, hosted (local/sh-...) or joined (local/sj-...), with the tabs and splits it was left with. part (agent, the conversation; chat, what its people write to each other and the agent never reads; people, who is in it with their roles, the invite and Stop sharing; or documents, the documents of its project, while guests see them) shows that part of it, in the tab that has it or a new one; split true puts it beside the focused pane. role_list (a guest id, with part people) opens that guest's role list. document (with part documents in a joined share) opens a document by its folder and name as the list shows them. page.open with kind share opens the page itself. Sharing is off by default and not usable yet.
+Show a share on the Share page, hosted (local/sh-...) or joined (local/sj-...), with the tabs and splits it was left with. part (agent, the conversation; chat, what its people write to each other and the agent never reads; people, who is in it with their roles, the invite and Stop sharing; documents, the documents of its project, or tasks, the tasks of its session, while guests see them) shows that part of it, in the tab that has it or a new one; split true puts it beside the focused pane. role_list (a guest id, with part people) opens that guest's role list. document (with part documents in a joined share) opens a document by its folder and name as the list shows them. page.open with kind share opens the page itself. Sharing is off by default and not usable yet.
 
 | Argument | Required |
 |---|---|
