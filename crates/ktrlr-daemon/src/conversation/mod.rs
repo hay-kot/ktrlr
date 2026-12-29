@@ -5166,7 +5166,6 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         committed();
         return;
     };
-    let replaying = conversation.replaying;
     // The agent's record of the conversation has neither the messages nor the `!command` runs that wait for it. They are out of the driver's
     // sight while it applies that record, which would drop or settle them, and they stay behind what it adds.
     let (waiting, were_last) = if loads_history { conversation.take_waiting_rows() } else { (Vec::new(), true) };
