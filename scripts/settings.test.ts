@@ -204,6 +204,22 @@ async function change(raw: string | null, edit: (q: Record<string, any>) => void
 
 let featureList: any[] = [];
 
+test("Always show Needs you is in settings.json only while it is on", async () => {
+  resetDisk('{"zoom":1}');
+  const view = new Settings();
+  const set = async (patch: Record<string, unknown>) => {
+    await settled((cx) => view.setNotifications(patch, cx));
+    return JSON.parse(disk.raw!).notifications;
+  };
+  const other = await set({ badge: false });
+  expect(other.badge).toBe(false);
+  expect(other).not.toHaveProperty("always_show_needs_you");
+  expect((await set({ always_show_needs_you: true })).always_show_needs_you).toBe(true);
+  expect((await set({ dock_bounce: false })).always_show_needs_you, "another change keeps it on").toBe(true);
+  expect(await set({ always_show_needs_you: false })).not.toHaveProperty("always_show_needs_you");
+  expect(disk.toasts).toEqual([]);
+});
+
 test("the nav groups its pages under headings, and a group with no shown page goes", () => {
   record = true;
   featureList = [{ id: "drive", enabled: false, adds: { settings: ["drive"] } }];

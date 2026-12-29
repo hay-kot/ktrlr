@@ -3623,6 +3623,8 @@ export default class Settings extends View {
   setNotifications(patch, cx) {
     this.change((p) => {
       p.notifications = { ...notificationsOf(p), ...patch };
+      // A build before v0.1.362 refuses a settings.json that has this key, so only a person who turned it on has it.
+      if (!p.notifications.always_show_needs_you) delete p.notifications.always_show_needs_you;
       delete p.notify_on;
     }, cx);
   }

@@ -156,6 +156,10 @@ fn minutes_of(time: &str) -> Option<u32> {
     (h < 24 && m < 60).then_some(h * 60 + m)
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// settings.json `notifications`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -164,7 +168,9 @@ pub struct Notifications {
     pub dock_bounce: bool,
     /// The unread count on the bell in the page bar.
     pub badge: bool,
-    /// Keep the Needs you button in the page bar when nothing waits.
+    /// Keep the Needs you button in the page bar when nothing waits. Not written while off: a build before v0.1.362 refuses a
+    /// settings.json that has the key.
+    #[serde(skip_serializing_if = "is_false")]
     pub always_show_needs_you: bool,
     pub events: Vec<Event>,
     pub kinds: Vec<Kind>,

@@ -2777,6 +2777,29 @@ mod tests {
     }
 
     #[test]
+    fn a_settings_change_with_always_show_needs_you_off_writes_no_such_key() {
+        for raw in ["{}", r#"{"notifications":{"badge":false}}"#, r#"{"notifications":{"always_show_needs_you":false}}"#] {
+            let mut person = super::parse_person(raw).unwrap();
+            person.zoom = 1.5;
+            let saved: serde_json::Value = serde_json::from_str(&person_text(&person, raw).unwrap()).unwrap();
+            assert_eq!(saved["zoom"], 1.5);
+            assert!(saved["notifications"].is_object() && saved["notifications"].get("always_show_needs_you").is_none(), "{raw}: {saved}");
+        }
+    }
+
+    #[test]
+    fn always_show_needs_you_turned_on_and_off_again_leaves_no_key() {
+        let mut person = super::parse_person("{}").unwrap();
+        person.notifications.always_show_needs_you = true;
+        let on = person_text(&person, "{}").unwrap();
+        let mut person = super::parse_person(&on).unwrap();
+        assert!(person.notifications.always_show_needs_you, "{on}");
+        person.notifications.always_show_needs_you = false;
+        let off = person_text(&person, &on).unwrap();
+        assert!(!off.contains("always_show_needs_you"), "{off}");
+    }
+
+    #[test]
     fn an_old_notify_on_carries_over_until_events_is_set() {
         use crate::sessions::notify::Event;
         let events = |text: &str| super::parse_person(text).unwrap().notifications.events;
