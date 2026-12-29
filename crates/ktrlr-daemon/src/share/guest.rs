@@ -1308,6 +1308,7 @@ impl Event {
             Event::Snapshot { rows, .. } => rows.iter().map(|held| held.weight).sum(),
             Event::Row(held) => held.weight,
             Event::Image { data, .. } => data.len(),
+            Event::ChatHistory(lines) => lines.iter().map(|line| std::mem::size_of::<ChatLine>() + line.id.len() + line.name.len() + line.text.len()).sum(),
             _ => 0,
         }
     }
@@ -3195,6 +3196,11 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn a_chat_history_weighs_on_the_budget_of_what_waits_for_the_daemon() {
+        assert!(Event::ChatHistory(vec![line("c1", 0, &"x".repeat(1_000)); 200]).weight() >= 200_000);
     }
 
     #[test]

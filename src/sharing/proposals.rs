@@ -469,7 +469,8 @@ pub fn guest_rows(owner: &str, proposals: &[Proposal], over: bool, dismissed: &H
             let look = match p.state {
                 ProposalState::Waiting if over => GuestLook::NotSent,
                 ProposalState::Waiting => GuestLook::Waiting,
-                ProposalState::Dropped => GuestLook::NotSent,
+                // The host keeps back the words of another guest's message that never went out, so there is nothing to show.
+                ProposalState::Dropped if p.mine || !p.text.is_empty() => GuestLook::NotSent,
                 ProposalState::Approved if over || !needs_stand_in(p, &has_row) => return None,
                 ProposalState::Approved if p.not_sent.is_some() => GuestLook::NotDelivered,
                 ProposalState::Approved => GuestLook::Sent,
@@ -892,6 +893,7 @@ mod tests {
             mine("g", "withdrawn", "four"),
             with_item(mine("s", "approved", "five"), "u5"),
             mine("n", "dropped", "six"),
+            proposal("d", 3, "dropped", ""),
         ];
         let rows = guest_rows("local/sj-1", &all, false, &HashSet::new(), no_row);
         let looks: Vec<(&str, GuestLook)> = rows.iter().map(|r| (r.id.as_str(), r.look)).collect();

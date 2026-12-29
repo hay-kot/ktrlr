@@ -1,4 +1,4 @@
-//! A guest's avatar: their initials in a disc. One look for the share chip, both popovers, the host's guest rows, proposal cards and
+//! A guest's avatar: their initials in a disc. One look for the share chip, the People and Chat panes, proposal cards and
 //! the guest's own bar, so the two letters sit centred in the same disc everywhere.
 
 use gpui::*;

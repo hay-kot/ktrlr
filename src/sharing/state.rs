@@ -183,7 +183,7 @@ impl Invite {
 }
 
 /// What the invite's slot shows: the daemon's views carry no part of the link, and `share.link` answers it only to the two Copy buttons
-/// (the dialog's and the share popover's), which put it on the clipboard and nowhere else.
+/// (the dialog's and the People pane's), which put it on the clipboard and nowhere else.
 pub const INVITE_SHOWN: &str = "ktrlr://join#invite-\u{2026}";
 
 /// The link text of a `share.link` answer. None when the answer has none, so a Copy never puts an empty string on the clipboard.
@@ -448,6 +448,11 @@ impl Share {
         self.guests.iter().filter(|g| g.state == GuestState::Allowed)
     }
 
+    /// The guests in the share, with those who lost the connection and may still come back.
+    pub fn present(&self) -> impl Iterator<Item = &Guest> {
+        self.guests.iter().filter(|g| matches!(g.state, GuestState::Allowed | GuestState::Lost))
+    }
+
     pub fn guest(&self, id: u8) -> Option<&Guest> {
         self.guests.iter().find(|g| g.id == id)
     }
@@ -571,8 +576,8 @@ pub struct Shares {
     pub loaded: bool,
     /// How many times the shares changed.
     pub changes: u64,
-    /// The machines that did not answer the last `share.list`, with the reason each gave. Their shares stay in the list; the Share
-    /// popover says why they may be out of date.
+    /// The machines that did not answer the last `share.list`, with the reason each gave. Their shares stay in the list; the strip
+    /// under the tree says why they may be out of date.
     unreachable: BTreeMap<String, String>,
     /// The machines whose `share.settings` said sharing is on, as the share loop last read them.
     enabled: BTreeSet<String>,
@@ -820,7 +825,7 @@ impl Shares {
 
     /// Whether a guest of a share still waits for an answer.
     pub fn is_requesting(&self, share: &str, guest: u8) -> bool {
-        self.get(share).and_then(|s| s.guest(guest)).is_some_and(|g| g.state == GuestState::Requesting)
+        self.get(share).filter(|s| !s.is_over()).and_then(|s| s.guest(guest)).is_some_and(|g| g.state == GuestState::Requesting)
     }
 }
 

@@ -228,7 +228,7 @@ fn folded() -> BTreeSet<String> {
 /// Folds or opens a share's rows, and forgets the shares that are gone.
 fn set_folded(id: &str, fold: bool) {
     let mut all = folded();
-    daemon::with_sharing(|shares, joined| all.retain(|id| shares.get(id).is_some() || joined.knows(id)));
+    daemon::with_sharing(|shares, joined| all.retain(|id| !super::is_gone(shares, joined, id)));
     if fold {
         all.insert(id.to_owned())
     } else {

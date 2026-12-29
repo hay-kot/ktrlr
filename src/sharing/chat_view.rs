@@ -19,8 +19,6 @@ use crate::ui::{self, Icon, sidebar_icons, tokens};
 /// The view name in layouts.
 pub const VIEW: &str = "share-chat";
 const PLACEHOLDER: &str = "Message the people here";
-/// A line's text is this tall at most: 1000 bytes are about eight wrapped lines, and a daemon that sent more cannot fill the pane with one.
-const LINE_CAP: f32 = 400.0;
 /// How far from the end the list may be and still follow new lines.
 const NEAR_END: f32 = 24.0;
 
@@ -50,6 +48,8 @@ pub struct ChatView {
     scroll: ScrollHandle,
     /// The newest line at the last draw.
     newest: Option<String>,
+    /// The end of the list is on screen, so the newest line is too.
+    follows: bool,
     _field: Subscription,
     _watch: Task<()>,
 }
@@ -62,11 +62,29 @@ impl ChatView {
             InputEvent::Change => cx.notify(),
             _ => {}
         });
-        ChatView { share, field, sending: None, placeholder: String::new(), scroll: ScrollHandle::new(), newest: None, _field: events, _watch: daemon::watch_view(cx, |_: &mut Self, cx| cx.notify()) }
+        ChatView {
+            share,
+            field,
+            sending: None,
+            placeholder: String::new(),
+            scroll: ScrollHandle::new(),
+            newest: None,
+            follows: true,
+            _field: events,
+            _watch: daemon::watch_view(cx, |_: &mut Self, cx| cx.notify()),
+        }
     }
 
     pub fn share(&self) -> &str {
         &self.share
+    }
+
+    pub fn focus_target(&self, cx: &App) -> FocusHandle {
+        self.field.read(cx).focus_handle(cx)
+    }
+
+    pub fn follows(&self) -> bool {
+        self.follows
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -158,7 +176,7 @@ impl ChatView {
                             .when(host, |d| d.child(div().flex_none().debug_selector(move || format!("share-chat-host-{at}")).child("Host")))
                             .child(div().flex_none().child(ui::time::clock_ms(line.at as i64))),
                     )
-                    .child(div().min_w_0().max_h(z(LINE_CAP)).overflow_hidden().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(line.shown_text())),
+                    .child(div().min_w_0().text_size(z(tokens::text::FIELD)).text_color(c("foreground")).child(line.shown_text())),
             )
             .into_any_element()
     }
@@ -171,14 +189,17 @@ impl ChatView {
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.shown().unwrap_or_else(|| Shown { lines: Vec::new(), me: None, agent: "The agent".to_owned(), closed: Some("This share has ended".to_owned()) });
-        // Drawn is seen: the pane is on screen only when its tab is.
-        chat::mark_seen(&self.share);
-        let newest = shown.lines.last().map(|line| format!("{}/{}", line.from, line.id));
+        let newest = shown.lines.last().map(ChatLine::key);
+        self.follows = self.newest.is_none() || self.near_end();
         if newest != self.newest {
-            if self.newest.is_none() || self.near_end() {
+            if self.follows {
                 self.scroll.scroll_to_bottom();
             }
             self.newest = newest;
+        }
+        // Drawn is seen, for the pane is on screen only when its tab is. A line that came below what the person reads is not drawn yet.
+        if self.follows {
+            chat::mark_seen(&self.share);
         }
         let words = shown.closed.as_deref().unwrap_or(PLACEHOLDER);
         if words != self.placeholder {

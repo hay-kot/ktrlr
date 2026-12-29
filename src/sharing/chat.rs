@@ -19,7 +19,7 @@ pub const CAN: &str = "chat";
 /// What the line under a composer says when a line is over `MAX_BYTES`.
 pub const TOO_LONG: &str = "That line is over 1000 bytes";
 
-/// shared.json: the time of the last chat line the person saw, by share.
+/// shared.json: the last chat line the person saw, by share.
 const SEEN: &str = "share.chat_seen";
 
 /// One line of chat, as `ShareView.chat` and `JoinedView.chat` have it.
@@ -38,6 +38,11 @@ pub struct ChatLine {
 }
 
 impl ChatLine {
+    /// A line's id is unique for its sender only.
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.from, self.id)
+    }
+
     /// The name every screen shows for the sender.
     pub fn shown_name(&self) -> String {
         shown_name(&self.name)
@@ -59,9 +64,10 @@ pub fn button_tip(agent: &str) -> String {
     format!("Chat with the people here. {agent} does not see it.")
 }
 
-/// Which lines of which shares the person has seen. The daemon that holds the share stamps every line, so one time per share is enough.
+/// The last line of each share the person saw, by `ChatLine::key`. It goes by the place in the list and not by the time: another computer's
+/// clock stamps the lines, and it can step back or be far off.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Seen(BTreeMap<String, u64>);
+pub struct Seen(BTreeMap<String, String>);
 
 impl Seen {
     pub fn load() -> Self {
@@ -70,15 +76,15 @@ impl Seen {
 
     /// The lines of others that came after the last one the person saw. `me` is the person's own place in the share.
     pub fn unread(&self, share: &str, lines: &[ChatLine], me: Option<u8>) -> usize {
-        let seen = self.0.get(share).copied().unwrap_or(0);
-        lines.iter().filter(|line| line.at > seen && Some(line.from) != me).count()
+        let after = self.0.get(share).and_then(|seen| lines.iter().rposition(|line| line.key() == *seen)).map_or(0, |at| at + 1);
+        lines[after..].iter().filter(|line| Some(line.from) != me).count()
     }
 
     /// Whether this moved the share's mark.
-    fn mark(&mut self, share: &str, at: u64) -> bool {
-        let moved = self.0.get(share).is_none_or(|seen| *seen < at);
+    fn mark(&mut self, share: &str, line: String) -> bool {
+        let moved = self.0.get(share) != Some(&line);
         if moved {
-            self.0.insert(share.to_owned(), at);
+            self.0.insert(share.to_owned(), line);
         }
         moved
     }
@@ -100,14 +106,14 @@ pub fn unread_in(seen: &Seen, shares: &Shares, joined: &Joined, share: &str) -> 
 
 /// The person has every line of this share on screen. Whether that was news. Shares that are gone are forgotten.
 pub fn mark_seen(share: &str) -> bool {
-    let newest = |lines: &[ChatLine]| lines.iter().map(|line| line.at).max();
-    let at = daemon::with_sharing(|shares, joined| shares.get(share).map_or_else(|| joined.get(share).and_then(|view| newest(&view.chat)), |hosted| newest(&hosted.chat)));
-    let Some(at) = at else { return false };
+    let newest = |lines: &[ChatLine]| lines.last().map(ChatLine::key);
+    let line = daemon::with_sharing(|shares, joined| shares.get(share).map_or_else(|| joined.get(share).and_then(|view| newest(&view.chat)), |hosted| newest(&hosted.chat)));
+    let Some(line) = line else { return false };
     let mut seen = Seen::load();
-    if !seen.mark(share, at) {
+    if !seen.mark(share, line) {
         return false;
     }
-    daemon::with_sharing(|shares, joined| seen.0.retain(|id, _| shares.get(id).is_some() || joined.knows(id)));
+    daemon::with_sharing(|shares, joined| seen.0.retain(|id, _| !super::is_gone(shares, joined, id)));
     crate::mods::set_shared(SEEN.to_owned(), json!(seen.0));
     true
 }
@@ -125,9 +131,19 @@ mod tests {
         let lines = [line(1, 10), line(0, 20), line(2, 30)];
         let mut seen = Seen::default();
         assert_eq!(seen.unread("local/sh-1", &lines, Some(0)), 2, "the person's own line is never unread");
-        assert!(seen.mark("local/sh-1", 10) && !seen.mark("local/sh-1", 10) && !seen.mark("local/sh-1", 5), "the mark only moves forward");
+        assert!(seen.mark("local/sh-1", lines[0].key()) && !seen.mark("local/sh-1", lines[0].key()));
         assert_eq!(seen.unread("local/sh-1", &lines, Some(0)), 1);
         assert_eq!(seen.unread("local/sh-2", &lines, None), 3, "each share has its own mark");
+        assert_eq!(seen.unread("local/sh-1", &lines[1..], Some(0)), 1, "the line seen last went from the kept ones: all that is left came after it");
+    }
+
+    #[test]
+    fn a_clock_that_is_far_off_or_steps_back_hides_no_line() {
+        let mut lines = vec![line(1, u64::MAX)];
+        let mut seen = Seen::default();
+        seen.mark("local/sj-1", lines[0].key());
+        lines.push(line(2, 5));
+        assert_eq!(seen.unread("local/sj-1", &lines, Some(3)), 1);
     }
 
     #[test]

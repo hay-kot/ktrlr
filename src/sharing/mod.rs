@@ -20,3 +20,12 @@ pub mod typing;
 
 pub use joined::{Joined, JoinedView};
 pub use state::{Departure, Guest, JoinRequest, Share, Shares};
+
+/// Whether the daemons say this share is over or never was. False while one that could know it has not answered.
+pub fn is_gone(shares: &Shares, joined: &Joined, share: &str) -> bool {
+    let machine = share.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine);
+    match shares.get(share) {
+        Some(hosted) => hosted.is_over(),
+        None => !joined.knows(share) && shares.loaded && joined.listed && !shares.unreachable().iter().any(|u| u.machine == machine),
+    }
+}

@@ -1121,6 +1121,8 @@ pub struct AppWindow {
     share_anchors: crate::ui::Anchors,
     /// Why the Share page shows no tab: the hosted share it showed ended.
     stopped_share: Option<share_page::StoppedShare>,
+    /// The shares' tabs as this window last looked at them to save them.
+    share_layouts: crate::sharing::layouts::Layouts,
     /// This window in the app-wide record of who owns each joined share's tab (`sharing::owners`).
     guest_key: crate::sharing::owners::WindowKey,
     /// The Join dialog (`share.join.open`, or a `ktrlr://join#` link) with the subscription that closes it.
@@ -1461,6 +1463,7 @@ impl AppWindow {
             share_trees: None,
             share_anchors: Default::default(),
             stopped_share: None,
+            share_layouts: Default::default(),
             guest_key: crate::sharing::owners::WindowKey::of(window.window_handle().window_id().as_u64()),
             join_dialog: None,
             join_backend: std::sync::Arc::new(crate::sharing::join::DaemonBackend),
@@ -4039,7 +4042,8 @@ impl AppWindow {
     /// whose pane it was, and not while another pane still shows it. An agent that does not run (its session is stopped) is kept, so a
     /// start brings it back.
     fn end_conversations(&mut self, agents: Vec<crate::daemon::ConversationKey>, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = conversation_agents_of(self.model.tabs().flat_map(|t| t.root.panes()));
+        // A share's own tabs come back by themselves and may be far from sight: they do not keep an agent running.
+        let shown = conversation_agents_of(self.model.spaces.iter().filter(|s| !model::is_shared_space(&s.id)).flat_map(|s| &s.tabs).flat_map(|t| t.root.panes()));
         for key in agents {
             let runs = crate::sessions::agents::item(&key.0).is_some_and(|item| crate::sessions::agents::named(&item, &key.1).is_some_and(crate::sessions::agents::is_running));
             if runs && !shown.contains(&key) {
@@ -4976,7 +4980,7 @@ impl AppWindow {
     fn save_view(&mut self) {
         // The menus fade Reopen closed tab by it; the history itself stays in view.json.
         mods::set_shared("tabs.closed".into(), json!(self.model.closed.len()));
-        share_page::save_layouts(&self.model);
+        share_page::save_layouts(&mut self.share_layouts, &self.model);
         let mut view = crate::mirror::View::capture(&self.model);
         if let Some(saved) = &self.initial_view {
             view.preserve_unloaded(saved, |machine| self.documents.get(machine.unwrap_or("")).is_some_and(|s| s.document.is_some()));
@@ -5909,7 +5913,8 @@ impl AppWindow {
         let diff = || self.diff_views.get(pane).map(|(v, _)| v.focus_handle(cx));
         let conversation = || self.conversation_views.get(pane).map(|(v, _)| v.read(cx).focus_target(cx));
         let needs_you = || self.needs_you_views.get(pane).map(|(v, _)| v.focus_handle(cx));
-        inbox().or_else(flow).or_else(diff).or_else(conversation).or_else(needs_you)
+        let chat = || self.chat_views.get(pane).map(|(v, _)| v.read(cx).focus_target(cx));
+        inbox().or_else(flow).or_else(diff).or_else(conversation).or_else(needs_you).or_else(chat)
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {
@@ -9600,7 +9605,7 @@ impl AppWindow {
         }
     }
 
-    /// The question before Stop sharing from the share chip. The command itself (`share.stop`) asks nothing: an agent's call or a key bound to it means it.
+    /// The question before a person's Stop sharing. An agent's `share.stop` asks nothing.
     fn ask_to_stop_share(&mut self, share: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.ask(
             "Stop sharing?",
@@ -22271,6 +22276,7 @@ mod tests {
     fn share_page(cx: &mut gpui::TestAppContext) {
         use crate::conversation_view::VIEW;
         use crate::model::shared_space;
+        use crate::window::{Axis, Content, Node, Tab};
         use serde_json::json;
         if !running_alone("share_page") {
             return;
@@ -22305,6 +22311,8 @@ mod tests {
         crate::daemon::replace_shares_for_test(json!({ "shares": [], "machines": [] }));
         draw(cx);
         assert!(drawn(cx, "share-empty"), "no share: the page says what it is for");
+        let answer = view.update_in(cx, |this, window, cx| this.run_as("tab.new", json!({}), false, window, cx));
+        assert!(answer["error"].is_string(), "the empty page takes no terminal either: {answer}");
         assert!(drawn(cx, "code-filter-field") && !drawn(cx, "code-filter-filter"), "shares have no repo:, tag: or status: to offer in a menu");
 
         let local = json!({
@@ -22387,6 +22395,18 @@ mod tests {
         click(cx, "conversation-chat");
         assert_eq!((panes(&view, cx), view.update(cx, |this, _| this.chat_views.len())), (1, 0), "the button puts it away again");
 
+        click(cx, "share-tree-local/sh-1-chat");
+        let typing = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| this.chat_views.values().next().is_some_and(|(chat, _)| chat.read(cx).focus_target(cx).is_focused(window)))
+        };
+        assert!(typing(&view, cx), "Chat opens with the keyboard in its box");
+        click(cx, "share-tree-local/sh-1-agent");
+        assert!(!typing(&view, cx));
+        click(cx, "share-tree-local/sh-1-chat");
+        assert!(typing(&view, cx), "and so does the way back to it");
+        let chat = view.update(cx, |this, _| this.model.focused_pane().unwrap());
+        view.update_in(cx, |this, window, cx| this.run("pane.close", json!({ "pane": chat }), window, cx));
+
         click(cx, "share-tree-local/sh-1-people");
         assert!(drawn(cx, "share-people") && drawn(cx, "share-people-host-row"), "People opens the share's People pane");
         click(cx, "share-tree-local/sh-1-people");
@@ -22419,10 +22439,24 @@ mod tests {
         assert_eq!(fake.calls.lock().unwrap().last().cloned(), Some(("share.stop".to_owned(), json!({ "share": "local/sh-1" }))));
 
         view.update_in(cx, |this, window, cx| this.run("share.show", json!({ "share": "local/sh-1" }), window, cx));
+        // No document holds this session's tabs here, so a sync drops them: each check places its own.
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "address-form", "", Tab::with_pane("tb-code", "", Node::block("p-code", this.conversation_content("s-1", "claude"))));
+            this.run("pane.close", json!({ "pane": "p-code" }), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(calls(&fake, "conversation.close"), 1, "the share's own tab does not keep the agent running when its last pane in Code closes");
         let mut ended = listed["shares"][0].clone();
         ended["state"] = json!("ended");
         crate::daemon::apply_share_for_test(ended);
-        view.update_in(cx, |this, window, cx| this.sync_share_spaces(window, cx));
+        view.update_in(cx, |this, window, cx| {
+            let chat = Content::View { view: crate::sharing::chat_view::VIEW.into(), props: crate::sharing::chat_view::props("local/sh-1") };
+            let root = Node::container("s-code", Axis::Row, vec![Node::block("p-code", this.conversation_content("s-1", "claude")), Node::block("p-chat", chat)]);
+            this.model.add_space("s-1", "address-form", "", Tab::with_root("tb-code", "", root));
+            this.model.active = Some(shared_space("local/sh-1"));
+            this.sync_share_spaces(window, cx);
+            assert!(this.model.tab_of("p-chat").is_none(), "the chat beside the conversation in Code goes with the share");
+        });
         draw(cx);
         view.update(cx, |this, _| assert!(this.model.space(&shared_space("local/sh-1")).is_none() && this.stopped_share.is_some(), "a share that ended leaves no tabs"));
         assert!(drawn(cx, "share-empty"), "and the page says so");

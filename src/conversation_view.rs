@@ -6,7 +6,7 @@
 
 use crate::run_view::text_owned;
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::time::Instant;
 
@@ -340,7 +340,7 @@ pub struct ConversationView {
     /// What this composer last told the share's guests about the host typing.
     typing: crate::sharing::typing::Pinger,
     /// The shares whose Chat pane is on screen beside this one.
-    chats_shown: BTreeSet<String>,
+    chats_shown: BTreeMap<String, bool>,
     anchors: ui::Anchors,
     /// The pending asks (`ask.create`) of this pane's agent, drawn in the tail row of its conversation.
     asks: Entity<crate::ask_card::AskCards>,
@@ -1150,7 +1150,7 @@ impl ConversationView {
             proposals: Default::default(),
             seen_shares: daemon::share_changes(),
             typing: Default::default(),
-            chats_shown: BTreeSet::new(),
+            chats_shown: BTreeMap::new(),
             menu_list: ui::MenuList::default(),
             anchors: ui::Anchors::default(),
             _watch: watch,

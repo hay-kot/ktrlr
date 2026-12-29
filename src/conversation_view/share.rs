@@ -1,7 +1,7 @@
 //! The share chip in a shared conversation's bar: the guests who are in, or who types. A click shows the share's People pane. The shares
 //! come from the daemon (`daemon::with_shares`).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
@@ -10,6 +10,7 @@ use gpui::*;
 use super::{ConversationView, ConversationViewEvent, space};
 use crate::daemon;
 use crate::settings::{color as c, z};
+use crate::sharing::state::GuestState;
 use crate::sharing::typing::typing_names;
 use crate::sharing::{Guest, Share, chat, chat_view};
 use crate::ui::guest_avatar::guest_avatar;
@@ -60,8 +61,8 @@ impl ConversationView {
         std::mem::replace(&mut self.seen_shares, seen) != seen
     }
 
-    /// Which shares have their Chat pane on screen, as the window draws it.
-    pub fn set_chats_shown(&mut self, shown: &BTreeSet<String>, cx: &mut Context<Self>) {
+    /// The shares that have their Chat pane on screen, each with whether it shows the newest line.
+    pub fn set_chats_shown(&mut self, shown: &BTreeMap<String, bool>, cx: &mut Context<Self>) {
         if self.chats_shown != *shown {
             self.chats_shown.clone_from(shown);
             cx.notify();
@@ -71,18 +72,23 @@ impl ConversationView {
     /// Opens the share's Chat pane beside this one, or closes it again.
     pub(super) fn chat_button(&self, share: &Share, cx: &mut Context<Self>) -> AnyElement {
         let id = share.qualified_id();
-        let shown = self.chats_shown.contains(&id);
-        let unread = if shown { 0 } else { chat::unread_of(&id) };
+        let pane = self.chats_shown.get(&id).copied();
+        let shown = pane.is_some();
+        let unread = if pane == Some(true) { 0 } else { chat::unread_of(&id) };
         chat_view::button("conversation-chat", &crate::programs::name(&share.agent), unread, shown)
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ConversationViewEvent::ToggleChat { share: id.clone() })))
             .into_any_element()
     }
 
-    /// The chip of a shared conversation: the share mark and the tiles of the guests who are in. It sits in the bar's trailing slot, left of
+    /// The chip of a shared conversation: the share mark and the tiles of the guests who are in, faded for one whose connection is lost. It sits in the bar's trailing slot, left of
     /// the buttons that stay put, so it moves nothing when it comes.
     pub(super) fn share_chip(&self, share: &Share, cx: &mut Context<Self>) -> AnyElement {
-        let guests: Vec<&Guest> = share.allowed().collect();
-        let shown = guests.iter().take(TILES).map(|g| guest_avatar(g.initials(), Some(g.id), ("conversation-share-tile", usize::from(g.id)))).collect::<Vec<_>>();
+        let guests: Vec<&Guest> = share.present().collect();
+        let shown = guests
+            .iter()
+            .take(TILES)
+            .map(|g| guest_avatar(g.initials(), Some(g.id), ("conversation-share-tile", usize::from(g.id))).when(g.state == GuestState::Lost, |d| d.opacity(tokens::fade::INACTIVE)))
+            .collect::<Vec<_>>();
         let more = guests.len().saturating_sub(TILES);
         let typing = typing_line(share);
         let tip = match guests.len() {
@@ -197,10 +203,14 @@ mod tests {
         cx.simulate_click(button.center(), gpui::Modifiers::none());
         assert_eq!(cx.read(|cx| host.read(cx).asked.clone()), ["chat local/sh-chat-button"]);
 
-        let shown = std::collections::BTreeSet::from(["local/sh-chat-button".to_owned()]);
+        let shown = std::collections::BTreeMap::from([("local/sh-chat-button".to_owned(), false)]);
         host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.set_chats_shown(&shown, cx)));
         draw(cx);
-        assert!(cx.debug_bounds("conversation-chat-count").is_none(), "nothing is unread while the pane shows");
+        assert!(cx.debug_bounds("conversation-chat-count").is_some(), "the person reads further up in the pane: the line below is still unread");
+        let shown = shown.into_keys().map(|share| (share, true)).collect();
+        host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.set_chats_shown(&shown, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("conversation-chat-count").is_none(), "nothing is unread while the pane shows the newest line");
         assert_eq!(cx.debug_bounds("conversation-chat"), Some(button), "and the button stays where it was");
     }
 
@@ -226,7 +236,7 @@ mod tests {
         crate::daemon::apply_share_for_test(share_of(
             "chip-s",
             "sh-chip",
-            json!([{ "id": 1, "name": "Mia Lind", "state": "allowed", "words": ["amber", "tiger"] }, { "id": 2, "name": "Jo", "state": "left", "words": ["tin", "moss"] }]),
+            json!([{ "id": 1, "name": "Mia Lind", "state": "allowed", "words": ["amber", "tiger"] }, { "id": 2, "name": "Jo", "state": "left", "words": ["tin", "moss"] }, { "id": 3, "name": "Sam", "state": "lost", "words": ["oak", "fern"] }]),
         ));
         host.update(cx, |host, cx| host.view.update(cx, |view, cx| view.follow_daemon(cx)));
         cx.run_until_parked();
@@ -234,6 +244,7 @@ mod tests {
         let chip = cx.debug_bounds("conversation-share").expect("a shared conversation shows its chip");
         assert!(cx.debug_bounds("conversation-share-tile-1").is_some(), "the guest who is in has a tile");
         assert!(cx.debug_bounds("conversation-share-tile-2").is_none(), "the one who left has none");
+        assert!(cx.debug_bounds("conversation-share-tile-3").is_some(), "one who may still come back keeps the tile");
         cx.simulate_click(chip.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(asked(&host, cx), ["people local/sh-chip"], "a click shows who is in the share");

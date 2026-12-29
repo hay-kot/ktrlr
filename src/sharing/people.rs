@@ -295,7 +295,7 @@ impl PeopleView {
         let words = words(guest.shown_name(), about)
             .child(line(format!("share-people-status-{id}"), status, if failed { ui::danger() } else { c("dim") }))
             .when(guest.state == GuestState::Lost, |d| d.opacity(tokens::fade::INACTIVE));
-        let avatar = guest_avatar(guest.initials(), Some(id), ("share-people-guest", usize::from(id)));
+        let avatar = guest_avatar(guest.initials(), Some(id), ("share-people-guest", usize::from(id))).when(guest.state == GuestState::Lost, |d| d.opacity(tokens::fade::INACTIVE));
         row(format!("share-people-row-{id}"), avatar.into_any_element(), words, controls)
     }
 

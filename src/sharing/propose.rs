@@ -138,6 +138,7 @@ impl Composer {
     pub fn render_box(&mut self, host: &str, agent: &str, standing: &Standing, straight: bool, waiting: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let words = match standing {
             Standing::ReadOnly(_) => READING_ALONG.to_owned(),
+            Standing::Closed(why) => why.clone(),
             Standing::Live if straight => format!("Write a message. It goes straight to {agent}."),
             _ => format!("Suggest a message. {host} approves it before {agent} sees it."),
         };

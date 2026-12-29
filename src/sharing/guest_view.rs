@@ -53,7 +53,8 @@ pub struct GuestView {
     /// A Leave is on its way: its button waits so a second click is not a second call.
     leaving: bool,
     /// The share's Chat pane is on screen beside this one.
-    chat_shown: bool,
+    /// The Chat pane is on screen, and whether it shows the newest line.
+    chat_shown: Option<bool>,
     /// Takes the role note off the bar when its time is up. Dropped when a newer note replaces it.
     _note_clock: Option<Task<()>>,
     /// Added to the clock the role note is timed by: a test moves time on without waiting.
@@ -77,7 +78,7 @@ impl GuestView {
             _conversation: None,
             _composer: sends,
             leaving: false,
-            chat_shown: false,
+            chat_shown: None,
             _note_clock: None,
             clock_skew: Duration::ZERO,
             _watch: daemon::watch_view_in(window, cx, |this: &mut Self, window, cx| this.sync(window, cx)),
@@ -156,7 +157,7 @@ impl GuestView {
     }
 
     /// Whether the window draws the share's Chat pane beside this one.
-    pub fn set_chat_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+    pub fn set_chat_shown(&mut self, shown: Option<bool>, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.chat_shown, shown) != shown {
             cx.notify();
         }
@@ -237,8 +238,9 @@ impl GuestView {
         } else {
             None
         };
-        let unread = if self.chat_shown { 0 } else { chat::unread_of(&self.joined) };
-        let chat = chat_view::button("guest-chat", &view.agent_name(), unread, self.chat_shown).on_click(cx.listener(|this, _, _, cx| cx.emit(GuestViewEvent::ToggleChat(this.joined.clone()))));
+        let unread = if self.chat_shown == Some(true) { 0 } else { chat::unread_of(&self.joined) };
+        let chat =
+            chat_view::button("guest-chat", &view.agent_name(), unread, self.chat_shown.is_some()).on_click(cx.listener(|this, _, _, cx| cx.emit(GuestViewEvent::ToggleChat(this.joined.clone()))));
         shell::bar()
             .id("guest-bar")
             .debug_selector(|| "guest-bar".into())
@@ -1041,6 +1043,7 @@ mod tests {
             let standing = super::standing_of(&view);
             assert_eq!(tip(&standing, cx), words, "{state}");
         }
+        assert_eq!(cx.read(|cx| composer.read(cx).placeholder().to_owned()), "This share has ended", "the box says so too");
     }
 
     #[gpui::test]
@@ -1142,7 +1145,7 @@ mod tests {
         click(cx, "guest-chat");
         assert!(events(&host, cx).contains(&GuestViewEvent::ToggleChat(id)));
         let button = cx.debug_bounds("guest-chat");
-        view_of(&host, cx).update(cx, |view, cx| view.set_chat_shown(true, cx));
+        view_of(&host, cx).update(cx, |view, cx| view.set_chat_shown(Some(true), cx));
         draw(cx);
         assert!(!drawn(cx, "guest-chat-count"), "nothing is unread while the pane shows");
         assert_eq!(cx.debug_bounds("guest-chat"), button);

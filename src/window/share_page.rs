@@ -57,21 +57,16 @@ fn shareable() -> Vec<(String, String, String)> {
     crate::daemon::with_shares(|shares| running.into_iter().filter(|(session, agent, _)| shares.of_conversation(session, agent).is_none()).collect())
 }
 
-/// Whether the daemons say this share is over or never was. False while one that could know it has not answered.
 fn is_gone(share: &str) -> bool {
-    let machine = share.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine);
-    crate::daemon::with_sharing(|shares, joined| match shares.get(share) {
-        Some(hosted) => hosted.is_over(),
-        None => !joined.knows(share) && shares.loaded && joined.listed && !shares.unreachable().iter().any(|u| u.machine == machine),
-    })
+    crate::daemon::with_sharing(|shares, joined| crate::sharing::is_gone(shares, joined, share))
 }
 
 fn share_of_space(space: &str) -> Option<&str> {
     model::share_of_space(space)
 }
 
-pub(super) fn save_layouts(model: &model::Model) {
-    layouts::save(model, |space| share_of_space(space).is_some_and(is_gone));
+pub(super) fn save_layouts(own: &mut layouts::Layouts, model: &model::Model) {
+    layouts::save(own, model, |space| share_of_space(space).is_some_and(is_gone));
 }
 
 fn kind_of(share: &str) -> Option<Kind> {
@@ -353,12 +348,16 @@ impl AppWindow {
     pub(super) fn note_shown_chats(&self, cx: &mut Context<Self>) {
         let Some(tab) = self.model.active_tab() else { return };
         let panes: Vec<&Node> = tab.root.panes().into_iter().filter(|n| tab.zoomed.as_ref().is_none_or(|zoomed| *zoomed == n.id)).collect();
-        let shown: BTreeSet<String> = panes.iter().filter_map(|n| self.chat_views.get(&n.id)).map(|(view, _)| view.read(cx).share().to_owned()).collect();
+        let mut shown: BTreeMap<String, bool> = BTreeMap::new();
+        for (view, _) in panes.iter().filter_map(|n| self.chat_views.get(&n.id)) {
+            let view = view.read(cx);
+            *shown.entry(view.share().to_owned()).or_default() |= view.follows();
+        }
         for pane in panes {
             if let Some((view, _)) = self.conversation_views.get(&pane.id) {
                 view.update(cx, |view, cx| view.set_chats_shown(&shown, cx));
             } else if let Some((view, _)) = self.guest_views.get(&pane.id) {
-                view.update(cx, |view, cx| view.set_chat_shown(shown.contains(view.joined_id()), cx));
+                view.update(cx, |view, cx| view.set_chat_shown(shown.get(view.joined_id()).copied(), cx));
             }
         }
     }
@@ -388,7 +387,9 @@ impl AppWindow {
 
     /// Refuses anything but the share's own parts in its tabs: a terminal there would be in no session and on no machine.
     pub(super) fn keep_to_share(&self, space: &str) -> Result<(), String> {
-        if model::is_shared_space(space) { Err(ONLY_ITS_OWN.to_owned()) } else { Ok(()) }
+        // With no tab open the page has a space of its own, which would take one.
+        let page = self.layout_name == PAGE && model::is_page_space(space);
+        if page || model::is_shared_space(space) { Err(ONLY_ITS_OWN.to_owned()) } else { Ok(()) }
     }
 
     /// What decides whether `sync_share_spaces` can find anything new.
@@ -411,6 +412,17 @@ impl AppWindow {
         for space in &gone {
             self.drop_share_space(space, cx);
         }
+        // The button that closes a Chat pane beside a conversation in Code goes with the share.
+        let left: Vec<String> = self
+            .view_blocks(chat_view::VIEW)
+            .into_iter()
+            .filter(|(_, props)| props["share"].as_str().is_some_and(is_gone))
+            .map(|(pane, _)| pane)
+            .filter(|pane| self.model.tab_of(pane).is_some())
+            .collect();
+        for pane in &left {
+            self.model.remove_pane(pane);
+        }
         let mut restored = false;
         for (space, saved) in layouts::load() {
             let Some(share) = share_of_space(&space) else { continue };
@@ -427,7 +439,7 @@ impl AppWindow {
         if restored && self.layout_name == PAGE && self.model.active.is_none() && self.stopped_share.is_none() {
             self.model.active = self.last_share_space();
         }
-        if !gone.is_empty() || restored {
+        if !gone.is_empty() || !left.is_empty() || restored {
             self.sync(window, cx);
         }
         self.guest_seen = self.share_look(cx);

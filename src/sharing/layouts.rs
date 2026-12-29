@@ -46,17 +46,21 @@ fn capture(space: &Space) -> Saved {
     }
 }
 
-/// `before` with the shares `model` shows as they are now. A share it does not show keeps its layout, unless `gone` says it is over.
-fn merged(before: &Layouts, model: &Model, gone: impl Fn(&str) -> bool) -> Layouts {
+/// `before` with the shares whose tabs changed in this window since `own`, its last look at them. Every window shows a hosted share, so one
+/// that wrote all it holds would put back the tabs another window closed. A share that is not shown keeps its layout, unless `gone` says
+/// it is over.
+fn merged(before: &Layouts, own: &mut Layouts, model: &Model, gone: impl Fn(&str) -> bool) -> Layouts {
     let mut next = before.clone();
-    next.extend(model.spaces.iter().filter(|s| is_shared_space(&s.id)).map(|s| (s.id.clone(), capture(s))));
+    let now: Layouts = model.spaces.iter().filter(|s| is_shared_space(&s.id)).map(|s| (s.id.clone(), capture(s))).collect();
+    next.extend(now.iter().filter(|(id, saved)| own.get(*id) != Some(*saved)).map(|(id, saved)| (id.clone(), saved.clone())));
+    *own = now;
     next.retain(|id, _| !gone(id));
     next
 }
 
-pub fn save(model: &Model, gone: impl Fn(&str) -> bool) {
+pub fn save(own: &mut Layouts, model: &Model, gone: impl Fn(&str) -> bool) {
     let before = load();
-    let next = merged(&before, model, gone);
+    let next = merged(&before, own, model, gone);
     if next != before {
         crate::mods::set_shared(LAYOUTS.to_owned(), serde_json::to_value(&next).expect("a layout serializes"));
     }
@@ -112,25 +116,34 @@ mod tests {
     #[test]
     fn a_shares_tabs_splits_and_focus_come_back_and_do_not_take_the_window_over() {
         let model = split();
-        let saved = merged(&Layouts::default(), &model, |_| false);
+        let saved = merged(&Layouts::default(), &mut Layouts::default(), &model, |_| false);
         let read: Layouts = serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
         let mut next = Model::default();
         assert!(restore(&mut next, "shared:local/sj-1", &read["shared:local/sj-1"]));
         assert_eq!(next.active, None, "a restore shows nothing by itself");
-        assert_eq!(merged(&Layouts::default(), &next, |_| false), saved);
+        assert_eq!(merged(&Layouts::default(), &mut Layouts::default(), &next, |_| false), saved);
     }
 
     #[test]
     fn a_share_that_is_not_shown_keeps_its_layout_until_it_is_over() {
-        let saved = merged(&Layouts::default(), &split(), |_| false);
-        assert_eq!(merged(&saved, &Model::default(), |_| false), saved);
-        assert!(merged(&saved, &Model::default(), |id| id == "shared:local/sj-1").is_empty());
+        let saved = merged(&Layouts::default(), &mut Layouts::default(), &split(), |_| false);
+        assert_eq!(merged(&saved, &mut Layouts::default(), &Model::default(), |_| false), saved);
+        assert!(merged(&saved, &mut Layouts::default(), &Model::default(), |id| id == "shared:local/sj-1").is_empty());
+    }
+
+    #[test]
+    fn a_window_does_not_put_back_the_tabs_another_window_closed() {
+        let (mut model, mut own) = (split(), Layouts::default());
+        assert_eq!(merged(&Layouts::default(), &mut own, &model, |_| false).len(), 1);
+        assert!(merged(&Layouts::default(), &mut own, &model, |_| false).is_empty(), "nothing changed here since, so the other window's close stays");
+        model.remove_tab("t2");
+        assert_eq!(merged(&Layouts::default(), &mut own, &model, |_| false).len(), 1, "a change here is written");
     }
 
     #[test]
     fn a_tab_the_window_has_already_is_not_added_twice() {
         let mut model = split();
-        let saved = merged(&Layouts::default(), &model, |_| false);
+        let saved = merged(&Layouts::default(), &mut Layouts::default(), &model, |_| false);
         assert!(!restore(&mut model, "shared:local/other", &saved["shared:local/sj-1"]));
         assert_eq!(model.tabs().count(), 2);
     }
