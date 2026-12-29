@@ -451,12 +451,15 @@ mod tests {
         let long = "Maximiliana Featherstonehaugh-Delacroix";
         let guests = |typing: bool| json!([{ "id": 1, "name": long, "state": "allowed", "words": ["a", "b"], "typing": typing }, { "id": 2, "name": "Sam", "state": "allowed", "words": ["c", "d"], "typing": typing }]);
         let (host, cx) = open_shared(cx, "tl-s", share_of("tl-s", "sh-tl", guests(false)));
+        // Narrow enough that the words cannot fit, so the cut is what keeps them on one line.
+        cx.simulate_resize(gpui::size(gpui::px(320.), gpui::px(600.)));
         draw(cx);
         let line = cx.debug_bounds("conversation-typing-line").expect("the reserved line");
         news(&host, cx, share_of("tl-s", "sh-tl", guests(true)));
         let words = cx.debug_bounds("conversation-typing-line-words").expect("the words");
         assert_eq!(cx.debug_bounds("conversation-typing-line"), Some(line), "the line keeps its bounds");
         assert!(words.right() <= line.right(), "the words are cut at the line's end: {words:?} in {line:?}");
+        assert!(words.size.height <= line.size.height, "the words stay on one line instead of wrapping: {words:?} in {line:?}");
         let share = view_of(&host, cx).read_with(cx, |view, _| view.live_share().expect("the share"));
         let names: Vec<String> = super::typists(&share).into_iter().map(|t| t.name).collect();
         assert_eq!(crate::sharing::typing::typing_names(&names), Some(format!("{long} and Sam are typing")), "the tooltip and label name everyone, whole");
