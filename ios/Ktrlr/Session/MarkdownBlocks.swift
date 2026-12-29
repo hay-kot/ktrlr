@@ -224,7 +224,7 @@ struct Beside: Layout {
         let gutter = mark.width + spacing
         let content = ProposedViewSize(width: proposal.width.map { max(0, $0 - gutter) }, height: nil)
         let body = subviews[1].dimensions(in: content)
-        guard alignment == .firstTextBaseline else { return (gutter, content, 0, 0, CGSize(width: gutter + body.width, height: body.height)) }
+        guard alignment == .firstTextBaseline else { return (gutter, content, 0, 0, CGSize(width: gutter + body.width, height: max(mark.height, body.height))) }
         let shift = body[alignment] - mark[alignment]
         let drop = max(0, shift), lift = max(0, -shift)
         return (gutter, content, drop, lift, CGSize(width: gutter + body.width, height: max(drop + mark.height, lift + body.height)))

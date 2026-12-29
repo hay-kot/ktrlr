@@ -199,7 +199,7 @@ struct AskEnded: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(end.questions.enumerated()), id: \.offset) { _, question in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(question.question).font(.subheadline).foregroundStyle(theme.color("muted"))
+                    PlainText(text: question.question).font(.subheadline).foregroundStyle(theme.color("muted"))
                     if let answer = question.answer { Text(answer).font(.body).foregroundStyle(theme.color("foreground")) }
                 }
                 .accessibilityElement(children: .combine)

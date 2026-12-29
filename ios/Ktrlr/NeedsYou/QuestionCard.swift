@@ -260,7 +260,7 @@ struct QuestionWords: View {
     let font: Font
 
     var body: some View {
-        Text(text)
+        PlainText(text: text)
             .font(font)
             .foregroundStyle(theme.color("foreground"))
             .fixedSize(horizontal: false, vertical: true)

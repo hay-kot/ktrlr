@@ -31,12 +31,14 @@ enum Markdown {
 
     /// The first `limit` lines of `text` and how many lines were left out.
     static func cut(_ text: String, limit: Int = codeLineLimit) -> (shown: String, hidden: Int) {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard lines.count > limit else { return (text, 0) }
         return (lines.prefix(limit).joined(separator: "\n"), lines.count - limit)
     }
 
     static let codeLineLimit = 40
+    /// Bytes that one `Text` lays out quickly, whatever is in them: the size of the core's pieces.
+    static let onePiece = 4096
     /// Lines of a long text that a tap adds.
     static let pageLines = 500
     /// What an opened tool call shows of a long output or diff before a tap on the rest.
@@ -76,7 +78,7 @@ struct PlainText: View {
     @State private var lines = Markdown.pageLines
 
     var body: some View {
-        if text.utf8.count <= 4096 {
+        if text.utf8.count <= Markdown.onePiece {
             Text(text)
         } else {
             let page = plainPage(text: text, lines: UInt32(lines))

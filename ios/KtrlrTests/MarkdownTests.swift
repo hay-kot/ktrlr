@@ -1,8 +1,10 @@
 import KtrlrCore
+import SwiftUI
 import XCTest
 
 @testable import Ktrlr
 
+@MainActor
 final class MarkdownTests: XCTestCase {
     func testInlineRunsKeepTheirStylesAndText() {
         let runs = parseMarkdown(text: "a **bold** word, ~~old~~ and `code`")
@@ -32,8 +34,26 @@ final class MarkdownTests: XCTestCase {
         let cut = Markdown.cut(long)
         XCTAssertEqual(cut.hidden, 15)
         XCTAssertEqual(cut.shown.split(separator: "\n").count, 40)
+        XCTAssertEqual(Markdown.cut(long.replacingOccurrences(of: "\n", with: "\r\n")).hidden, 15, "any line end counts")
         XCTAssertEqual(Markdown.cut("a\nb").hidden, 0)
         XCTAssertEqual(Markdown.cut("a\nb").shown, "a\nb")
+    }
+
+    func testALongPlainTextDrawsOnePageOfIt() {
+        func height<V: View>(_ view: V) -> CGFloat {
+            UIHostingController(rootView: view.frame(width: 402).environment(\.theme, .hive)).sizeThatFits(in: CGSize(width: 402, height: CGFloat.infinity)).height
+        }
+        let line = height(Text("a"))
+        let long = String(repeating: "a line\n", count: 3000)
+        for (name, drawn) in [("text", height(PlainText(text: long))), ("message", height(MarkdownText(text: long))), ("question", height(QuestionWords(text: long, font: .body)))] {
+            XCTAssertGreaterThan(drawn, line * CGFloat(Markdown.pageLines) * 0.9, name)
+            XCTAssertLessThan(drawn, line * CGFloat(Markdown.pageLines) * 1.5, name)
+        }
+    }
+
+    func testAnEmptyQuoteKeepsItsBar() {
+        let quote = UIHostingController(rootView: MarkdownText(text: ">").environment(\.theme, .hive))
+        XCTAssertGreaterThan(quote.sizeThatFits(in: CGSize(width: 402, height: 800)).height, 0)
     }
 
     func testTableAlignmentsMapToTextAndCellAlignment() {

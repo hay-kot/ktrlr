@@ -77,6 +77,8 @@ final class ChatTranscriptTests: XCTestCase {
             ("lists", (0..<12).map { String(repeating: "  ", count: $0) + "- item\n" }.joined()), ("quotes", String(repeating: "> ", count: 12) + "x"),
             ("lists in quotes", String(repeating: "> - ", count: 6) + "x"),
         ]
+        let past = String(repeating: "> ", count: 13) + "x"
+        XCTAssertEqual(parseMarkdown(text: past), [.plain(text: past)], "the core's limit moved: draw the new deepest nesting here")
         for (name, text) in shapes {
             if case .plain = parseMarkdown(text: text)[0] { XCTFail("\(name) no longer reach the core's limit with a format") }
             let chat = ChatStore()

@@ -3,7 +3,7 @@
 //!
 //! A text past the parser's limits, which are the desktop reader's, or past what the phone draws well is shown as the text it is.
 
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 
 use markdown::{
     ParseOptions,
@@ -26,6 +26,10 @@ const MAX_LEVELS: usize = 12;
 const MAX_PARTS: usize = 1500;
 /// Bytes in one paragraph, heading or cell. The time to lay one out grows faster than its length.
 const MAX_PARAGRAPH: usize = 32 * 1024;
+/// Stretches with a style of their own in one text. Each takes its time to lay out, however short it is.
+const MAX_RUNS: usize = 10_000;
+/// Bytes of link targets in all runs together. Each run has its own copy, so one long target can be in a text thousands of times.
+const MAX_LINKS: usize = 1024 * 1024;
 /// Bytes of a text with formatting. The estimate of the parse leaves out what deep indentation costs.
 const MAX_FORMATTED: usize = 128 * 1024;
 /// What a line break inside a paragraph counts as: a styled line takes about as long to lay out as three blocks.
@@ -122,12 +126,29 @@ pub struct PlainPage {
     pub hidden_lines: u32,
 }
 
+/// The characters SwiftUI's `Text` starts a new line at.
+fn is_line_end(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
+/// Each line with its end.
+fn lines_of(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let at = rest.find(is_line_end).unwrap_or(rest.len());
+        let end = if rest[at..].starts_with("\r\n") { at + 2 } else { at + rest[at..].chars().next().map_or(0, char::len_utf8) };
+        let (line, after) = rest.split_at(end);
+        rest = after;
+        (!line.is_empty()).then_some(line)
+    })
+}
+
 /// The first `lines` lines of `text`. A very long line counts as the lines it wraps to, about.
 #[uniffi::export]
 pub fn plain_page(text: String, lines: u32) -> PlainPage {
     let mut room = lines as usize;
     let mut end = 0;
-    for line in text.split_inclusive('\n') {
+    for line in lines_of(&text) {
         let rows = 1 + line.len() / LONG_LINE;
         if rows > room {
             end = text.floor_char_boundary(end + room * LONG_LINE).min(end + line.len());
@@ -138,8 +159,8 @@ pub fn plain_page(text: String, lines: u32) -> PlainPage {
     }
     let (shown, rest) = text.split_at(end);
     PlainPage {
-        pieces: limits::plain_pieces(shown).into_iter().map(|(_, piece)| piece.to_owned()).filter(|piece| !piece.is_empty()).collect(),
-        hidden_lines: u32::try_from(rest.lines().count()).unwrap_or(u32::MAX),
+        pieces: limits::plain_pieces(shown).into_iter().map(|(_, piece)| piece.strip_suffix('\r').unwrap_or(piece).to_owned()).filter(|piece| !piece.is_empty()).collect(),
+        hidden_lines: u32::try_from(lines_of(rest).count()).unwrap_or(u32::MAX),
     }
 }
 
@@ -160,14 +181,14 @@ fn parse(text: &str) -> Option<Vec<MdBlock>> {
     }
     let mut definitions = HashMap::new();
     collect_definitions(&root, &mut definitions);
-    let cx = Cx { definitions };
+    let cx = Cx { definitions, cells: Cell::new(0), link_bytes: Cell::new(0), runs: Cell::new(0) };
     let blocks = blocks(&cx, root.children().map(Vec::as_slice).unwrap_or_default());
-    draws_well(&blocks, MAX_LEVELS, &mut 0).then_some(blocks)
+    (cx.is_whole() && draws_well(&blocks, MAX_LEVELS, &mut 0)).then_some(blocks)
 }
 
 fn draws_well(blocks: &[MdBlock], levels: usize, parts: &mut usize) -> bool {
     let fits = |runs: &[MdRun], parts: &mut usize| {
-        *parts += BREAK_PARTS * runs.iter().map(|run| run.text.matches('\n').count()).sum::<usize>();
+        *parts += BREAK_PARTS * runs.iter().map(|run| run.text.matches(is_line_end).count()).sum::<usize>();
         *parts <= MAX_PARTS && runs.iter().map(|run| run.text.len()).sum::<usize>() <= MAX_PARAGRAPH
     };
     *parts += blocks.len();
@@ -189,6 +210,27 @@ fn draws_well(blocks: &[MdBlock], levels: usize, parts: &mut usize) -> bool {
 
 struct Cx {
     definitions: HashMap<String, String>,
+    /// Table cells so far, and bytes of link targets. The blocks can be far larger than the text here: a short row gets all its columns, and a
+    /// target is copied to each run. So these stop while the blocks are built, and what is past them is left out.
+    cells: Cell<usize>,
+    link_bytes: Cell<usize>,
+    runs: Cell<usize>,
+}
+
+impl Cx {
+    fn has_room_for_cells(&self, count: usize) -> bool {
+        self.cells.set(self.cells.get().saturating_add(count));
+        self.cells.get() <= MAX_PARTS
+    }
+
+    fn has_room_for_link(&self, link: &str) -> bool {
+        self.link_bytes.set(self.link_bytes.get() + link.len());
+        self.link_bytes.get() <= MAX_LINKS
+    }
+
+    fn is_whole(&self) -> bool {
+        self.cells.get() <= MAX_PARTS && self.link_bytes.get() <= MAX_LINKS && self.runs.get() <= MAX_RUNS
+    }
 }
 
 fn collect_definitions(node: &Node, out: &mut HashMap<String, String>) {
@@ -224,6 +266,9 @@ fn block(cx: &Cx, node: &Node) -> Vec<MdBlock> {
         }],
         Node::Table(table) => {
             let width = table.align.len();
+            if !cx.has_room_for_cells(width.saturating_mul(table.children.len())) {
+                return Vec::new();
+            }
             let mut rows = table.children.iter().filter_map(|row| match row {
                 Node::TableRow(row) => Some(MdRow {
                     cells: (0..width).map(|i| MdCell { runs: row.children.get(i).map(|cell| inline(cx, cell.children().map(Vec::as_slice).unwrap_or_default())).unwrap_or_default() }).collect(),
@@ -254,64 +299,67 @@ fn block(cx: &Cx, node: &Node) -> Vec<MdBlock> {
     }
 }
 
-#[derive(Clone, Default)]
-struct Style {
+#[derive(Clone, Copy, Default)]
+struct Style<'a> {
     bold: bool,
     italic: bool,
     strike: bool,
-    link: Option<String>,
+    link: Option<&'a str>,
 }
 
 fn inline(cx: &Cx, nodes: &[Node]) -> Vec<MdRun> {
     let mut runs = Vec::new();
     for node in nodes {
-        inline_node(cx, node, &Style::default(), &mut runs);
+        inline_node(cx, node, Style::default(), &mut runs);
     }
     runs
 }
 
-fn push(runs: &mut Vec<MdRun>, text: &str, style: &Style, code: bool) {
+fn push(cx: &Cx, runs: &mut Vec<MdRun>, text: &str, style: Style, code: bool) {
     if text.is_empty() {
         return;
     }
-    let run = MdRun { text: text.to_owned(), bold: style.bold, italic: style.italic, strike: style.strike, code, link: style.link.clone() };
     match runs.last_mut() {
-        Some(last) if (last.bold, last.italic, last.strike, last.code, &last.link) == (run.bold, run.italic, run.strike, run.code, &run.link) => last.text.push_str(&run.text),
-        _ => runs.push(run),
+        Some(last) if (last.bold, last.italic, last.strike, last.code, last.link.as_deref()) == (style.bold, style.italic, style.strike, code, style.link) => last.text.push_str(text),
+        _ => {
+            cx.runs.set(cx.runs.get() + 1);
+            let link = style.link.filter(|link| cx.has_room_for_link(link)).map(str::to_owned);
+            runs.push(MdRun { text: text.to_owned(), bold: style.bold, italic: style.italic, strike: style.strike, code, link });
+        }
     }
 }
 
-fn inline_node(cx: &Cx, node: &Node, style: &Style, runs: &mut Vec<MdRun>) {
+fn inline_node<'a>(cx: &'a Cx, node: &'a Node, style: Style<'a>, runs: &mut Vec<MdRun>) {
     match node {
-        Node::Text(t) => push(runs, &t.value, style, false),
-        Node::InlineCode(c) => push(runs, &c.value, style, true),
-        Node::Break(_) => push(runs, "\n", style, false),
-        Node::Html(h) => push(runs, &h.value, style, false),
-        Node::Strong(n) => children(cx, &n.children, Style { bold: true, ..style.clone() }, runs),
-        Node::Emphasis(n) => children(cx, &n.children, Style { italic: true, ..style.clone() }, runs),
-        Node::Delete(n) => children(cx, &n.children, Style { strike: true, ..style.clone() }, runs),
-        Node::Link(n) => children(cx, &n.children, Style { link: Some(n.url.clone()), ..style.clone() }, runs),
+        Node::Text(t) => push(cx, runs, &t.value, style, false),
+        Node::InlineCode(c) => push(cx, runs, &c.value, style, true),
+        Node::Break(_) => push(cx, runs, "\n", style, false),
+        Node::Html(h) => push(cx, runs, &h.value, style, false),
+        Node::Strong(n) => children(cx, &n.children, Style { bold: true, ..style }, runs),
+        Node::Emphasis(n) => children(cx, &n.children, Style { italic: true, ..style }, runs),
+        Node::Delete(n) => children(cx, &n.children, Style { strike: true, ..style }, runs),
+        Node::Link(n) => children(cx, &n.children, Style { link: Some(n.url.as_str()), ..style }, runs),
         Node::LinkReference(n) => {
-            let link = cx.definitions.get(&n.identifier).cloned().or_else(|| style.link.clone());
-            children(cx, &n.children, Style { link, ..style.clone() }, runs)
+            let link = cx.definitions.get(&n.identifier).map(String::as_str).or(style.link);
+            children(cx, &n.children, Style { link, ..style }, runs)
         }
         Node::Image(n) => {
             let label = if n.alt.is_empty() { &n.url } else { &n.alt };
-            push(runs, label, &Style { link: Some(n.url.clone()), ..style.clone() }, false)
+            push(cx, runs, label, Style { link: Some(n.url.as_str()), ..style }, false)
         }
         Node::ImageReference(n) => {
-            let link = cx.definitions.get(&n.identifier).cloned();
+            let link = cx.definitions.get(&n.identifier).map(String::as_str);
             let label = if n.alt.is_empty() { &n.identifier } else { &n.alt };
-            push(runs, label, &Style { link, ..style.clone() }, false)
+            push(cx, runs, label, Style { link, ..style }, false)
         }
-        Node::FootnoteReference(n) => push(runs, &format!("[{}]", n.label.as_deref().unwrap_or(&n.identifier)), style, false),
-        other => children(cx, other.children().map(Vec::as_slice).unwrap_or_default(), style.clone(), runs),
+        Node::FootnoteReference(n) => push(cx, runs, &format!("[{}]", n.label.as_deref().unwrap_or(&n.identifier)), style, false),
+        other => children(cx, other.children().map(Vec::as_slice).unwrap_or_default(), style, runs),
     }
 }
 
-fn children(cx: &Cx, nodes: &[Node], style: Style, runs: &mut Vec<MdRun>) {
+fn children<'a>(cx: &'a Cx, nodes: &'a [Node], style: Style<'a>, runs: &mut Vec<MdRun>) {
     for node in nodes {
-        inline_node(cx, node, &style, runs);
+        inline_node(cx, node, style, runs);
     }
 }
 
@@ -418,7 +466,13 @@ mod tests {
                         assert!(draws_well(&blocks, MAX_LEVELS, &mut 0), "past what the phone draws well");
                         <Vec<MdBlock> as uniffi::Lower<crate::UniFfiTag>>::lower_into_rust_buffer(blocks).destroy();
                     };
-                    std::thread::Builder::new().stack_size(1024 * 1024).spawn(call).unwrap().join().unwrap();
+                    let (done, ended) = std::sync::mpsc::channel();
+                    let thread = std::thread::Builder::new().stack_size(1024 * 1024).spawn(move || {
+                        call();
+                        done.send(()).unwrap();
+                    });
+                    ended.recv_timeout(std::time::Duration::from_secs(30)).unwrap_or_else(|error| panic!("{kind}, {bytes} bytes: {error}"));
+                    thread.unwrap().join().unwrap();
                 }
             }
             println!("all done");
@@ -437,15 +491,53 @@ mod tests {
         let code = |bytes: usize| format!("```\n{}\n```", "x".repeat(bytes));
         let limits = [
             ("levels", lists(MAX_LEVELS), lists(MAX_LEVELS + 1)),
+            ("quotes", "> ".repeat(MAX_LEVELS) + "**a**", "> ".repeat(MAX_LEVELS + 1) + "**a**"),
+            ("items", "- **a**\n".repeat(MAX_PARTS / 2 - 1), "- **a**\n".repeat(MAX_PARTS / 2)),
             ("blocks", "**a**\n\n".repeat(MAX_PARTS), "**a**\n\n".repeat(MAX_PARTS + 1)),
             ("cells", table(MAX_PARTS / 2 - 2), table(MAX_PARTS / 2)),
             ("lines", "**a**\n".repeat(MAX_PARTS / BREAK_PARTS), "**a**\n".repeat(MAX_PARTS / BREAK_PARTS + 2)),
+            ("runs", ("`a` b ".repeat(1000) + "\n\n").repeat(MAX_RUNS / 2000), ("`a` b ".repeat(1000) + "\n\n").repeat(MAX_RUNS / 2000 + 1)),
             ("a paragraph", format!("**{}**", "a".repeat(MAX_PARAGRAPH)), format!("**{}**", "a".repeat(MAX_PARAGRAPH + 1))),
             ("all of it", code(MAX_FORMATTED - 8), code(MAX_FORMATTED)),
         ];
         for (kind, within, past) in limits {
             assert!(!matches!(parse_markdown(within)[0], MdBlock::Plain { .. }), "{kind}: still formatted");
             assert_eq!(parse_markdown(past.clone()), [MdBlock::Plain { text: past }], "{kind}");
+        }
+    }
+
+    /// The blocks of these are far larger than the text: they must not be built first and refused after.
+    #[test]
+    fn a_text_whose_blocks_would_be_far_larger_is_shown_as_it_is() {
+        let short_rows = format!("{}\n{}\n{}", "a|".repeat(4000), "-|".repeat(4000), "x\n".repeat(5000));
+        let one_target = format!("{}\n\n[a]: http://x/{}", "[a] ".repeat(7000), "u".repeat(32 * 1024));
+        let one_link = format!("[{}](http://x/{})", "*a* b ".repeat(200), "u".repeat(32 * 1024));
+        for text in [short_rows, one_target, one_link] {
+            let root = markdown::to_mdast(&text, &ParseOptions::gfm()).unwrap();
+            let mut definitions = HashMap::new();
+            collect_definitions(&root, &mut definitions);
+            let cx = Cx { definitions, cells: Cell::new(0), link_bytes: Cell::new(0), runs: Cell::new(0) };
+            let mut buffer = Vec::new();
+            <Vec<MdBlock> as uniffi::Lower<crate::UniFfiTag>>::write(blocks(&cx, root.children().unwrap()), &mut buffer);
+            assert!(buffer.len() < 2 * MAX_LINKS, "{} bytes", buffer.len());
+            assert_eq!(parse_markdown(text.clone()), [MdBlock::Plain { text }]);
+        }
+    }
+
+    #[test]
+    fn a_text_the_parser_is_slow_on_or_panics_on_is_shown_as_it_is() {
+        for text in ["a ".to_owned() + &"|".repeat(20_000), "a\n===\n---\nb\n===".to_owned()] {
+            assert_eq!(parse_markdown(text.clone()), [MdBlock::Plain { text }]);
+        }
+    }
+
+    #[test]
+    fn every_line_end_that_the_phone_draws_counts() {
+        for end in ["\n", "\r", "\r\n", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let page = plain_page(format!("a{end}").repeat(30), 10);
+            assert_eq!((page.pieces.concat().trim_end(), page.hidden_lines), (format!("a{end}").repeat(10).trim_end(), 20), "{end:?}");
+            let pieces = plain_page(format!("a{end}").repeat(3000), 3000).pieces;
+            assert!(pieces.len() > 1 && pieces.iter().all(|piece| !piece.ends_with('\r')), "{end:?}: no empty line where two pieces meet");
         }
     }
 
