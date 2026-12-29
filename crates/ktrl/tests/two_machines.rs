@@ -5692,6 +5692,19 @@ fn two_machines_share_role() {
 
 #[cfg(unix)]
 #[test]
+fn two_machines_share_level() {
+    let (c, _server, made) = shared_on_the_remote();
+    let id = made["id"].as_str().unwrap();
+    let answered = c.f.machines.local.json(&["share", "level", id, "only_me"]);
+    assert_eq!((answered["id"].as_str(), answered["level"].as_str()), (Some(id), Some("only_me")), "the remote answered its share with the id qualified: {answered}");
+    let on_box = c.f.machines.remote.json(&["share", "show", id.strip_prefix("box/").unwrap()]);
+    assert_eq!(on_box["level"], "only_me", "the level changed on box: {on_box}");
+    let nobody = c.f.machines.local.run(&["share", "level", "box/sh-none", "editors"]);
+    assert!(!nobody.status.success() && stderr(&nobody).contains("no share sh-none"), "the remote answered that it has no such share: {}", stderr(&nobody));
+}
+
+#[cfg(unix)]
+#[test]
 fn two_machines_share_uninvite() {
     let (c, _server, made) = shared_on_the_remote();
     let id = made["id"].as_str().unwrap();
@@ -5765,6 +5778,18 @@ fn two_machines_share_joined_chat() {
     let refused = c.f.machines.local.run(&["share", "joined_chat", id, "hello"]);
     assert!(!refused.status.success() && stderr(&refused).contains("not live"), "a share that is not live refuses a line and sends nothing: {}", stderr(&refused));
     let nobody = c.f.machines.local.run(&["share", "joined_chat", "box/sj-none", "hello"]);
+    assert!(!nobody.status.success() && stderr(&nobody).contains("no joined share sj-none"), "the remote answered that it holds no such joined share: {}", stderr(&nobody));
+}
+
+#[cfg(unix)]
+#[test]
+fn two_machines_share_answer() {
+    let (c, _server, started) = remote_joining();
+    let id = started["id"].as_str().unwrap();
+    test_support::wait_for_some("the joined share fails", || (c.f.machines.local.json(&["share", "joined", id])["state"] == "failed").then_some(()));
+    let refused = c.f.machines.local.run(&["share", "answer", id, "ask-1", "--allow"]);
+    assert!(!refused.status.success() && stderr(&refused).contains("cannot answer the agent"), "a share that is not live answers nothing: {}", stderr(&refused));
+    let nobody = c.f.machines.local.run(&["share", "answer", "box/sj-none", "ask-1"]);
     assert!(!nobody.status.success() && stderr(&nobody).contains("no joined share sj-none"), "the remote answered that it holds no such joined share: {}", stderr(&nobody));
 }
 
