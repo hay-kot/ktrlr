@@ -386,8 +386,12 @@ pub(crate) fn mode_refused(inner: &Arc<Inner>, key: &ConvKey, why: &str) {
 
 /// The host picked a mode for `key`'s agent: that pick ends Skip on every share of the conversation, and the row goes first so the pick is
 /// what the agent's row keeps.
-pub(crate) fn host_picked_mode(inner: &Arc<Inner>, key: &ConvKey) {
-    let mut state = inner.state();
+///
+/// Runs under the same lock hold as the pick's own checks, so no turn starts in between. A pick that `switches_live` keeps the row and now
+/// owes the pick: the agent may refuse it, and only its report of a mode other than the skip mode ends the row (`mode_seen`). Till then the
+/// queue holds, and a late confirm starts the agent again in the stored mode (`restart_unconfirmed`). A pick of the skip mode itself owes
+/// nothing: the person chose it.
+pub(crate) fn host_picked_mode(state: &mut State, key: &ConvKey, picked: &str, switches_live: bool) {
     let host = state.user.clone();
     let now = state.shares.now();
     let by = ShareDecider { kind: ShareDeciderKind::Person, name: format!("{host} picked a mode") };
@@ -398,10 +402,19 @@ pub(crate) fn host_picked_mode(inner: &Arc<Inner>, key: &ConvKey) {
         share.put_level(store, CommandLevel::Editors, &by, &host, now);
         ids.push(share.id.clone());
     }
-    if has_row(&state, key) {
-        drop_row(&mut state, key);
+    match skip_row(state, key) {
+        Some(row) if switches_live && row.skip_mode != picked => {
+            if let Err(e) = state.sessions.owe_share_skip_mode(key.session(), key.agent(), picked) {
+                tracing::warn!(session = %key.session(), "cannot note the mode the host picked: {e}");
+            }
+            let now = state.shares.now();
+            let program = state.shares.hosted.values().find(|h| h.is_for(key)).map(|h| h.program.clone()).unwrap_or_default();
+            state.shares.restores.insert(key.clone(), Restore { since: now, program, ..Restore::default() });
+        }
+        Some(_) => drop_row(state, key),
+        None => {}
     }
-    changed(&mut state, ids);
+    changed(state, ids);
 }
 
 /// Shares do not outlive the daemon, so at start every skip row is owed: each agent's stored mode goes back to its earlier one before anything
@@ -449,17 +462,16 @@ impl Shares {
 }
 
 /// An agent whose share is over and that did not report its earlier mode in time gets one notification that says so. The daemon never stops it.
-/// Returns the live shares whose view now shows Stuck, for the caller to send again, and the agents whose restore just turned late.
+/// Returns the live shares whose view now shows Stuck, for the caller to send again, and every agent whose restore is late: a prompt queued
+/// after it turned late still needs the agent started again.
 pub(super) fn tell_stuck(state: &mut State) -> (Vec<String>, Vec<ConvKey>) {
     let now = state.shares.now();
     let mut late_live = Vec::new();
-    let mut late = Vec::new();
     for (key, restore) in state.shares.restores.iter_mut() {
         if restore.shown_late || restore.finishing || now.saturating_sub(restore.since) < RESTORE_CONFIRM_MS {
             continue;
         }
         restore.shown_late = true;
-        late.push(key.clone());
         late_live.extend(state.shares.hosted.iter().filter(|(_, h)| h.is_for(key) && h.ended.is_none()).map(|(id, _)| id.clone()));
     }
     let stuck: Vec<(ConvKey, String)> = state
@@ -486,5 +498,6 @@ pub(super) fn tell_stuck(state: &mut State) -> (Vec<String>, Vec<ConvKey>) {
             Err(e) => tracing::warn!(session = %key.session(), error = %e.message, "cannot store the notification of an agent still in its skip mode"),
         }
     }
+    let late = state.shares.restores.iter().filter(|(_, restore)| restore.shown_late && !restore.finishing).map(|(key, _)| key.clone()).collect();
     (late_live, late)
 }

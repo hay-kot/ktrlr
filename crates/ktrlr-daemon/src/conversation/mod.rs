@@ -4281,12 +4281,13 @@ fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<Conversatio
     let (starting, slot, agent) = to_change(inner, &input.session, input.terminal.as_deref())?;
     let session = &slot.session;
     // A pick that is refused must leave a share's Skip as it is: ending it drops what the agent owes, and nothing would switch it back.
-    may_take_mode(entry(&mut inner.state(), &slot.key, agent), agent, &session.id, &input.mode)?;
-    crate::share::skip::host_picked_mode(inner, &slot.key);
     let (live, (stopped, items_changed)) = {
         let mut state = inner.state();
         let conversation = entry(&mut state, &slot.key, agent);
         may_take_mode(conversation, agent, &session.id, &input.mode)?;
+        let switches_live = agent.adapter().sets_mode_live() && conversation.process.is_some();
+        crate::share::skip::host_picked_mode(&mut state, &slot.key, &input.mode, switches_live);
+        let conversation = entry(&mut state, &slot.key, agent);
         conversation.error = None;
         conversation.mode_before = slot.agent.mode.clone();
         if agent.adapter().sets_mode_live() {

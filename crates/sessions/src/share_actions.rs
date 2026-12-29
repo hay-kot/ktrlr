@@ -95,6 +95,12 @@ impl SessionStore {
         Ok(found)
     }
 
+    /// The host picked `mode` while the agent still runs in its skip mode: the row now owes that mode, so a restore gives the agent the pick.
+    pub fn owe_share_skip_mode(&self, session: &str, agent: &str, mode: &str) -> Result<(), SessionError> {
+        self.conn.execute("UPDATE share_skips SET earlier_mode = ?, earlier_live = ? WHERE session = ? AND agent = ?", params![mode, mode, session, agent])?;
+        Ok(())
+    }
+
     /// Every skip row of this machine: at start, each one is owed.
     pub fn share_skips(&self, machine: &str) -> Result<Vec<ShareSkipRow>, SessionError> {
         let mut stmt = self.conn.prepare(&format!("SELECT {SKIP_COLUMNS} FROM share_skips WHERE machine = ? ORDER BY set_at, session, agent"))?;

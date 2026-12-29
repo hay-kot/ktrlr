@@ -5891,6 +5891,30 @@ fn after_a_restart_a_queued_prompt_waits_for_the_earlier_mode_of_an_agent_left_i
 }
 
 #[test]
+fn a_host_pick_that_claude_never_confirms_holds_the_queue_and_starts_claude_again_in_the_pick() {
+    let stub = format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.args\"\n{}", claude_that_stays_in_bypass().trim_start_matches("#!/bin/sh\n"));
+    let mut a = Asked::start_stub(&stub);
+    a.editor();
+    assert!(a.answer(a.allow()).0);
+    conversation_until(&mut a.conn, &a.session, |v| v["status"] == "idle");
+    a.level("skip");
+    a.share_view(|v| v["skip_state"] == "on");
+    a.conn.call("conversation.mode", json!({"session": a.session, "mode": "acceptEdits"})).unwrap();
+    a.share_view(|v| v["level"] == "editors");
+    wait_for("claude is asked for the pick", || a.switches_to("acceptEdits") == 1);
+
+    a.conn.call("conversation.send", json!({"session": a.session, "text": "after the pick"})).unwrap();
+    let held = conversation_until(&mut a.conn, &a.session, |v| v["queue"].as_array().is_some_and(|q| !q.is_empty()));
+    assert!(!a.h.agent_input().contains("after the pick"), "claude never left Bypass: {held}");
+
+    a.h.set_clock(T0 + 30_000);
+    wait_for("the message goes to a claude started in the pick", || a.h.agent_input().contains("after the pick"));
+    let args = std::fs::read_to_string(a.h.paths.config_home.join("bin/claude.args")).unwrap();
+    let last = args.lines().last().unwrap_or_default();
+    assert!(last.contains("acceptEdits") && !last.contains("bypassPermissions"), "{args}");
+}
+
+#[test]
 fn a_refused_mode_pick_leaves_skip_and_what_the_agent_owes_in_place() {
     let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
     a.level("skip");
