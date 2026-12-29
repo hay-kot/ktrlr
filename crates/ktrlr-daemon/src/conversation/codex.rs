@@ -5,7 +5,7 @@
 //! codex picks the conversation id itself (`thread/start`), so the first id comes back in a reply: the fold queues
 //! messages sent before it and the runtime stores the id in the agent's row when it arrives.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -324,8 +324,8 @@ pub(crate) struct Fold {
     pub(crate) news: ModelNews,
     /// Each skill's name to its SKILL.md path, from `skills/list`: a turn that names `$name` sends the skill too.
     skills: HashMap<String, String>,
-    /// The file change approvals that also grant write access to a folder (`grantRoot`), by request: only the host answers them.
-    grant_root: HashSet<String>,
+    /// The approvals only the host allows, by request, with the reason a guest's allow gets.
+    host_only: HashMap<String, &'static str>,
 }
 
 impl Fold {
@@ -353,7 +353,7 @@ impl Fold {
             effort,
             news: ModelNews::default(),
             skills: HashMap::new(),
-            grant_root: HashSet::new(),
+            host_only: HashMap::new(),
         }
     }
 
@@ -603,6 +603,8 @@ impl Fold {
             "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
                 let Some(tool) = params["itemId"].as_str().map(str::to_owned) else { return (Vec::new(), Signal::None, vec![answer(id, false)]) };
                 let request = id.to_string();
+                let shown = items.get(&tool).and_then(|item| item.tool.as_ref()).map(|call| call.input.clone());
+                let host_only = approval_host_only(method, params, shown.as_ref(), self.settings["cwd"].as_str());
                 let item = items.entry(&tool, || Item {
                     tool: Some(ToolCall { name: "Shell".into(), input: json!({ "command": params["command"] }), ..ToolCall::default() }),
                     ..adapter::item(tool.clone(), ItemKind::Tool)
@@ -610,10 +612,9 @@ impl Fold {
                 let call = item.tool.get_or_insert_with(ToolCall::default);
                 call.status = ToolStatus::Asking;
                 call.request = Some(request.clone());
-                let grants_root = params["grantRoot"].as_str().is_some_and(|root| !root.is_empty());
-                call.host_only = grants_root;
-                if grants_root {
-                    self.grant_root.insert(request.clone());
+                call.host_only = host_only.is_some();
+                if let Some(why) = host_only {
+                    self.host_only.insert(request.clone(), why);
                 }
                 (vec![tool.clone()], Signal::Asking { request, tool }, Vec::new())
             }
@@ -785,8 +786,8 @@ impl FoldApi for Fold {
     /// An approval allows this one call (`accept`), never the session. A file change that also grants a folder is the host's, and a decline of
     /// questions sends no answers.
     fn guest_answer(&self, request: &str, held: &Value, _tool: &ToolCall, answer: &adapter::GuestAnswer) -> Result<Value, &'static str> {
-        if answer.allow && self.grant_root.contains(request) {
-            return Err("Only the host can let codex write to a new folder");
+        if let Some(why) = self.host_only.get(request).filter(|_| answer.allow) {
+            return Err(why);
         }
         if held["questions"] == true {
             return Ok(answer_questions(&held["id"], answer.answers.as_ref().filter(|_| answer.allow)));
@@ -798,7 +799,7 @@ impl FoldApi for Fold {
     }
 
     fn closed(&mut self, request: &str) {
-        self.grant_root.remove(request);
+        self.host_only.remove(request);
     }
 
     fn ready_on_record(&self) -> bool {
@@ -1268,6 +1269,39 @@ pub(crate) fn turns_page(thread: &str, cursor: Option<&str>) -> Value {
 pub(crate) fn page(items: &mut Transcript, result: &Value) -> (Vec<String>, Option<String>) {
     let changed = history(items, &json!({ "turns": result["data"] }));
     (changed, result["nextCursor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned))
+}
+
+const GRANTS_ROOT: &str = "Only the host can let codex write to a new folder";
+const ASKS_MORE: &str = "Only the host can allow this: codex asks for more than the command you see";
+
+/// Whether only the host may allow an approval, and why. A guest reads the row, so everything the approval grants must be in it: the
+/// fields below are the ones that grant nothing beyond the row (codex-cli 0.174's schema). Any other field, or one of these set to
+/// more, such as a network rule, an execpolicy amendment or another folder, makes the approval the host's, also when a newer codex adds it.
+fn approval_host_only(method: &str, params: &Value, shown: Option<&Value>, cwd: Option<&str>) -> Option<&'static str> {
+    let Some(fields) = params.as_object() else { return Some(ASKS_MORE) };
+    let unset = |value: &Value| value.is_null() || value.as_array().is_some_and(Vec::is_empty);
+    let same_folder = |value: &Value| value.is_null() || value.as_str().zip(cwd).is_some_and(|(asked, ours)| asked.trim_end_matches('/') == ours.trim_end_matches('/'));
+    if method == "item/fileChange/requestApproval" {
+        if params["grantRoot"].as_str().is_some_and(|root| !root.is_empty()) {
+            return Some(GRANTS_ROOT);
+        }
+        // The changes come with the item; a request for an item this fold never saw has nothing for the guest to read.
+        let changes_shown = shown.is_some_and(|input| input.get("changes").is_some());
+        let known = fields.iter().all(|(key, value)| matches!(key.as_str(), "itemId" | "threadId" | "turnId" | "startedAtMs" | "reason") || (key == "grantRoot" && unset(value)));
+        return (!known || !changes_shown).then_some(ASKS_MORE);
+    }
+    let command_shown = match shown.and_then(|input| input.get("command")) {
+        Some(row) => row == &params["command"],
+        None => true,
+    };
+    let known = fields.iter().all(|(key, value)| match key.as_str() {
+        "itemId" | "threadId" | "turnId" | "startedAtMs" | "command" | "commandActions" | "reason" => true,
+        "cwd" => same_folder(value),
+        "kind" => value.is_null() || value == "command",
+        "approvalId" | "environmentId" | "networkApprovalContext" | "proposedExecpolicyAmendment" | "proposedNetworkPolicyAmendments" => unset(value),
+        _ => false,
+    });
+    (!known || !command_shown || !params["command"].is_string()).then_some(ASKS_MORE)
 }
 
 #[cfg(test)]
@@ -2008,5 +2042,43 @@ mod tests {
         let with_answers = GuestAnswer { allow: true, answers: Some([("q".to_owned(), vec!["a".to_owned()])].into()), message: None };
         assert!(fold.guest_answer("5", &json!({"id": 5, "questions": false}), &command, &with_answers).is_err(), "an approval takes no answers");
         assert_eq!(fold.guest_answer("5", &json!({"id": 5, "questions": false}), &command, &allow).unwrap()["result"]["decision"], "accept", "never acceptForSession");
+    }
+
+    #[test]
+    fn an_approval_that_asks_for_more_than_its_row_shows_is_the_hosts() {
+        use super::adapter::GuestAnswer;
+        let allow = GuestAnswer { allow: true, ..GuestAnswer::default() };
+        let asked = |extra: Value| {
+            let mut fold = Fold::new(None, "/w", "codex");
+            let mut items = Transcript::default();
+            run(&mut fold, &mut items, json!({"method": "item/started", "params": {"item": {"type": "commandExecution", "id": "x", "command": "ls", "commandActions": [], "status": "inProgress"}}}));
+            let mut params =
+                json!({"itemId": "x", "threadId": "t", "turnId": "u", "startedAtMs": 1, "command": "ls", "cwd": "/w", "reason": "list", "kind": "command", "approvalId": null, "commandActions": []});
+            params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            run(&mut fold, &mut items, json!({"method": "item/commandExecution/requestApproval", "id": 5, "params": params}));
+            let tool = items.get("x").unwrap().tool.clone().unwrap();
+            let refused = fold.guest_answer("5", &json!({"id": 5, "questions": false}), &tool, &allow).is_err();
+            assert_eq!(tool.host_only, refused, "{extra}: the row and the answer agree");
+            tool.host_only
+        };
+        assert!(!asked(json!({})), "a plain command in the session's folder is the guest's to allow");
+        for more in [
+            json!({"networkApprovalContext": {"host": "example.com", "protocol": "https"}}),
+            json!({"proposedExecpolicyAmendment": ["ls"]}),
+            json!({"proposedNetworkPolicyAmendments": [{"host": "example.com", "action": "allow"}]}),
+            json!({"cwd": "/etc"}),
+            json!({"command": "rm -rf /"}),
+            json!({"kind": "writeStdin"}),
+            json!({"approvalId": "sub-1"}),
+            json!({"environmentId": "remote"}),
+            json!({"additionalPermissions": {"network": true}}),
+        ] {
+            assert!(asked(more.clone()), "{more} is more than the row shows");
+        }
+
+        let mut fold = Fold::new(None, "/w", "codex");
+        let mut items = Transcript::default();
+        run(&mut fold, &mut items, json!({"method": "item/fileChange/requestApproval", "id": 6, "params": {"itemId": "unseen", "threadId": "t", "turnId": "u", "startedAtMs": 1}}));
+        assert!(items.get("unseen").unwrap().tool.as_ref().unwrap().host_only, "a change the row never listed");
     }
 }

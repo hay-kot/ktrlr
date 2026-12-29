@@ -652,7 +652,7 @@ impl Fold {
                     call.request = Some(request.clone());
                     // What the answer needs later: `held_for` takes it from the input.
                     call.input["acpOptions"] = params["options"].clone();
-                    call.host_only = call.name == MODE_SWITCH_KIND || once_option(&json!({ "options": params["options"] }), "allow_once").is_none();
+                    call.host_only = call.name == MODE_SWITCH_KIND || once_option(&json!({ "options": params["options"] }), "allow_once").is_none() || !permission_shown(params);
                 }
                 self.open = None;
                 self.asking.insert(tool.clone(), json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } }));
@@ -899,6 +899,25 @@ fn elicitation_content(schema: &Value, answers: &BTreeMap<String, Vec<String>>) 
 
 /// Builds or updates the tool item of an ACP `tool_call`, `tool_call_update` or a permission's `toolCall`. The tool's
 /// name is ACP's kind, which `tool_kind` groups; its title is the input's `description`, as claude's Bash has it.
+/// Whether the guest's row shows all that a permission request asks: `put_tool` keeps the title, the raw input, text content and one
+/// diff. A field outside this list, a terminal or an image in the content, or a second diff (the row keeps one) makes it the host's.
+fn permission_shown(params: &Value) -> bool {
+    let only = |value: &Value, keys: &[&str]| value.as_object().is_some_and(|fields| fields.keys().all(|key| keys.contains(&key.as_str())));
+    let call = &params["toolCall"];
+    let parts = call["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let diffs = parts.iter().filter(|part| part["type"] == "diff").count();
+    let readable = parts.iter().all(|part| match part["type"].as_str() {
+        Some("content") => part["content"]["type"] == "text",
+        Some("diff") => true,
+        _ => false,
+    });
+    only(params, &["sessionId", "toolCall", "options", "_meta"])
+        && only(call, &["toolCallId", "title", "kind", "status", "rawInput", "content", "locations", "rawOutput", "_meta"])
+        && (call["content"].is_null() || call["content"].is_array())
+        && readable
+        && diffs <= 1
+}
+
 fn put_tool(items: &mut Transcript, call: &Value) -> Option<String> {
     let id = call["toolCallId"].as_str()?.to_owned();
     let item = items.entry(&id, || Item { tool: Some(ToolCall { name: "other".into(), input: json!({}), ..ToolCall::default() }), ..adapter::item(id.clone(), ItemKind::Tool) });
@@ -1742,6 +1761,31 @@ mod tests {
         let error = |message: &str| Fold::new("gemini", None, "/w").refusal(&json!({ "code": AUTH_REQUIRED, "message": message }));
         assert_eq!(error("Authentication required"), "gemini needs a login: switch to its terminal and log in there, then send again.");
         assert_eq!(error("cannot reach the login server"), "gemini needs a login: switch to its terminal and log in there, then send again. It said: cannot reach the login server");
+    }
+
+    #[test]
+    fn a_permission_that_asks_for_more_than_its_row_shows_is_the_hosts() {
+        let once = json!([{ "optionId": "yes", "kind": "allow_once" }, { "optionId": "no", "kind": "reject_once" }]);
+        let asked = |call: Value, extra: Value| {
+            let (mut fold, mut items) = opened();
+            let mut params = json!({ "sessionId": "s", "toolCall": call, "options": once });
+            params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            run(&mut fold, &mut items, json!({ "jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": params }));
+            items.get("c1").unwrap().tool.as_ref().unwrap().host_only
+        };
+        let diff = |path: &str| json!({ "type": "diff", "path": path, "oldText": "a", "newText": "b" });
+        let text = json!({ "type": "content", "content": { "type": "text", "text": "runs ls" } });
+        let shown = json!({ "toolCallId": "c1", "kind": "execute", "title": "ls", "rawInput": { "command": "ls" }, "content": [text.clone(), diff("/w/a")], "locations": [{ "path": "/w/a" }] });
+        assert!(!asked(shown, json!({})), "everything is in the row");
+        for (call, extra) in [
+            (json!({ "toolCallId": "c1", "kind": "edit", "content": [diff("/w/a"), diff("/w/b")] }), json!({})),
+            (json!({ "toolCallId": "c1", "kind": "execute", "content": [{ "type": "terminal", "terminalId": "t1" }] }), json!({})),
+            (json!({ "toolCallId": "c1", "kind": "read", "content": [{ "type": "content", "content": { "type": "image", "data": "", "mimeType": "image/png" } }] }), json!({})),
+            (json!({ "toolCallId": "c1", "kind": "execute", "sandbox": "off" }), json!({})),
+            (json!({ "toolCallId": "c1", "kind": "execute" }), json!({ "network": "allow" })),
+        ] {
+            assert!(asked(call.clone(), extra.clone()), "{call} {extra} is more than the row shows");
+        }
     }
 
     #[test]
