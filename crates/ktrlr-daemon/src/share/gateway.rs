@@ -340,6 +340,8 @@ pub(crate) enum Out {
         threads: Arc<SharedThreads>,
         document: String,
         sees_from: u64,
+        /// `document` is the id of a file of the diff.
+        diff: bool,
     },
 }
 
@@ -482,7 +484,14 @@ impl Outbox {
     /// Has the writer send the threads of `document` from thread `sees_from` on.
     pub(crate) fn push_threads(&self, threads: Arc<SharedThreads>, document: &str, sees_from: u64) {
         if crate::lock(&self.threads_waiting).insert(document.to_owned()) {
-            self.queue(Out::Threads { threads, document: document.to_owned(), sees_from });
+            self.queue(Out::Threads { threads, document: document.to_owned(), sees_from, diff: false });
+        }
+    }
+
+    /// Has the writer send the threads of file `id` of the diff, by the rule of `push_threads`.
+    pub(crate) fn push_diff_threads(&self, threads: Arc<SharedThreads>, id: &str, sees_from: u64) {
+        if crate::lock(&self.threads_waiting).insert(id.to_owned()) {
+            self.queue(Out::Threads { threads, document: id.to_owned(), sees_from, diff: true });
         }
     }
 
@@ -572,19 +581,33 @@ fn snapshot_frames(rows: Vec<Row>, status: Status) -> Vec<HostMsg> {
     frames
 }
 
-fn frames_of(out: Out, documents: Option<&SharedDocuments>, threads_waiting: &Mutex<HashSet<String>>) -> Vec<Due> {
+fn frames_of(out: Out, documents: Option<&SharedDocuments>, diff: Option<&diff::SharedDiff>, threads_waiting: &Mutex<HashSet<String>>) -> Vec<Due> {
     match out {
-        Out::Threads { threads, document, sees_from } => {
+        Out::Threads { threads, document, sees_from, diff: on_diff } => {
             // Taken off first: a change after this read queues the list again or goes as a frame of its own.
             crate::lock(threads_waiting).remove(&document);
-            let path = documents.and_then(|documents| documents.path_of(&document));
-            path.map_or_else(Vec::new, |path| threads::frames(&threads, &document, &path, sees_from).into_iter().map(Due::Msg).collect())
+            let board = if on_diff {
+                diff.and_then(|diff| diff.path_of(&document)).map(threads::Board::Diff)
+            } else {
+                documents.and_then(|documents| documents.path_of(&document)).map(threads::Board::Document)
+            };
+            board.map_or_else(Vec::new, |board| threads::frames(&threads, &document, &board, sees_from).into_iter().map(Due::Msg).collect())
         }
         Out::Msg(msg) => vec![Due::Msg(msg)],
         Out::Snapshot { rows, status } => snapshot_frames(rows, status).into_iter().map(Due::Msg).collect(),
         Out::Documents(listed) => list_frames(&listed).into_iter().map(Due::Msg).collect(),
         Out::DiffList(listed) => diff::list_frames(&listed).into_iter().map(Due::Msg).collect(),
         Out::Tasks(tasks, frames) => frames.into_iter().map(|frame| Due::Tasks(tasks.clone(), frame)).collect(),
+    }
+}
+
+/// Whether a frame about threads may still go: its document is shared, or its file of the diff is listed and not held. Any other frame may.
+fn thread_frame_may_go(msg: &HostMsg, documents: Option<&SharedDocuments>, diff: Option<&diff::SharedDiff>) -> bool {
+    match msg {
+        HostMsg::Threads { document, .. } | HostMsg::ThreadChanged { document, .. } | HostMsg::ThreadGone { document, .. } => {
+            diff.is_some_and(|diff| diff.on() && diff.knows(document)) || documents.is_some_and(|documents| documents.may_send_threads(msg))
+        }
+        _ => true,
     }
 }
 
@@ -666,7 +689,7 @@ async fn write_loop(
                     if let Out::DiffList(listed) = &out {
                         diff_listing = Some(listed.clone());
                     }
-                    frames_of(out, documents.as_deref(), &queue.threads_waiting)
+                    frames_of(out, documents.as_deref(), diff.as_deref(), &queue.threads_waiting)
                 }
                 None => break 'frames,
             },
@@ -703,7 +726,7 @@ async fn write_loop(
             if matches!(msg, HostMsg::DiffFile { .. }) && !diff.as_ref().is_some_and(|diff| diff.may_send(&msg)) {
                 continue;
             }
-            if !documents.as_ref().is_none_or(|documents| documents.may_send_threads(&msg)) {
+            if !thread_frame_may_go(&msg, documents.as_deref(), diff.as_deref()) {
                 continue;
             }
             let send = timeout(timing.send_wait, writer.send(&msg));

@@ -9,6 +9,7 @@ use super::super::tests::{by, hosted_of, lost_guest};
 use super::super::threads::frames;
 use super::super::{Guest, RoleWork};
 use super::*;
+use crate::share::thread_text;
 
 const PATH: &str = "plans/address-form.md";
 const EDITOR: u8 = 1;
@@ -16,6 +17,14 @@ const PARTICIPANT: u8 = 2;
 const VIEWER: u8 = 3;
 /// A Participant let in after the first thread, in a share that hides its history.
 const LATE: u8 = 4;
+
+fn doc() -> Board {
+    Board::Document(PATH.into())
+}
+
+fn send_doc() -> SendBoard {
+    SendBoard::Document(PATH.into())
+}
 
 struct Rig {
     shares: Shares,
@@ -54,7 +63,7 @@ impl Rig {
         rig.scan();
         let document = rig.document(PATH);
         let who = Who { by: Author::Guest { id: PARTICIPANT, name: "Guest 2".into() }, sees_from: 0 };
-        rig.hosted().threads.held().start(&who, "aaaa".into(), PATH, Place { quote: "one field".into(), line: 3 }, "Split this?", 1_000).unwrap();
+        rig.hosted().threads.held().start(&who, "aaaa".into(), &doc(), Place { quote: "one field".into(), line: 3, span: None }, "Split this?", 1_000).unwrap();
         for guest in &mut rig.hosted().guests {
             guest.open_documents.push(document.clone());
         }
@@ -102,10 +111,20 @@ impl Rig {
     /// The passages that were asked for are looked for and the threads kept, as the worker does.
     fn work(&mut self) {
         while let Ok(work) = self.work.try_recv() {
-            let ThreadWork::Start(starting) = work else { continue };
-            let found = self.documents().markdown(&starting.document).and_then(|text| place(&text, &starting.quote, starting.line));
-            let id = self.shares.free_thread_id();
-            self.hosted().start_found(2_000, *starting, id, found);
+            match work {
+                ThreadWork::Start(starting) => {
+                    let found = self.documents().markdown(&starting.document).and_then(|text| place(&text, &starting.quote, starting.line));
+                    let id = self.shares.free_thread_id();
+                    self.hosted().start_found(2_000, *starting, id, found);
+                }
+                ThreadWork::StartDiff(starting) => {
+                    let diff = self.hosted().diff.clone().unwrap();
+                    let found = diff_place(&diff, &starting, &read_files);
+                    let id = self.shares.free_thread_id();
+                    self.hosted().start_diff_found(2_000, *starting, id, found);
+                }
+                ThreadWork::Look { .. } | ThreadWork::LookDiff { .. } => {}
+            }
         }
     }
 
@@ -152,7 +171,7 @@ impl Rig {
     }
 
     fn threads(&mut self) -> usize {
-        self.hosted().threads.held().list(PATH, 0).0.len()
+        self.hosted().threads.held().list(&doc(), 0).0.len()
     }
 
     fn proposal(&mut self) -> ShareProposal {
@@ -314,7 +333,7 @@ fn an_editors_send_is_a_card_whose_text_goes_to_no_guest() {
     assert_eq!(rig.asks(EDITOR, send), Some(Ok(true)));
     let card = rig.proposal();
     assert!(card.sent.contains("Split this?") && !::share::wire::valid_proposal_id(&card.id), "no guest can name it: {card:?}");
-    assert_eq!(card.threads, Some(ShareProposalThreads { path: PATH.into(), count: 1 }));
+    assert_eq!(card.threads, Some(ShareProposalThreads { path: PATH.into(), count: 1, diff: false }));
     let send = rig.send();
     assert_eq!(rig.asks(EDITOR, send), Some(Err(ThreadRefused::AlreadyWaiting)));
 
@@ -326,12 +345,12 @@ fn an_editors_send_is_a_card_whose_text_goes_to_no_guest() {
 
     rig.hosted().decide_checked("sh-1", &card.id, Some(&again.digest), 3_000, ProposalState::Approved, by("Priya")).unwrap();
     let ticket = rig.hosted().ticket_for_approved(&card.id).unwrap();
-    assert!(!rig.hosted().threads.held().list(PATH, 0).0[0].head.sent, "approved is not written");
+    assert!(!rig.hosted().threads.held().list(&doc(), 0).0[0].head.sent, "approved is not written");
     assert_eq!(rig.hosted().host_wrote(&ticket, "m-1"), Some(Some(card.id)));
     assert_eq!(rig.answer(EDITOR), Some(Ok(false)));
-    assert!(rig.hosted().threads.held().list(PATH, 0).0[0].head.sent);
+    assert!(rig.hosted().threads.held().list(&doc(), 0).0[0].head.sent);
     assert!(rig.hosted().threads_not_delivered("m-1"));
-    assert!(!rig.hosted().threads.held().list(PATH, 0).0[0].head.sent, "it did not arrive after all");
+    assert!(!rig.hosted().threads.held().list(&doc(), 0).0[0].head.sent, "it did not arrive after all");
     for guest in [EDITOR, PARTICIPANT, VIEWER, LATE] {
         rig.hosted().tell_all_to(guest);
         assert!(!rig.heard(guest).iter().any(|msg| matches!(msg, HostMsg::Proposal { .. })), "guest {guest}");
@@ -399,19 +418,19 @@ fn a_send_leaves_out_the_words_of_a_removed_guest_and_the_host_can_send_them() {
     rig.shares.leave("sh-1", PARTICIPANT);
     let send = rig.send();
     assert_eq!(rig.asks(EDITOR, send), Some(Err(ThreadRefused::NothingNew)));
-    let (text, _, ticket) = rig.hosted().send_for_host(PATH, u64::MAX).unwrap();
+    let (text, _, ticket) = rig.hosted().send_for_host(&send_doc(), u64::MAX).unwrap();
     assert!(text.contains("> Guest 2 (guest): Split this?"), "{text}");
-    assert_eq!(rig.hosted().send_for_host(PATH, u64::MAX), Err(ThreadRefused::AlreadyWaiting));
+    assert_eq!(rig.hosted().send_for_host(&send_doc(), u64::MAX), Err(ThreadRefused::AlreadyWaiting));
     assert_eq!(rig.hosted().host_wrote(&ticket, "m-1"), Some(None));
-    assert_eq!(rig.hosted().send_for_host(PATH, u64::MAX), Err(ThreadRefused::NothingNew));
+    assert_eq!(rig.hosted().send_for_host(&send_doc(), u64::MAX), Err(ThreadRefused::NothingNew));
 }
 
 #[test]
 fn a_host_send_that_does_not_go_opens_its_threads_again() {
     let mut rig = Rig::new();
-    let (_, _, ticket) = rig.hosted().send_for_host(PATH, u64::MAX).unwrap();
+    let (_, _, ticket) = rig.hosted().send_for_host(&send_doc(), u64::MAX).unwrap();
     assert!(rig.hosted().host_did_not_send(&ticket, "taken out"));
-    assert_eq!(rig.hosted().host_would_send(PATH), 1);
+    assert_eq!(rig.hosted().host_would_send(&send_doc()), 1);
 }
 
 #[test]
@@ -421,12 +440,12 @@ fn the_hosts_side_works_on_threads_and_not_while_the_documents_are_off() {
     rig.hosted().host_does(3_000, agent.clone(), "aaaa", HostAct::Reply("Done".into())).unwrap();
     assert_eq!(rig.hosted().host_does(3_000, agent.clone(), "aaaa", HostAct::Edit("c1".into(), "Mine".into())), Err(ThreadRefused::NotAllowed));
     rig.hosted().host_does(3_000, agent.clone(), "aaaa", HostAct::Resolve(true)).unwrap();
-    let place = Place { quote: "one field".into(), line: 3 };
-    rig.hosted().host_starts(3_000, agent.clone(), "bbbb".into(), PATH, place.clone(), "And this").unwrap();
+    let place = Place { quote: "one field".into(), line: 3, span: None };
+    rig.hosted().host_starts(3_000, agent.clone(), "bbbb".into(), &doc(), place.clone(), "And this").unwrap();
     rig.hosted().host_does(3_000, Author::Host { name: "Priya".into() }, "bbbb", HostAct::Delete("c1".into())).unwrap();
     rig.hosted().switch_documents(false);
     assert_eq!(rig.hosted().host_does(3_000, agent.clone(), "aaaa", HostAct::Reply("Hi".into())), Err(ThreadRefused::Gone));
-    assert_eq!(rig.hosted().host_starts(3_000, agent, "cccc".into(), PATH, place, "Hi"), Err(ThreadRefused::Gone));
+    assert_eq!(rig.hosted().host_starts(3_000, agent, "cccc".into(), &doc(), place, "Hi"), Err(ThreadRefused::Gone));
 }
 
 #[test]
@@ -448,9 +467,9 @@ fn a_guest_that_opens_a_document_has_one_list_of_its_threads_wait() {
     (0..5).for_each(|_| rig.hosted().guest_opens(VIEWER, &document));
     let mut lists = 0;
     while let Ok(out) = rig.queues.get_mut(&VIEWER).unwrap().frames.try_recv() {
-        if let Out::Threads { threads, document, sees_from } = out {
+        if let Out::Threads { threads, document, sees_from, .. } = out {
             lists += 1;
-            assert!(matches!(&frames(&threads, &document, PATH, sees_from)[..], [HostMsg::Threads { total: 1, .. }]));
+            assert!(matches!(&frames(&threads, &document, &doc(), sees_from)[..], [HostMsg::Threads { total: 1, .. }]));
         }
     }
     assert_eq!(lists, 1);
@@ -469,7 +488,7 @@ fn a_send_in_the_queue_is_not_trimmed_by_what_others_propose_and_take_back() {
     let hosted = rig.hosted();
     assert_eq!(hosted.tickets.remove(&ticket).map(|(_, proposal)| proposal), Some(id.clone()));
     hosted.finish_approval(&id, Ok(Some("m-1".into()))).unwrap();
-    assert!(hosted.sendings.is_empty() && hosted.threads.held().list(PATH, 0).0[0].head.sent);
+    assert!(hosted.sendings.is_empty() && hosted.threads.held().list(&doc(), 0).0[0].head.sent);
 }
 
 #[test]
@@ -493,16 +512,16 @@ fn the_hosts_windows_hear_when_a_send_starts_and_when_its_threads_are_free_again
     let mut rig = Rig::new();
     let moved = |rig: &mut Rig| std::mem::take(&mut rig.hosted().threads_moved).into_iter().collect::<Vec<_>>();
     moved(&mut rig);
-    let (_, _, ticket) = rig.hosted().send_for_host(PATH, u64::MAX).unwrap();
-    assert_eq!(moved(&mut rig), [PATH]);
+    let (_, _, ticket) = rig.hosted().send_for_host(&send_doc(), u64::MAX).unwrap();
+    assert_eq!(moved(&mut rig), [send_doc()]);
     rig.hosted().host_did_not_send(&ticket, "taken out");
-    assert_eq!(moved(&mut rig), [PATH]);
+    assert_eq!(moved(&mut rig), [send_doc()]);
     let send = rig.send();
     assert_eq!(rig.asks(EDITOR, send), Some(Ok(true)));
-    assert_eq!(moved(&mut rig), [PATH]);
+    assert_eq!(moved(&mut rig), [send_doc()]);
     let id = rig.proposal().id;
     rig.hosted().decide_checked("sh-1", &id, None, 3_000, ProposalState::Rejected, by("Priya")).unwrap();
-    assert_eq!(moved(&mut rig), [PATH]);
+    assert_eq!(moved(&mut rig), [send_doc()]);
 }
 
 #[test]
@@ -511,4 +530,188 @@ fn one_look_at_a_document_waits_at_most() {
     (0..3).for_each(|_| rig.shares.look_at_threads("sh-1", PATH));
     rig.shares.look_at_threads("sh-1", "plans/other.md");
     assert_eq!(rig.work.try_iter().count(), 2);
+}
+
+/// A checkout whose src/form.rs changed: line 2 of the new file is added, line 2 of the old one removed.
+struct DiffRig {
+    rig: Rig,
+    checkout: tempfile::TempDir,
+    diff: Arc<SharedDiff>,
+}
+
+const FORM: &str = "src/form.rs";
+
+impl DiffRig {
+    /// Every guest but the late one reads the diff: the late one stands for an older ktrlr, which never asks for it.
+    fn new() -> DiffRig {
+        let mut rig = Rig::new();
+        let checkout = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(checkout.path()).unwrap();
+        let git = |args: &[&str]| assert!(crate::repo_info::git(dir.to_str().unwrap(), args).unwrap().0, "git {args:?}");
+        git(&["init", "-b", "main"]);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join(FORM), "fn form() {\n    street();\n}\n").unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-m", "first"]);
+        std::fs::write(dir.join(FORM), "fn form() {\n    street_and_number();\n}\n").unwrap();
+        let diff = Arc::new(SharedDiff::new("sh-1".into(), "s-1".into(), true, None));
+        let mut diff_rig = DiffRig { rig: Rig::new(), checkout, diff: diff.clone() };
+        std::mem::swap(&mut diff_rig.rig, &mut rig);
+        diff_rig.read_again();
+        diff_rig.rig.hosted().diff = Some(diff);
+        for guest in [EDITOR, PARTICIPANT, VIEWER] {
+            diff_rig.rig.guest(guest).reads_diff = true;
+        }
+        diff_rig
+    }
+
+    fn read_again(&mut self) -> super::super::diff::Moved {
+        let dir = dunce::canonicalize(self.checkout.path()).unwrap();
+        let (changes, range) = gitdiff::Repo::new(&dir).changes(&gitdiff::Target { base: gitdiff::Base::Uncommitted, ..Default::default() }).unwrap();
+        self.diff.take(super::super::diff::read_of(&self.diff, dir, changes, range)).unwrap()
+    }
+
+    fn file(&self) -> String {
+        self.diff.id_of(FORM).unwrap()
+    }
+
+    fn version(&self) -> String {
+        self.diff.rows_of(FORM, &read_files).unwrap().version
+    }
+
+    fn start(&mut self, start: DiffPoint, end: DiffPoint) -> GuestMsg {
+        let (req, file, version) = (self.rig.req(), self.file(), self.version());
+        GuestMsg::StartDiffThread { req, file, version, start, end, text: "Two fields?".into() }
+    }
+
+    fn new_line(line: u32) -> DiffPoint {
+        DiffPoint { side: ::share::wire::DiffSide::New, line }
+    }
+
+    fn diff_threads(&mut self) -> Vec<::share::wire::Thread> {
+        self.rig.hosted().threads.held().list(&Board::Diff(FORM.into()), 0).0
+    }
+}
+
+#[test]
+fn a_diff_thread_starts_only_for_a_reader_on_the_rows_of_the_version_it_saw() {
+    let mut d = DiffRig::new();
+    let whole = d.start(DiffRig::new_line(1), DiffRig::new_line(2));
+    assert_eq!(d.rig.asks(VIEWER, whole.clone()), Some(Err(ThreadRefused::NotAllowed)));
+    assert_eq!(d.rig.asks(LATE, whole), Some(Err(ThreadRefused::Gone)), "a guest that never asked for the diff cannot comment on it");
+    let GuestMsg::StartDiffThread { req, file, start, end, text, .. } = d.start(DiffRig::new_line(1), DiffRig::new_line(2)) else { unreachable!() };
+    let stale = GuestMsg::StartDiffThread { req, file, version: "0".repeat(64), start, end, text };
+    assert_eq!(d.rig.asks(PARTICIPANT, stale), Some(Err(ThreadRefused::DocumentChanged)), "another version than the host has");
+    let reversed = d.start(DiffRig::new_line(2), DiffRig::new_line(1));
+    assert_eq!(d.rig.asks(PARTICIPANT, reversed), Some(Err(ThreadRefused::DocumentChanged)));
+    let GuestMsg::StartDiffThread { req, version, start, end, text, .. } = d.start(DiffRig::new_line(1), DiffRig::new_line(2)) else { unreachable!() };
+    let other_file = GuestMsg::StartDiffThread { req, file: d.rig.document(PATH), version, start, end, text };
+    assert_eq!(d.rig.asks(PARTICIPANT, other_file), Some(Err(ThreadRefused::Gone)), "a document's id is no file of the diff");
+    assert!(d.diff_threads().is_empty());
+
+    let start = d.start(DiffRig::new_line(1), DiffRig::new_line(2));
+    assert_eq!(d.rig.asks(PARTICIPANT, start), Some(Ok(false)));
+    let threads = d.diff_threads();
+    assert_eq!(threads[0].head.quote, "fn form() {\n    street();\n    street_and_number();", "the quote is the host's rows from the first to the last, the removed one between them too");
+    assert_eq!(threads[0].head.span, Some(DiffSpan { start: DiffRig::new_line(1), end: DiffRig::new_line(2) }));
+}
+
+#[test]
+fn a_diff_thread_reaches_only_the_guests_that_read_the_diff() {
+    let mut d = DiffRig::new();
+    let start = d.start(DiffRig::new_line(2), DiffRig::new_line(2));
+    for guest in [EDITOR, VIEWER, LATE] {
+        d.rig.heard(guest);
+    }
+    d.rig.asks(PARTICIPANT, start);
+    let changed = |heard: Vec<HostMsg>| heard.iter().filter(|msg| matches!(msg, HostMsg::ThreadChanged { .. })).count();
+    assert_eq!(changed(d.rig.heard(EDITOR)), 1);
+    assert_eq!(changed(d.rig.heard(VIEWER)), 1, "a Viewer reads the threads");
+    assert_eq!(changed(d.rig.heard(LATE)), 0, "an older guest never gets a thread on the diff");
+}
+
+#[test]
+fn a_diff_thread_takes_no_reply_while_the_diff_is_off_or_its_file_is_held() {
+    let mut d = DiffRig::new();
+    let start = d.start(DiffRig::new_line(2), DiffRig::new_line(2));
+    d.rig.asks(PARTICIPANT, start);
+    let thread = d.diff_threads()[0].head.id.clone();
+    let reply = |d: &mut DiffRig| {
+        let req = d.rig.req();
+        let thread = thread.clone();
+        d.rig.asks(EDITOR, GuestMsg::Reply { req, thread, text: "Yes".into() })
+    };
+    assert_eq!(reply(&mut d), Some(Ok(false)));
+
+    let checkout = dunce::canonicalize(d.checkout.path()).unwrap();
+    std::fs::write(checkout.join(FORM), "fn form() {\n    street_and_number();\n    // ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789\n}\n").unwrap();
+    d.read_again();
+    let file = d.file();
+    d.diff.read(&[file], &read_files);
+    assert_eq!(reply(&mut d), Some(Err(ThreadRefused::Gone)), "the file holds a key now, so it and its threads are held");
+    assert_eq!(d.rig.hosted().host_does(3_000, Author::Host { name: "Priya".into() }, &thread, HostAct::Reply("x".into())), Err(ThreadRefused::Gone));
+
+    std::fs::write(checkout.join(FORM), "fn form() {\n    street_and_number();\n}\n").unwrap();
+    d.read_again();
+    assert_eq!(reply(&mut d), Some(Ok(false)), "the key is gone, so the file is back");
+    assert!(d.rig.hosted().switch_diff(false));
+    assert_eq!(reply(&mut d), Some(Err(ThreadRefused::Gone)), "the diff is off");
+}
+
+#[test]
+fn a_diff_thread_follows_its_rows_and_is_outdated_when_they_go() {
+    let mut d = DiffRig::new();
+    let start = d.start(DiffRig::new_line(2), DiffRig::new_line(2));
+    d.rig.asks(PARTICIPANT, start);
+    let checkout = dunce::canonicalize(d.checkout.path()).unwrap();
+    std::fs::write(checkout.join(FORM), "// form\nfn form() {\n    street_and_number();\n}\n").unwrap();
+    d.read_again();
+    let (threads, diff) = (d.rig.hosted().threads.clone(), d.diff.clone());
+    let found = found_on_diff(&threads, &diff, FORM, &read_files);
+    let changes = d.rig.hosted().threads.held().place_at(&Board::Diff(FORM.into()), &found, 3_000);
+    assert_eq!(changes.len(), 1);
+    let head = d.diff_threads()[0].head.clone();
+    assert_eq!((head.span.map(|span| span.start), head.outdated), (Some(DiffRig::new_line(3)), false), "it moved down one line");
+
+    std::fs::write(checkout.join(FORM), "fn form() {\n    street();\n}\n").unwrap();
+    d.read_again();
+    let found = found_on_diff(&threads, &diff, FORM, &read_files);
+    d.rig.hosted().threads.held().place_at(&Board::Diff(FORM.into()), &found, 4_000);
+    assert!(d.diff_threads()[0].head.outdated, "the file left the diff, so the thread is outdated and stays on the host");
+}
+
+#[test]
+fn a_send_of_the_diff_is_a_code_review_card_under_the_same_tickets_and_guests_read_one_line() {
+    let mut d = DiffRig::new();
+    let start = d.start(DiffRig::new_line(2), DiffRig::new_line(2));
+    d.rig.asks(PARTICIPANT, start);
+    let req = d.rig.req();
+    assert_eq!(d.rig.asks(LATE, GuestMsg::SendDiffThreads { req, seen: u64::MAX }), Some(Err(ThreadRefused::NotAllowed)), "a Participant does not send");
+    let req = d.rig.req();
+    assert_eq!(d.rig.asks(EDITOR, GuestMsg::SendDiffThreads { req, seen: u64::MAX }), Some(Ok(true)), "an Editor's send waits as a card");
+    let card = d.rig.proposal();
+    assert_eq!(card.threads, Some(ShareProposalThreads { path: "the diff".into(), count: 1, diff: true }));
+    assert!(card.text.starts_with("# Code Review Feedback\n\nI reviewed the changes in this session and have 1 piece of feedback:\n\n## 1. src/form.rs (line 2)\n"), "{}", card.text);
+    assert!(card.text.contains("    |     street_and_number();\n"), "the quote is indented under its heading: {}", card.text);
+    assert_eq!(thread_text::for_guests(&card.text).as_deref(), Some("1 thread on the diff"), "guests read the short line only");
+    for guest in [PARTICIPANT, VIEWER, LATE] {
+        assert!(d.rig.heard(guest).iter().all(|msg| !format!("{msg:?}").contains("Code Review")), "no guest gets the text");
+    }
+
+    let ticket = d.rig.hosted().ticket_for_approved(&card.id).expect("an approved send of the diff goes under a host ticket, as one of a document");
+    assert_eq!(d.rig.hosted().proposal_of_host_ticket(&ticket), Some(card.id.as_str()));
+    assert_eq!(d.rig.hosted().send_for_host(&SendBoard::Diff, u64::MAX), Err(ThreadRefused::AlreadyWaiting), "its threads are on their way");
+    d.rig.hosted().drop_host_ticket(&ticket);
+}
+
+#[test]
+fn the_hosts_send_of_the_diff_takes_a_ticket_and_needs_the_diff_on() {
+    let mut d = DiffRig::new();
+    let start = d.start(DiffRig::new_line(2), DiffRig::new_line(2));
+    d.rig.asks(PARTICIPANT, start);
+    let (text, count, ticket) = d.rig.hosted().send_for_host(&SendBoard::Diff, u64::MAX).unwrap();
+    assert!(count == 1 && text.starts_with("# Code Review Feedback") && d.rig.hosted().has_host_ticket(&ticket));
+    assert!(d.rig.hosted().host_did_not_send(&ticket, "the agent is gone"));
+    assert!(d.rig.hosted().switch_diff(false));
+    assert_eq!(d.rig.hosted().send_for_host(&SendBoard::Diff, u64::MAX), Err(ThreadRefused::Gone));
 }

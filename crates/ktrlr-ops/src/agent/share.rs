@@ -696,9 +696,12 @@ pub struct ShareProposal {
 /// The threads an Editor asked to send to the agent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ShareProposalThreads {
-    /// The document they are on, as its path in the Drive project.
+    /// The document they are on, as its path in the Drive project. `the diff` for threads on the diff.
     pub path: String,
     pub count: usize,
+    /// They are threads on the diff of the session, of every file of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub diff: bool,
 }
 
 /// One hosted share, as `share.create`, `share.show` and `share.list` have it and `share.changed` carries it.

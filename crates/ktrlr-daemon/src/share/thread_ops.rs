@@ -12,7 +12,7 @@ use sessions::LOCAL_MACHINE as LOCAL;
 
 use super::ops::{conflict, decider, not_found, own_id};
 use super::thread_requests::HostAct;
-use super::threads::{Author, place, quote_fits};
+use super::threads::{Author, Board, SendBoard, place, quote_fits};
 use super::{Hosted, changed};
 use crate::conversation::LetThrough;
 use crate::{Caller, Inner, State};
@@ -79,18 +79,18 @@ fn live<'a>(state: &'a mut State, id: &str) -> Result<&'a mut Hosted, RpcError> 
 pub(super) fn threads(state: &State, input: &ShareThreadsIn) -> Result<ShareThreadsOut, RpcError> {
     let id = own_id(&input.share);
     let hosted = state.shares.hosted.get(id).ok_or_else(|| not_found(id))?;
-    let held: Vec<String> = hosted.threads.held().paths().cloned().collect();
+    let held: Vec<String> = hosted.threads.held().boards().filter_map(Board::document).map(str::to_owned).collect();
     let wanted = |path: &String| input.document.as_ref().is_none_or(|document| document == path) && hosted.documents.as_ref().is_some_and(|documents| documents.id_of(path).is_some());
     let documents = held.into_iter().filter(wanted).map(|path| {
-        let (threads, revision) = hosted.threads.held().list(&path, 0);
-        DocumentThreads { to_send: hosted.host_would_send(&path), revision, threads: threads.into_iter().map(thread_view).collect(), document: path }
+        let (threads, revision) = hosted.threads.held().list(&Board::Document(path.clone()), 0);
+        DocumentThreads { to_send: hosted.host_would_send(&SendBoard::Document(path.clone())), revision, threads: threads.into_iter().map(thread_view).collect(), document: path }
     });
     Ok(ShareThreadsOut { share: id.to_owned(), machine: LOCAL.to_owned(), documents: documents.collect() })
 }
 
-fn thread_out(hosted: &Hosted, document: String, thread: &str) -> ShareThreadOut {
-    let found = hosted.threads.held().list(&document, 0).0.into_iter().find(|held| held.head.id == thread);
-    ShareThreadOut { share: hosted.id.clone(), machine: LOCAL.to_owned(), document, thread: found.map(thread_view) }
+fn thread_out(hosted: &Hosted, board: &Board, thread: &str) -> ShareThreadOut {
+    let found = hosted.threads.held().list(board, 0).0.into_iter().find(|held| held.head.id == thread);
+    ShareThreadOut { share: hosted.id.clone(), machine: LOCAL.to_owned(), document: board.path().to_owned(), thread: found.map(thread_view) }
 }
 
 /// `share.comment`: the file is read with no lock held, as for a guest's thread.
@@ -106,8 +106,9 @@ pub(super) fn comment(inner: &Inner, caller: Option<&Caller>, input: &ShareComme
     let mut state = inner.state();
     let (now, thread, by) = (state.shares.now(), state.shares.free_thread_id(), author(&state, caller, input.on_behalf_of.as_ref()));
     let hosted = live(&mut state, &id)?;
-    hosted.host_starts(now, by, thread.clone(), &input.document, place, &input.text).map_err(refused)?;
-    let out = thread_out(hosted, input.document.clone(), &thread);
+    let board = Board::Document(input.document.clone());
+    hosted.host_starts(now, by, thread.clone(), &board, place, &input.text).map_err(refused)?;
+    let out = thread_out(hosted, &board, &thread);
     state.shares.look_at_threads(&id, &input.document);
     changed(&mut state, vec![id]);
     Ok(out)
@@ -118,8 +119,8 @@ pub(super) fn act(state: &mut State, caller: Option<&Caller>, on_behalf_of: Opti
     let thread = own_id(thread.trim());
     let (now, by) = (state.shares.now(), author(state, caller, on_behalf_of));
     let hosted = state.shares.hosted.values_mut().find(|hosted| hosted.ended.is_none() && hosted.threads.held().knows(thread)).ok_or_else(|| refused(ThreadRefused::Gone))?;
-    let document = hosted.host_does(now, by, thread, act).map_err(refused)?;
-    let out = thread_out(hosted, document, thread);
+    let board = hosted.host_does(now, by, thread, act).map_err(refused)?;
+    let out = thread_out(hosted, &board, thread);
     let id = hosted.id.clone();
     changed(state, vec![id]);
     Ok(out)
@@ -137,7 +138,7 @@ pub(super) fn send(inner: &Arc<Inner>, input: &ShareSendThreadsIn) -> Result<Sha
     let (text, count, ticket) = {
         let mut state = inner.state();
         crate::conversation::still_holds(&state, &session, &agent, conversation.as_deref())?;
-        let sent = live(&mut state, &id)?.send_for_host(&input.document, input.seen.unwrap_or(u64::MAX)).map_err(refused)?;
+        let sent = live(&mut state, &id)?.send_for_host(&SendBoard::Document(input.document.clone()), input.seen.unwrap_or(u64::MAX)).map_err(refused)?;
         changed(&mut state, vec![id.clone()]);
         sent
     };

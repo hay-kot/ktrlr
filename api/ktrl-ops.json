@@ -82537,8 +82537,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -84938,8 +84942,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -86028,8 +86036,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -87533,8 +87545,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -89160,8 +89176,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -90314,8 +90334,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -91660,8 +91684,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -92833,8 +92861,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -99811,8 +99843,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -101800,8 +101836,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -103295,8 +103335,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -105675,8 +105719,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -106768,8 +106816,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -108462,8 +108514,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -109709,8 +109765,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -110794,8 +110854,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },
@@ -112137,8 +112201,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "diff": {
+                "description": "They are threads on the diff of the session, of every file of it.",
+                "type": "boolean"
+              },
               "path": {
-                "description": "The document they are on, as its path in the Drive project.",
+                "description": "The document they are on, as its path in the Drive project. `the diff` for threads on the diff.",
                 "type": "string"
               }
             },

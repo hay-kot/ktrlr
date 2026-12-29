@@ -23,6 +23,8 @@ use tokio::sync::oneshot;
 
 use super::diff_keys::{holds_a_key, named_like_a_key};
 use super::gateway::Outbox;
+use super::thread_requests::ThreadWork;
+use super::threads::Board;
 use super::{Hosted, Shares, changed};
 use crate::{Inner, State, lock};
 
@@ -147,6 +149,8 @@ pub(super) struct Moved {
     pub(super) gone: Vec<String>,
     /// Paths whose rows may have moved: their threads are looked for again.
     pub(super) again: Vec<String>,
+    /// Paths listed now that were not before: their threads go to the guests again.
+    pub(super) came: Vec<String>,
     /// The held files changed, so the host's view must be sent again.
     pub(super) held_moved: bool,
 }
@@ -285,7 +289,12 @@ impl SharedDiff {
         held.by_id.get(id).filter(|path| held.on && held.files.contains_key(*path)).cloned()
     }
 
-    fn knows(&self, id: &str) -> bool {
+    pub(super) fn id_of(&self, path: &str) -> Option<String> {
+        let held = lock(&self.held);
+        held.ids.get(path).filter(|_| held.on && held.files.contains_key(path)).cloned()
+    }
+
+    pub(super) fn knows(&self, id: &str) -> bool {
         self.path_of(id).is_some()
     }
 
@@ -378,7 +387,8 @@ impl SharedDiff {
                 Some(_) => {}
             }
         }
-        moved.again.extend(files.keys().filter(|path| !held.files.contains_key(*path)).cloned());
+        moved.came.extend(files.keys().filter(|path| !held.files.contains_key(*path)).cloned());
+        moved.again.extend(moved.came.iter().cloned());
         moved.held_moved = held.held_back != held_back;
         held.held_back = held_back;
         let changed = held.list.as_ref().is_none_or(|list| list.files.as_slice() != listed.as_slice() || list.left_out != left_out) || !moved.touched.is_empty();
@@ -455,6 +465,20 @@ impl SharedDiff {
     }
 
     /// The rows of listed `path` as they are now, for a thread. Blocks.
+    /// None for a file that is not listed, has no text, or holds a key nobody said yes to: a thread must not quote one.
+    pub(super) fn rows_of(&self, path: &str, read_files: &dyn Fn(&Path, &DiffRange, &[ChangedFile]) -> Vec<FileDiff>) -> Option<FileDiff> {
+        let (checkout, range, listing) = {
+            let held = lock(&self.held);
+            let listing = held.files.get(path).filter(|_| held.on)?.clone();
+            (held.checkout.clone()?, held.range.clone()?, listing)
+        };
+        let diff = read_files(&checkout, &range, std::slice::from_ref(&listing.file)).pop()?;
+        let held = lock(&self.held);
+        let shown = held.shown.contains(&(path.to_owned(), listing.version.unwrap_or_default()));
+        let fine = held.on && held.files.contains_key(path) && diff.state == FileState::Text && (shown || holds_a_key(&outgoing_text(&diff)).is_none());
+        fine.then_some(diff)
+    }
+
     /// Whether `listed`, queued a while ago, may still go out.
     pub(super) fn may_list(&self, listed: &Listed) -> bool {
         let held = lock(&self.held);
@@ -551,14 +575,36 @@ impl Hosted {
     }
 
     /// The list and what the guest has open, for a guest that was let in, came back or fell behind and reads the diff.
-    pub(super) fn tell_diff_to(&self, open: &[String], reads: bool, out: &Outbox) {
+    pub(super) fn tell_diff_to(&self, open: &[String], reads: bool, threads_from: u64, out: &Outbox) {
         if !reads {
             return;
         }
         if let Some(listed) = self.diff.as_ref().filter(|diff| diff.on()).and_then(|diff| diff.listed()) {
             out.push_diff_list(listed);
             out.push_diff_files(open);
+            self.tell_diff_threads(out, None, threads_from);
         }
+    }
+
+    /// The ids of the listed files of the diff that have threads, of `only` those paths when given. A guest gets the threads of the whole
+    /// diff: it shows every file.
+    fn diff_thread_ids(&self, only: Option<&[String]>) -> Vec<String> {
+        let Some(diff) = self.diff.as_ref() else { return Vec::new() };
+        let paths: Vec<String> = self.threads.held().boards().filter_map(|board| if let Board::Diff(path) = board { Some(path.clone()) } else { None }).collect();
+        paths.iter().filter(|path| only.is_none_or(|only| only.contains(path))).filter_map(|path| diff.id_of(path)).collect()
+    }
+
+    fn tell_diff_threads(&self, out: &Outbox, only: Option<&[String]>, sees_from: u64) {
+        for id in self.diff_thread_ids(only) {
+            out.push_diff_threads(self.threads.clone(), &id, sees_from);
+        }
+    }
+
+    /// The paths of the diff whose threads must be looked for again after `moved`: the ones that changed, came or left, and have threads.
+    pub(super) fn diff_threads_to_look(&self, moved: &Moved) -> Vec<String> {
+        let held = self.threads.held();
+        let has = |path: &&String| held.boards().any(|board| *board == Board::Diff((*path).clone()));
+        moved.again.iter().chain(&moved.gone).filter(has).cloned().collect()
     }
 
     /// Guest `guest` shows `ids`. Ignored, and the link stays, for a guest that is not let in and while the diff is off: a switch
@@ -566,11 +612,12 @@ impl Hosted {
     /// An id this share does not list gets the answer of a file that went. Past `MAX_OPEN_DIFF_FILES` the rest is not taken.
     pub(super) fn guest_opens_diff(&mut self, guest: u8, ids: &[String]) {
         let Some(diff) = self.diff.clone().filter(|diff| diff.on()) else { return };
+        let (with_threads, threads) = (self.diff_thread_ids(None), self.threads.clone());
         let Some(guest) = self.guests.iter_mut().find(|g| g.id == guest && g.state == ShareGuestState::Allowed) else { return };
         let Some(out) = guest.out.as_ref() else { return };
-        if !std::mem::replace(&mut guest.reads_diff, true)
-            && let Some(listed) = diff.listed()
-        {
+        let first = !std::mem::replace(&mut guest.reads_diff, true);
+        let threads_from = guest.threads_from;
+        if first && let Some(listed) = diff.listed() {
             out.push_diff_list(listed);
         }
         let revision = diff.listed().map_or(0, |listed| listed.revision);
@@ -589,6 +636,9 @@ impl Hosted {
             asked.push(id.clone());
         }
         out.push_diff_files(&asked);
+        if first {
+            with_threads.iter().for_each(|id| out.push_diff_threads(threads.clone(), id, threads_from));
+        }
     }
 
     pub(super) fn guest_closes_diff(&mut self, guest: u8, ids: &[String]) {
@@ -616,6 +666,7 @@ impl Hosted {
     /// The guests that read the diff hear of what a new read found.
     pub(super) fn diff_moved(&mut self, moved: &Moved) {
         let Some(diff) = self.diff.clone() else { return };
+        let (came, threads) = (self.diff_thread_ids(Some(&moved.came)), self.threads.clone());
         for guest in self.guests.iter_mut().filter(|g| g.state == ShareGuestState::Allowed && g.reads_diff) {
             let Some(out) = &guest.out else { continue };
             if let Some(listed) = &moved.list {
@@ -624,6 +675,7 @@ impl Hosted {
             guest.open_diff.retain(|id| diff.knows(id));
             let again: Vec<String> = moved.touched.iter().filter(|id| guest.open_diff.contains(id)).cloned().collect();
             out.push_diff_files(&again);
+            came.iter().for_each(|id| out.push_diff_threads(threads.clone(), id, guest.threads_from));
         }
     }
 }
@@ -699,6 +751,9 @@ fn read_share(inner: &Arc<Inner>, share: &str) {
     {
         hosted.diff_moved(&moved);
         moved_share |= moved.held_moved;
+        for path in hosted.diff_threads_to_look(&moved) {
+            state.shares.hand_thread_work_over(ThreadWork::LookDiff { share: share.to_owned(), path });
+        }
     }
     if moved_share {
         changed(&mut state, vec![share.to_owned()]);

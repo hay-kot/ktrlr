@@ -11,14 +11,16 @@ use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 
-use ::share::wire::{Can, GuestMsg, HostMsg, ThreadRefused};
+use ::share::wire::{Can, DiffPoint, DiffSpan, GuestMsg, HostMsg, ThreadRefused};
 use ktrlr_ops::agent::share::{MAX_WAITING_PER_GUEST, ProposalState, ShareGuestState, ShareProposal, ShareProposalThreads};
 use ktrlr_proto::Topic;
 use serde_json::json;
 
 use super::chat::Rate;
+use super::diff::{SharedDiff, read_files};
+use super::diff_threads::{find_rows, span_place};
 use super::proposals::{MAX_PROPOSALS_PER_GUEST, digest_of, sent_text};
-use super::threads::{Author, Change, Named, Place, Scope, Sending, Who, find_again, path_after, place, quote_fits};
+use super::threads::{Author, Board, Change, Found, Named, Place, Scope, SendBoard, Sending, SharedThreads, Who, find_again, path_after, place, quote_fits};
 use super::{Hosted, ShareRole, Shares, publish_all, roles};
 use crate::{Inner, State};
 
@@ -40,8 +42,28 @@ pub(crate) struct Starting {
     pub(super) text: String,
 }
 
+/// A thread on rows of the diff, to start once the rows were read and checked.
+pub(crate) struct StartingDiff {
+    pub(super) share: String,
+    pub(super) guest: u8,
+    pub(super) req: String,
+    /// The file's id, as the guest named it.
+    pub(super) file: String,
+    pub(super) path: String,
+    /// The version of the file the guest saw.
+    pub(super) version: String,
+    pub(super) span: DiffSpan,
+    pub(super) text: String,
+}
+
 pub(crate) enum ThreadWork {
     Start(Box<Starting>),
+    StartDiff(Box<StartingDiff>),
+    /// The file of the diff at `path` changed or left: its threads may have moved.
+    LookDiff {
+        share: String,
+        path: String,
+    },
     /// The file at `path` changed: its threads may have moved.
     Look {
         share: String,
@@ -100,7 +122,7 @@ impl Hosted {
     }
 
     fn guest_does(&mut self, now: u64, guest: u8, who: &Who, msg: GuestMsg) -> Result<Asked, ThreadRefused> {
-        let needs = if matches!(msg, GuestMsg::SendThreads { .. }) { Can::SendThreads } else { Can::Comment };
+        let needs = if matches!(msg, GuestMsg::SendThreads { .. } | GuestMsg::SendDiffThreads { .. }) { Can::SendThreads } else { Can::Comment };
         self.guest_may(guest, needs)?;
         if !self.thread_rates.entry(guest).or_insert_with(Rate::default).allow(now, REQUESTS_IN_WINDOW) {
             return Err(ThreadRefused::TooFast);
@@ -116,12 +138,25 @@ impl Hosted {
             }
             GuestMsg::SendThreads { req, document, seen } => {
                 let path = self.open_path(guest, &document)?;
-                return self.send_for_guest(now, guest, req, &path, seen).map(Asked::Send);
+                return self.send_for_guest(now, guest, req, SendBoard::Document(path), seen).map(Asked::Send);
             }
-            GuestMsg::Reply { thread, text, .. } => self.on_a_listed(who, &thread)?.held().reply(who, &thread, &text, now),
-            GuestMsg::EditComment { thread, comment, text, .. } => self.on_a_listed(who, &thread)?.held().edit(who, &thread, &comment, &text, now),
-            GuestMsg::DeleteComment { thread, comment, .. } => self.on_a_listed(who, &thread)?.held().delete(who, &thread, &comment, now),
-            GuestMsg::ResolveThread { thread, resolved, .. } => self.on_a_listed(who, &thread)?.held().resolve(who, &thread, resolved, now),
+            GuestMsg::StartDiffThread { req, file, version, start, end, text } => {
+                let path = self.diff_path(guest, &file)?;
+                if ::share::wire::clean_comment(&text).is_none() {
+                    return Err(ThreadRefused::TooLong);
+                }
+                self.threads.held().has_room(&who.by, text.len(), true)?;
+                let span = DiffSpan { start, end };
+                return Ok(Asked::Work(ThreadWork::StartDiff(Box::new(StartingDiff { share: self.id.clone(), guest, req, file, path, version, span, text }))));
+            }
+            GuestMsg::SendDiffThreads { req, seen } => {
+                self.diff_reader(guest)?;
+                return self.send_for_guest(now, guest, req, SendBoard::Diff, seen).map(Asked::Send);
+            }
+            GuestMsg::Reply { thread, text, .. } => self.board_open(who, &thread)?.held().reply(who, &thread, &text, now),
+            GuestMsg::EditComment { thread, comment, text, .. } => self.board_open(who, &thread)?.held().edit(who, &thread, &comment, &text, now),
+            GuestMsg::DeleteComment { thread, comment, .. } => self.board_open(who, &thread)?.held().delete(who, &thread, &comment, now),
+            GuestMsg::ResolveThread { thread, resolved, .. } => self.board_open(who, &thread)?.held().resolve(who, &thread, resolved, now),
             _ => return Ok(Asked::Nothing),
         }?;
         self.threads_changed(now, vec![change]);
@@ -139,10 +174,43 @@ impl Hosted {
         self.documents.as_ref().filter(|_| open).and_then(|documents| documents.path_of(document)).ok_or(ThreadRefused::Gone)
     }
 
-    /// The threads, when `thread` is one that `who` may see on a document that is shared now.
-    fn on_a_listed(&self, who: &Who, thread: &str) -> Result<Arc<super::threads::SharedThreads>, ThreadRefused> {
-        let path = self.threads.held().path_of(who, thread)?;
-        self.documents.as_ref().and_then(|documents| documents.id_of(&path)).ok_or(ThreadRefused::Gone)?;
+    /// The diff, for guest `guest` while it is shared and the guest reads it.
+    fn diff_reader(&self, guest: u8) -> Result<Arc<SharedDiff>, ThreadRefused> {
+        let reads = self.guests.iter().any(|g| g.id == guest && g.reads_diff);
+        self.diff.clone().filter(|diff| reads && diff.on()).ok_or(ThreadRefused::Gone)
+    }
+
+    /// The path of file `file` of the diff, for a guest that reads the diff, while the file is listed and not held.
+    fn diff_path(&self, guest: u8, file: &str) -> Result<String, ThreadRefused> {
+        self.diff_reader(guest)?.path_of(file).ok_or(ThreadRefused::Gone)
+    }
+
+    /// Whether `board` is shared now: the document is listed, or the diff is on and the file is listed and not held. For a guest the diff
+    /// counts only once it reads it.
+    fn board_shown(&self, board: &Board, guest: Option<u8>) -> bool {
+        match board {
+            Board::Document(path) => self.documents.as_ref().is_some_and(|documents| documents.id_of(path).is_some()),
+            Board::Diff(path) => {
+                let reads = guest.is_none_or(|guest| self.guests.iter().any(|g| g.id == guest && g.reads_diff));
+                reads && self.diff.as_ref().is_some_and(|diff| diff.on() && diff.id_of(path).is_some())
+            }
+        }
+    }
+
+    /// Whether a send of `board` may go: the document is listed, or the diff is on.
+    fn shows_send_board(&self, board: &SendBoard) -> bool {
+        match board {
+            SendBoard::Document(path) => self.documents.as_ref().is_some_and(|documents| documents.id_of(path).is_some()),
+            SendBoard::Diff => self.shows_diff(),
+        }
+    }
+
+    /// The threads, when `thread` is one that `who` may see on a document or a file of the diff that is shared now.
+    fn board_open(&self, who: &Who, thread: &str) -> Result<Arc<SharedThreads>, ThreadRefused> {
+        let board = self.threads.held().board_of(who, thread)?;
+        if !self.board_shown(&board, who.by.guest()) {
+            return Err(ThreadRefused::Gone);
+        }
         Ok(self.threads.clone())
     }
 
@@ -155,16 +223,30 @@ impl Hosted {
             .guest_may(guest, Can::Comment)
             .and_then(|()| self.open_path(guest, &document))
             .and_then(|is_at| if is_at == path { found } else { Err(ThreadRefused::Gone) })
-            .and_then(|place| self.threads.held().start(&who, id, &path, place, &text, now));
+            .and_then(|place| self.threads.held().start(&who, id, &Board::Document(path), place, &text, now));
+        let why = started.map(|change| self.threads_changed(now, vec![change])).err();
+        self.answer(guest, &req, false, why);
+        why.is_none()
+    }
+
+    /// The rows of `starting` were read and checked. The guest, its role, the diff and the file are read again, as for a document.
+    pub(super) fn start_diff_found(&mut self, now: u64, starting: StartingDiff, id: String, found: Result<Place, ThreadRefused>) -> bool {
+        let StartingDiff { guest, req, file, path, text, .. } = starting;
+        let Some(who) = self.guest_who(guest) else { return false };
+        let started = self
+            .guest_may(guest, Can::Comment)
+            .and_then(|()| self.diff_path(guest, &file))
+            .and_then(|is_at| if is_at == path { found } else { Err(ThreadRefused::Gone) })
+            .and_then(|place| self.threads.held().start(&who, id, &Board::Diff(path), place, &text, now));
         let why = started.map(|change| self.threads_changed(now, vec![change])).err();
         self.answer(guest, &req, false, why);
         why.is_none()
     }
 
     /// The host's own side: its person or an agent. Answers the document. Documents that are off, and a thread nobody can see now, refuse it as they do a guest.
-    pub(super) fn host_does(&mut self, now: u64, by: Author, thread: &str, act: HostAct) -> Result<String, ThreadRefused> {
+    pub(super) fn host_does(&mut self, now: u64, by: Author, thread: &str, act: HostAct) -> Result<Board, ThreadRefused> {
         let who = Who { by, sees_from: 0 };
-        let threads = self.on_a_listed(&who, thread)?;
+        let threads = self.board_open(&who, thread)?;
         self.host_rate(now)?;
         let change = match act {
             HostAct::Reply(text) => threads.held().reply(&who, thread, &text, now),
@@ -172,15 +254,17 @@ impl Hosted {
             HostAct::Delete(comment) => threads.held().delete(&who, thread, &comment, now),
             HostAct::Resolve(resolved) => threads.held().resolve(&who, thread, resolved, now),
         }?;
-        let path = change.path.clone();
+        let board = change.board.clone();
         self.threads_changed(now, vec![change]);
-        Ok(path)
+        Ok(board)
     }
 
-    pub(super) fn host_starts(&mut self, now: u64, by: Author, id: String, path: &str, place: Place, text: &str) -> Result<(), ThreadRefused> {
-        self.documents.as_ref().and_then(|documents| documents.id_of(path)).ok_or(ThreadRefused::Gone)?;
+    pub(super) fn host_starts(&mut self, now: u64, by: Author, id: String, board: &Board, place: Place, text: &str) -> Result<(), ThreadRefused> {
+        if !self.board_shown(board, None) {
+            return Err(ThreadRefused::Gone);
+        }
         self.host_rate(now)?;
-        let change = self.threads.held().start(&Who { by, sees_from: 0 }, id, path, place, text, now)?;
+        let change = self.threads.held().start(&Who { by, sees_from: 0 }, id, board, place, text, now)?;
         self.threads_changed(now, vec![change]);
         Ok(())
     }
@@ -195,18 +279,30 @@ impl Hosted {
     pub(super) fn threads_changed(&mut self, now: u64, changes: Vec<Change>) {
         for change in changes {
             self.tell_change(&change);
-            self.threads_moved.insert(change.path);
+            self.threads_moved.insert(SendBoard::of(&change.board));
         }
         self.write_sends_again(now);
     }
 
+    /// The id guests know `board` by, while it is shared.
+    fn wire_id(&self, board: &Board) -> Option<String> {
+        match board {
+            Board::Document(path) => self.documents.as_ref()?.id_of(path),
+            Board::Diff(path) => self.diff.as_ref().filter(|diff| diff.on())?.id_of(path),
+        }
+    }
+
     fn tell_change(&self, change: &Change) {
-        let Some(document) = self.documents.as_ref().and_then(|documents| documents.id_of(&change.path)) else { return };
+        let Some(document) = self.wire_id(&change.board) else { return };
         let msg = match &change.now {
             Some((head, comment)) => HostMsg::ThreadChanged { document: document.clone(), head: head.clone(), comment: comment.clone() },
             None => HostMsg::ThreadGone { document: document.clone(), thread: change.thread.clone() },
         };
-        for guest in self.guests.iter().filter(|g| g.state == ShareGuestState::Allowed && g.threads_from <= change.seq && g.open_documents.contains(&document)) {
+        let reads = |g: &super::Guest| match &change.board {
+            Board::Document(_) => g.open_documents.contains(&document),
+            Board::Diff(_) => g.reads_diff,
+        };
+        for guest in self.guests.iter().filter(|g| g.state == ShareGuestState::Allowed && g.threads_from <= change.seq && reads(g)) {
             if let Some(out) = &guest.out {
                 out.push(msg.clone());
             }
@@ -224,18 +320,21 @@ impl Hosted {
         guests.chain(self.host_tickets.values().filter_map(|ticket| ticket.sending.as_ref())).flat_map(Sending::ids).map(str::to_owned).collect()
     }
 
-    fn with_named<R>(&self, path: &str, then: impl FnOnce(&Named) -> R) -> R {
-        let file = self.documents.as_ref().and_then(|documents| documents.file_of(path));
-        then(&Named { path, file: file.as_deref() })
+    fn with_named<R>(&self, board: &SendBoard, then: impl FnOnce(&Named) -> R) -> R {
+        let file = match board {
+            SendBoard::Document(path) => self.documents.as_ref().and_then(|documents| documents.file_of(path)),
+            SendBoard::Diff => None,
+        };
+        then(&Named { board, file: file.as_deref() })
     }
 
     /// An Editor's send, as a proposal that waits. The caller hands it on when the Editor's messages go straight to the agent.
-    fn send_for_guest(&mut self, now: u64, guest: u8, req: String, path: &str, seen: u64) -> Result<String, ThreadRefused> {
+    fn send_for_guest(&mut self, now: u64, guest: u8, req: String, board: SendBoard, seen: u64) -> Result<String, ThreadRefused> {
         let author = self.guests.iter().find(|g| g.id == guest).ok_or(ThreadRefused::Gone)?;
         let (author_name, sees_from) = (author.name.clone(), author.threads_from);
         let (under_way, takes) = (self.under_way(None), |id| self.takes_words_of(id));
         let scope = Scope { sees_from, takes: &takes, under_way: &under_way };
-        let sending = self.with_named(path, |named| self.threads.held().to_send(named, seen, &scope))?;
+        let sending = self.with_named(&board, |named| self.threads.held().to_send(named, seen, &scope))?;
         let made = self.used_ids.values().filter(|by| **by == guest).count();
         if self.waiting_of(guest) >= MAX_WAITING_PER_GUEST || made >= MAX_PROPOSALS_PER_GUEST {
             return Err(ThreadRefused::TooMany);
@@ -260,10 +359,10 @@ impl Hosted {
             by_role: self.editors_straight(),
             declined: None,
             not_sent: None,
-            threads: Some(ShareProposalThreads { path: path.to_owned(), count: sending.count() }),
+            threads: Some(ShareProposalThreads { path: board.label(), count: sending.count(), diff: board == SendBoard::Diff }),
         };
         self.used_ids.insert(id.clone(), guest);
-        self.threads_moved.insert(path.to_owned());
+        self.threads_moved.insert(board);
         self.sendings.insert(id.clone(), Underway { guest, req, sending });
         self.keep_proposal(view);
         Ok(id)
@@ -271,6 +370,7 @@ impl Hosted {
 
     /// Tells the Editor what became of its send `id`, which has moved. The other guests hear nothing of it but the threads.
     pub(super) fn tell_sending(&mut self, view: &ShareProposal) {
+        let shown = self.sendings.get(&view.id).is_some_and(|under| self.shows_send_board(&under.sending.board));
         let ended = match view.state {
             ProposalState::Waiting if view.by_role => return,
             ProposalState::Waiting => {
@@ -283,13 +383,13 @@ impl Hosted {
             ProposalState::Approved if view.not_sent.is_some() => Some(ThreadRefused::NotDelivered),
             ProposalState::Approved => return,
             ProposalState::Rejected => Some(ThreadRefused::TurnedDown),
-            ProposalState::Withdrawn | ProposalState::Dropped if !self.shows_documents() => Some(ThreadRefused::Gone),
+            ProposalState::Withdrawn | ProposalState::Dropped if !shown => Some(ThreadRefused::Gone),
             ProposalState::Withdrawn | ProposalState::Dropped if self.guest_may(view.guest, Can::SendThreads).is_err() => Some(ThreadRefused::NotAllowed),
             ProposalState::Withdrawn | ProposalState::Dropped => Some(ThreadRefused::NothingNew),
         };
         let Some(under) = self.sendings.remove(&view.id) else { return };
         self.answer(under.guest, &under.req, false, ended);
-        self.threads_moved.insert(under.sending.path.clone());
+        self.threads_moved.insert(under.sending.board.clone());
         if let Some(item) = view.item.as_ref().filter(|_| ended.is_none()) {
             self.written(item.clone(), under.sending);
         }
@@ -300,7 +400,7 @@ impl Hosted {
         let changes = self.threads.held().sent(&sending, true, wall_clock());
         for change in changes {
             self.tell_change(&change);
-            self.threads_moved.insert(change.path);
+            self.threads_moved.insert(SendBoard::of(&change.board));
         }
         if self.threads_written.len() >= KEPT_WRITTEN {
             self.threads_written.pop_front();
@@ -315,7 +415,7 @@ impl Hosted {
         let changes = self.threads.held().sent(&sending, false, wall_clock());
         for change in changes {
             self.tell_change(&change);
-            self.threads_moved.insert(change.path);
+            self.threads_moved.insert(SendBoard::of(&change.board));
         }
         true
     }
@@ -331,7 +431,8 @@ impl Hosted {
             }
             let Some(at) = self.proposals.iter().position(|p| p.view.id == id && p.view.state == ProposalState::Waiting) else { continue };
             let (guest, by_role) = (self.proposals[at].view.guest, self.proposals[at].view.by_role);
-            let may = self.shows_documents() && self.takes_words_of(guest) && self.guest_may(guest, Can::SendThreads).is_ok();
+            let shown = self.sendings.get(&id).is_some_and(|under| self.shows_send_board(&under.sending.board));
+            let may = shown && self.takes_words_of(guest) && self.guest_may(guest, Can::SendThreads).is_ok();
             let again = may.then(|| self.written_again(&id, guest, by_role)).flatten();
             let Some(again) = again else {
                 self.drop_waiting(now, &id);
@@ -344,7 +445,7 @@ impl Hosted {
                 view.sent = sent_text(&view.author_name, &again.text);
                 view.digest = digest_of(&view.sent);
                 view.text.clone_from(&again.text);
-                view.threads = Some(ShareProposalThreads { path: again.path.clone(), count: again.count() });
+                view.threads = Some(ShareProposalThreads { path: again.board.label(), count: again.count(), diff: again.board == SendBoard::Diff });
                 self.cards_moved = true;
             }
             under.sending = again;
@@ -355,7 +456,7 @@ impl Hosted {
         let sending = &self.sendings.get(id)?.sending;
         let sees_from = self.guests.iter().find(|g| g.id == guest)?.threads_from;
         let (under_way, takes) = (HashSet::new(), |id| self.takes_words_of(id));
-        self.with_named(&sending.path, |named| self.threads.held().write_again(sending, named, by_role, &Scope { sees_from, takes: &takes, under_way: &under_way }))
+        self.with_named(&sending.board, |named| self.threads.held().write_again(sending, named, by_role, &Scope { sees_from, takes: &takes, under_way: &under_way }))
     }
 
     /// Whether send `id` may still go as it was written: the documents are on, and every comment in it is there and of a guest whose words
@@ -363,17 +464,19 @@ impl Hosted {
     pub(super) fn sending_holds(&self, id: &str) -> bool {
         let Some(under) = self.sendings.get(id) else { return true };
         let (under_way, takes) = (HashSet::new(), |id| self.takes_words_of(id));
-        self.shows_documents() && self.threads.held().still_holds(&under.sending, &Scope { sees_from: 0, takes: &takes, under_way: &under_way })
+        self.shows_send_board(&under.sending.board) && self.threads.held().still_holds(&under.sending, &Scope { sees_from: 0, takes: &takes, under_way: &under_way })
     }
 
     /// The host's own send of a document's threads: its text, how many it holds, and the ticket its message goes under.
-    pub(super) fn send_for_host(&mut self, path: &str, seen: u64) -> Result<(String, usize, String), ThreadRefused> {
-        self.documents.as_ref().and_then(|documents| documents.id_of(path)).ok_or(ThreadRefused::Gone)?;
+    pub(super) fn send_for_host(&mut self, board: &SendBoard, seen: u64) -> Result<(String, usize, String), ThreadRefused> {
+        if !self.shows_send_board(board) {
+            return Err(ThreadRefused::Gone);
+        }
         let under_way = self.under_way(None);
         let scope = Scope { sees_from: 0, takes: &|_| true, under_way: &under_way };
-        let sending = self.with_named(path, |named| self.threads.held().to_send(named, seen, &scope))?;
+        let sending = self.with_named(board, |named| self.threads.held().to_send(named, seen, &scope))?;
         let (text, count) = (sending.text.clone(), sending.count());
-        self.threads_moved.insert(path.to_owned());
+        self.threads_moved.insert(board.clone());
         Ok((text, count, self.host_ticket(None, Some(sending))))
     }
 
@@ -382,8 +485,10 @@ impl Hosted {
         self.threads.held().moved(from, to);
         let sendings = self.sendings.values_mut().map(|under| &mut under.sending);
         for sending in sendings.chain(self.host_tickets.values_mut().filter_map(|ticket| ticket.sending.as_mut())) {
-            if let Some(path) = path_after(&sending.path, from, to) {
-                sending.path = path;
+            if let SendBoard::Document(path) = &sending.board
+                && let Some(after) = path_after(path, from, to)
+            {
+                sending.board = SendBoard::Document(after);
             }
         }
     }
@@ -393,11 +498,11 @@ impl Hosted {
         self.sendings.contains_key(id) || self.tickets.values().any(|(_, proposal)| proposal == id) || self.host_tickets.values().any(|ticket| ticket.proposal.as_deref() == Some(id))
     }
 
-    /// How many threads the host's next send of `path` holds.
-    pub(super) fn host_would_send(&self, path: &str) -> usize {
+    /// How many threads the host's next send of `board` holds.
+    pub(super) fn host_would_send(&self, board: &SendBoard) -> usize {
         let under_way = self.under_way(None);
         let scope = Scope { sees_from: 0, takes: &|_| true, under_way: &under_way };
-        self.with_named(path, |named| self.threads.held().to_send(named, u64::MAX, &scope)).map_or(0, |sending| sending.count())
+        self.with_named(board, |named| self.threads.held().to_send(named, u64::MAX, &scope)).map_or(0, |sending| sending.count())
     }
 
     /// A ticket for a message that the host lets through. It holds until the message is written or taken out: no role takes it back.
@@ -428,7 +533,7 @@ impl Hosted {
     /// The message under the host's ticket `ticket` does not go: its threads can be sent again. Answers whether the ticket was the host's.
     pub(super) fn host_did_not_send(&mut self, ticket: &str, why: &str) -> bool {
         let Some(HostTicket { proposal, sending }) = self.host_tickets.remove(ticket) else { return false };
-        self.threads_moved.extend(sending.map(|sending| sending.path));
+        self.threads_moved.extend(sending.map(|sending| sending.board));
         if let Some(proposal) = proposal {
             let _ = self.finish_approval(&proposal, Err(ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Conflict, why)));
         }
@@ -500,10 +605,14 @@ impl Shares {
 
 /// Tells this machine's clients which documents have threads that changed. The event holds no text: `share.threads` reads them.
 pub(super) fn publish_threads(state: &mut State) {
-    let moved: Vec<(String, String)> =
-        state.shares.hosted.values_mut().flat_map(|hosted| std::mem::take(&mut hosted.threads_moved).into_iter().map(|path| (hosted.id.clone(), path)).collect::<Vec<_>>()).collect();
-    for (share, path) in moved {
-        state.hub.publish(Topic::Shares, "share.thread", json!({ "machine": sessions::LOCAL_MACHINE, "share": share, "path": path }));
+    let moved: Vec<(String, SendBoard)> =
+        state.shares.hosted.values_mut().flat_map(|hosted| std::mem::take(&mut hosted.threads_moved).into_iter().map(|board| (hosted.id.clone(), board)).collect::<Vec<_>>()).collect();
+    for (share, board) in moved {
+        let event = match board {
+            SendBoard::Document(path) => json!({ "machine": sessions::LOCAL_MACHINE, "share": share, "path": path }),
+            SendBoard::Diff => json!({ "machine": sessions::LOCAL_MACHINE, "share": share, "diff": true }),
+        };
+        state.hub.publish(Topic::Shares, "share.thread", event);
     }
     let cards: Vec<String> = state.shares.hosted.values_mut().filter_map(|hosted| std::mem::take(&mut hosted.cards_moved).then(|| hosted.id.clone())).collect();
     if !cards.is_empty() {
@@ -529,7 +638,9 @@ pub(super) fn start_worker(inner: &Arc<Inner>, work: mpsc::Receiver<ThreadWork>)
             }
             match item {
                 ThreadWork::Start(starting) => start(&inner, *starting),
+                ThreadWork::StartDiff(starting) => start_diff(&inner, *starting),
                 ThreadWork::Look { share, path } => look(&inner, &share, &path),
+                ThreadWork::LookDiff { share, path } => look_diff(&inner, &share, &path),
             }
         }
     });
@@ -552,6 +663,70 @@ fn start(inner: &Inner, starting: Starting) {
     publish_threads(&mut state);
 }
 
+/// The rows a guest named, from the file as it is now. Another version than the guest saw, or rows not in it, refuse the thread.
+pub(super) fn diff_place(
+    diff: &SharedDiff,
+    starting: &StartingDiff,
+    read: &dyn Fn(&std::path::Path, &gitdiff::DiffRange, &[gitdiff::ChangedFile]) -> Vec<gitdiff::FileDiff>,
+) -> Result<Place, ThreadRefused> {
+    let rows = diff.rows_of(&starting.path, read).ok_or(ThreadRefused::Gone)?;
+    if rows.version != starting.version {
+        return Err(ThreadRefused::DocumentChanged);
+    }
+    span_place(&rows.hunks, starting.span)
+}
+
+fn start_diff(inner: &Inner, starting: StartingDiff) {
+    let diff = inner.state().shares.hosted.get(&starting.share).and_then(|hosted| hosted.diff.clone());
+    let Some(diff) = diff else { return };
+    let found = diff_place(&diff, &starting, &read_files);
+    let mut state = inner.state();
+    let (now, id, share, path) = (state.shares.now(), state.shares.free_thread_id(), starting.share.clone(), starting.path.clone());
+    let Some(hosted) = state.shares.hosted.get_mut(&share).filter(|hosted| hosted.ended.is_none()) else { return };
+    if hosted.start_diff_found(now, starting, id, found) {
+        state.shares.hand_thread_work_over(ThreadWork::LookDiff { share, path });
+    }
+    publish_threads(&mut state);
+}
+
+/// Where each thread on the file of the diff at `path` is now. A file that left the diff or is held has none: its threads are outdated.
+pub(super) fn found_on_diff(threads: &SharedThreads, diff: &SharedDiff, path: &str, read: &dyn Fn(&std::path::Path, &gitdiff::DiffRange, &[gitdiff::ChangedFile]) -> Vec<gitdiff::FileDiff>) -> Found {
+    let quotes = threads.held().quotes(&Board::Diff(path.to_owned()));
+    if quotes.is_empty() {
+        return Found::new();
+    }
+    let rows = diff.rows_of(path, read);
+    let near = |span: Option<DiffSpan>, line| span.unwrap_or(DiffSpan { start: DiffPoint { side: ::share::wire::DiffSide::New, line }, end: DiffPoint { side: ::share::wire::DiffSide::New, line } });
+    quotes
+        .into_iter()
+        .map(|quote| {
+            let found = rows.as_ref().and_then(|rows| find_rows(&rows.hunks, &quote.quote, near(quote.span, quote.line)));
+            (quote.thread, found.map(|span| (span.start.line, Some(span))))
+        })
+        .collect()
+}
+
+fn look_diff(inner: &Inner, share: &str, path: &str) {
+    let (diff, threads) = {
+        let state = inner.state();
+        let Some(hosted) = state.shares.hosted.get(share) else { return };
+        let Some(diff) = hosted.diff.clone() else { return };
+        (diff, hosted.threads.clone())
+    };
+    let found = found_on_diff(&threads, &diff, path, &read_files);
+    if found.is_empty() {
+        return;
+    }
+    let mut state = inner.state();
+    let now = state.shares.now();
+    let Some(hosted) = state.shares.hosted.get_mut(share).filter(|hosted| hosted.ended.is_none()) else { return };
+    let changes = hosted.threads.held().place_at(&Board::Diff(path.to_owned()), &found, now);
+    if !changes.is_empty() {
+        hosted.threads_changed(now, changes);
+        publish_threads(&mut state);
+    }
+}
+
 fn look(inner: &Inner, share: &str, path: &str) {
     let (documents, threads) = {
         let mut state = inner.state();
@@ -562,12 +737,12 @@ fn look(inner: &Inner, share: &str, path: &str) {
     };
     let Some(text) = documents.and_then(|documents| documents.markdown(&documents.id_of(path)?).ok()) else { return };
     // The search takes long in a long file with many threads, so no lock is held for it. Only this thread moves a passage.
-    let quotes = threads.held().quotes(path);
+    let quotes = threads.held().quotes(&Board::Document(path.to_owned()));
     let found = find_again(&text, quotes);
     let mut state = inner.state();
     let now = state.shares.now();
     let Some(hosted) = state.shares.hosted.get_mut(share).filter(|hosted| hosted.ended.is_none()) else { return };
-    let changes = hosted.threads.held().place_at(path, &found, now);
+    let changes = hosted.threads.held().place_at(&Board::Document(path.to_owned()), &found, now);
     if !changes.is_empty() {
         hosted.threads_changed(now, changes);
         publish_threads(&mut state);

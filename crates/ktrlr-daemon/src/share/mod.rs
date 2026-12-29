@@ -9,6 +9,7 @@ pub(crate) mod answers;
 mod chat;
 pub(crate) mod diff;
 mod diff_keys;
+mod diff_threads;
 mod documents;
 mod gateway;
 pub(crate) mod guest;
@@ -436,7 +437,7 @@ struct Hosted {
     /// The last sends that were written for the agent, by row: one that turns out not to be delivered opens its threads again.
     threads_written: VecDeque<(String, Sending)>,
     /// The documents whose threads changed since the clients of this machine were told.
-    threads_moved: std::collections::BTreeSet<String>,
+    threads_moved: std::collections::BTreeSet<threads::SendBoard>,
     /// A card of a send changed by itself, so the clients of this machine need the share again.
     cards_moved: bool,
 }

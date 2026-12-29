@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 
-use ::share::wire::{GuestId, HostMsg, MAX_QUOTE_CHARS, MAX_THREAD_BYTES, MAX_THREAD_COMMENTS, Thread, ThreadAuthor, ThreadComment, ThreadHead, ThreadRefused, clean_comment};
+use ::share::wire::{DiffSpan, GuestId, HostMsg, MAX_QUOTE_CHARS, MAX_THREAD_BYTES, MAX_THREAD_COMMENTS, Thread, ThreadAuthor, ThreadComment, ThreadHead, ThreadRefused, clean_comment};
 use ktrlr_cloud_proto::anchor::Passages;
 
 use super::proposals::shown_name;
@@ -42,7 +42,7 @@ pub(super) enum Author {
 }
 
 impl Author {
-    fn guest(&self) -> Option<u8> {
+    pub(super) fn guest(&self) -> Option<u8> {
         match self {
             Author::Guest { id, .. } => Some(*id),
             Author::Host { .. } | Author::Agent { .. } => None,
@@ -65,6 +65,59 @@ impl Author {
     fn on_the_wire(&self) -> ThreadAuthor {
         let (Author::Host { name } | Author::Agent { name } | Author::Guest { name, .. }) = self;
         ThreadAuthor { guest: self.guest().map(GuestId), name: shown_name(name), agent: self.is_agent() }
+    }
+}
+
+/// What a thread is on: a document of the share, by its path in the project, or a file of the shared diff, by its path in the checkout.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Board {
+    Document(String),
+    Diff(String),
+}
+
+impl Board {
+    pub(super) fn path(&self) -> &str {
+        let (Board::Document(path) | Board::Diff(path)) = self;
+        path
+    }
+
+    pub(super) fn document(&self) -> Option<&str> {
+        match self {
+            Board::Document(path) => Some(path),
+            Board::Diff(_) => None,
+        }
+    }
+}
+
+/// What one send covers: the threads of one document, or of the whole diff.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum SendBoard {
+    Document(String),
+    Diff,
+}
+
+impl SendBoard {
+    pub(super) fn of(board: &Board) -> SendBoard {
+        match board {
+            Board::Document(path) => SendBoard::Document(path.clone()),
+            Board::Diff(_) => SendBoard::Diff,
+        }
+    }
+
+    fn holds(&self, board: &Board) -> bool {
+        match (self, board) {
+            (SendBoard::Document(path), Board::Document(other)) => path == other,
+            (SendBoard::Diff, Board::Diff(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// The words a card and the host's windows use for it. An older app reads a send of the diff as one of a document with this name.
+    pub(super) fn label(&self) -> String {
+        match self {
+            SendBoard::Document(path) => path.clone(),
+            SendBoard::Diff => "the diff".to_owned(),
+        }
     }
 }
 
@@ -101,6 +154,8 @@ struct Held {
     seq: u64,
     quote: String,
     line: u32,
+    /// The rows of the diff the thread is on. None on a document.
+    span: Option<DiffSpan>,
     outdated: bool,
     by: Author,
     resolved_by: Option<Author>,
@@ -131,7 +186,7 @@ impl Held {
             by: self.by.on_the_wire(),
             resolved_by: self.resolved_by.as_ref().map(Author::on_the_wire),
             sent: !self.has_news(),
-            span: None,
+            span: self.span,
         }
     }
 
@@ -160,7 +215,7 @@ impl Held {
 /// One thread changed, for the ones who may see it.
 #[derive(Debug)]
 pub(super) struct Change {
-    pub(super) path: String,
+    pub(super) board: Board,
     pub(super) seq: u64,
     pub(super) thread: String,
     /// None when the thread is gone.
@@ -172,25 +227,31 @@ pub(super) struct Change {
 pub(super) struct Place {
     pub(super) quote: String,
     pub(super) line: u32,
+    /// The rows of a thread on the diff, which `quote` holds.
+    pub(super) span: Option<DiffSpan>,
 }
 
 /// Finds the passage a guest or the host named in the text of the file. A very long one is cut: it only has to be found again.
 pub(super) fn place(text: &str, quote: &str, line: u32) -> Result<Place, ThreadRefused> {
     let found = Passages::new(text).find(quote, line).ok_or(ThreadRefused::DocumentChanged)?;
-    Ok(Place { quote: found.text.chars().take(MAX_QUOTE_CHARS).collect(), line: found.line })
+    Ok(Place { quote: found.text.chars().take(MAX_QUOTE_CHARS).collect(), line: found.line, span: None })
 }
 
 /// The passage a thread is on, to be looked for in a new text of the file.
 pub(super) struct Quote {
-    thread: String,
-    quote: String,
-    line: u32,
+    pub(super) thread: String,
+    pub(super) quote: String,
+    pub(super) line: u32,
+    pub(super) span: Option<DiffSpan>,
 }
 
+/// Where a thread is in a new text of its file: its line, and on the diff its rows. None for one that is not there.
+pub(super) type Found = HashMap<String, Option<(u32, Option<DiffSpan>)>>;
+
 /// The line each passage is on in `text`, by the thread's id. None for one that is not there.
-pub(super) fn find_again(text: &str, quotes: Vec<Quote>) -> HashMap<String, Option<u32>> {
+pub(super) fn find_again(text: &str, quotes: Vec<Quote>) -> Found {
     let passages = Passages::new(text);
-    quotes.into_iter().map(|Quote { thread, quote, line }| (thread, passages.find(&quote, line).map(|passage| passage.line))).collect()
+    quotes.into_iter().map(|Quote { thread, quote, line, .. }| (thread, passages.find(&quote, line).map(|passage| (passage.line, None)))).collect()
 }
 
 /// Where `path` is once the document or folder at `from` is at `to`. None when it does not move.
@@ -218,7 +279,7 @@ struct Sent {
 /// The threads of one document that go to the agent together, and the text it gets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Sending {
-    pub(super) path: String,
+    pub(super) board: SendBoard,
     pub(super) text: String,
     threads: Vec<Sent>,
 }
@@ -249,16 +310,16 @@ impl Scope<'_> {
     }
 }
 
-/// What the text for the agent calls the document.
+/// What the text for the agent calls the document, or the diff.
 pub(super) struct Named<'a> {
-    pub(super) path: &'a str,
+    pub(super) board: &'a SendBoard,
     /// The file on this computer, when it is known.
     pub(super) file: Option<&'a str>,
 }
 
 #[derive(Default)]
 pub(super) struct Threads {
-    by_path: BTreeMap<String, Vec<Held>>,
+    by_board: BTreeMap<Board, Vec<Held>>,
     revision: u64,
     started: u64,
 }
@@ -286,29 +347,29 @@ impl Threads {
     }
 
     pub(super) fn clear(&mut self) {
-        self.by_path.clear();
+        self.by_board.clear();
     }
 
     pub(super) fn knows(&self, id: &str) -> bool {
         self.all().any(|thread| thread.id == id)
     }
 
-    pub(super) fn paths(&self) -> impl Iterator<Item = &String> {
-        self.by_path.keys()
+    pub(super) fn boards(&self) -> impl Iterator<Item = &Board> {
+        self.by_board.keys()
     }
 
     fn all(&self) -> impl Iterator<Item = &Held> {
-        self.by_path.values().flatten()
+        self.by_board.values().flatten()
     }
 
-    fn find(&mut self, who: &Who, id: &str) -> Result<(&String, &mut Held), ThreadRefused> {
-        self.by_path.iter_mut().find_map(|(path, threads)| threads.iter_mut().find(|thread| thread.id == id && thread.seq >= who.sees_from).map(|thread| (path, thread))).ok_or(ThreadRefused::Gone)
+    fn find(&mut self, who: &Who, id: &str) -> Result<(&Board, &mut Held), ThreadRefused> {
+        self.by_board.iter_mut().find_map(|(board, threads)| threads.iter_mut().find(|thread| thread.id == id && thread.seq >= who.sees_from).map(|thread| (board, thread))).ok_or(ThreadRefused::Gone)
     }
 
-    /// The document of thread `id`, for one who may see the thread.
-    pub(super) fn path_of(&self, who: &Who, id: &str) -> Result<String, ThreadRefused> {
+    /// The document or diff file of thread `id`, for one who may see the thread.
+    pub(super) fn board_of(&self, who: &Who, id: &str) -> Result<Board, ThreadRefused> {
         let on = |threads: &Vec<Held>| threads.iter().any(|thread| thread.id == id && thread.seq >= who.sees_from);
-        self.by_path.iter().find(|(_, threads)| on(threads)).map(|(path, _)| path.clone()).ok_or(ThreadRefused::Gone)
+        self.by_board.iter().find(|(_, threads)| on(threads)).map(|(board, _)| board.clone()).ok_or(ThreadRefused::Gone)
     }
 
     /// Whether `by` has room for `bytes` more words, and for one more thread when `thread` is set. Only what `by` itself wrote counts.
@@ -325,31 +386,44 @@ impl Threads {
         if fits { Ok(()) } else { Err(ThreadRefused::TooMany) }
     }
 
-    pub(super) fn start(&mut self, who: &Who, id: String, path: &str, place: Place, text: &str, now: u64) -> Result<Change, ThreadRefused> {
+    pub(super) fn start(&mut self, who: &Who, id: String, board: &Board, place: Place, text: &str, now: u64) -> Result<Change, ThreadRefused> {
         let text = clean_comment(text).ok_or(ThreadRefused::TooLong)?;
         self.has_room(&who.by, 2 * COST + place.quote.len() + text.len(), true)?;
         let revision = self.next(now);
-        let mut thread = Held { id, seq: self.started, quote: place.quote, line: place.line, outdated: false, by: who.by.clone(), resolved_by: None, comments: Vec::new(), made: 0, revision, sent: 0 };
+        let mut thread = Held {
+            id,
+            seq: self.started,
+            quote: place.quote,
+            line: place.line,
+            span: place.span,
+            outdated: false,
+            by: who.by.clone(),
+            resolved_by: None,
+            comments: Vec::new(),
+            made: 0,
+            revision,
+            sent: 0,
+        };
         self.started += 1;
         let comment = thread.write(who.by.clone(), text, now, revision);
-        let change = Change { path: path.to_owned(), seq: thread.seq, thread: thread.id.clone(), now: Some((thread.head(), Some(comment))) };
-        self.by_path.entry(path.to_owned()).or_default().push(thread);
+        let change = Change { board: board.clone(), seq: thread.seq, thread: thread.id.clone(), now: Some((thread.head(), Some(comment))) };
+        self.by_board.entry(board.clone()).or_default().push(thread);
         Ok(change)
     }
 
     /// Changes thread `id` by `act`, which answers the comment that moved. The revision moves only when `act` did not refuse.
     fn change(&mut self, who: &Who, id: &str, now: u64, act: impl FnOnce(&mut Held, u64) -> Result<Option<ThreadComment>, ThreadRefused>) -> Result<Change, ThreadRefused> {
         let revision = now.max(self.revision + 1);
-        let (path, thread) = self.find(who, id)?;
+        let (board, thread) = self.find(who, id)?;
         let comment = act(thread, revision)?;
         thread.revision = revision;
-        let change = Change { path: path.clone(), seq: thread.seq, thread: id.to_owned(), now: Some((thread.head(), comment)) };
+        let change = Change { board: board.clone(), seq: thread.seq, thread: id.to_owned(), now: Some((thread.head(), comment)) };
         self.revision = revision;
         Ok(change)
     }
 
     pub(super) fn reply(&mut self, who: &Who, id: &str, text: &str, now: u64) -> Result<Change, ThreadRefused> {
-        self.path_of(who, id)?;
+        self.board_of(who, id)?;
         let text = clean_comment(text).ok_or(ThreadRefused::TooLong)?;
         self.has_room(&who.by, COST + text.len(), false)?;
         self.change(who, id, now, |thread, revision| {
@@ -394,13 +468,13 @@ impl Threads {
             thread.comments.retain(|comment| !comment.deleted || comment.id == first);
             Ok(Some(shown))
         })?;
-        let threads = self.by_path.get_mut(&change.path).expect("the thread was just changed");
+        let threads = self.by_board.get_mut(&change.board).expect("the thread was just changed");
         threads.retain(|thread| thread.id != id || thread.live().next().is_some());
         if !threads.iter().any(|thread| thread.id == id) {
             change.now = None;
         }
         if threads.is_empty() {
-            self.by_path.remove(&change.path);
+            self.by_board.remove(&change.board);
         }
         Ok(change)
     }
@@ -418,25 +492,26 @@ impl Threads {
         })
     }
 
-    /// The passage of each thread on `path`, for `find_again`.
-    pub(super) fn quotes(&self, path: &str) -> Vec<Quote> {
-        self.by_path.get(path).into_iter().flatten().map(|thread| Quote { thread: thread.id.clone(), quote: thread.quote.clone(), line: thread.line }).collect()
+    /// The passage of each thread on `board`, for `find_again` or `diff_threads::find_rows`.
+    pub(super) fn quotes(&self, board: &Board) -> Vec<Quote> {
+        self.by_board.get(board).into_iter().flatten().map(|thread| Quote { thread: thread.id.clone(), quote: thread.quote.clone(), line: thread.line, span: thread.span }).collect()
     }
 
-    /// Each thread of `found` moves to the line its passage is on now, or is outdated when it is on none. Answers the ones that moved.
-    pub(super) fn place_at(&mut self, path: &str, found: &HashMap<String, Option<u32>>, now: u64) -> Vec<Change> {
+    /// Each thread of `found` moves to where its passage is now, or is outdated when it is nowhere. Answers the ones that moved.
+    pub(super) fn place_at(&mut self, board: &Board, found: &Found, now: u64) -> Vec<Change> {
         let mut revision = self.revision;
-        let Some(threads) = self.by_path.get_mut(path) else { return Vec::new() };
+        let Some(threads) = self.by_board.get_mut(board) else { return Vec::new() };
         let mut changes = Vec::new();
         for thread in threads {
             let Some(&found) = found.get(&thread.id) else { continue };
-            let (line, outdated) = (found.unwrap_or(thread.line), found.is_none());
-            if (thread.line, thread.outdated) == (line, outdated) {
+            let ((line, span), outdated) = (found.unwrap_or((thread.line, thread.span)), found.is_none());
+            let span = span.or(thread.span);
+            if (thread.line, thread.span, thread.outdated) == (line, span, outdated) {
                 continue;
             }
             revision = now.max(revision + 1);
-            (thread.line, thread.outdated, thread.revision) = (line, outdated, revision);
-            changes.push(Change { path: path.to_owned(), seq: thread.seq, thread: thread.id.clone(), now: Some((thread.head(), None)) });
+            (thread.line, thread.span, thread.outdated, thread.revision) = (line, span, outdated, revision);
+            changes.push(Change { board: board.clone(), seq: thread.seq, thread: thread.id.clone(), now: Some((thread.head(), None)) });
         }
         self.revision = revision;
         changes
@@ -444,38 +519,44 @@ impl Threads {
 
     /// The document or folder at `from` is at `to` now, and the threads with it.
     pub(super) fn moved(&mut self, from: &str, to: &str) {
-        for (path, after) in self.by_path.keys().filter_map(|path| Some((path.clone(), path_after(path, from, to)?))).collect::<Vec<_>>() {
-            let threads = self.by_path.remove(&path).unwrap_or_default();
-            self.by_path.entry(after).or_default().extend(threads);
+        let moving = self.by_board.keys().filter_map(|board| Some((board.clone(), path_after(board.document()?, from, to)?))).collect::<Vec<_>>();
+        for (board, after) in moving {
+            let threads = self.by_board.remove(&board).unwrap_or_default();
+            self.by_board.entry(Board::Document(after)).or_default().extend(threads);
         }
     }
 
-    /// The threads of `path` one who sees from thread `sees_from` on may read, oldest first, and the highest revision among them.
-    pub(super) fn list(&self, path: &str, sees_from: u64) -> (Vec<Thread>, u64) {
-        let threads: Vec<Thread> = self.seen(path, sees_from).map(Held::on_the_wire).collect();
+    /// The threads of `board` one who sees from thread `sees_from` on may read, oldest first, and the highest revision among them.
+    pub(super) fn list(&self, board: &Board, sees_from: u64) -> (Vec<Thread>, u64) {
+        let threads: Vec<Thread> = self.seen(board, sees_from).map(Held::on_the_wire).collect();
         let revision = threads.iter().map(|thread| thread.head.revision).max().unwrap_or(0);
         (threads, revision)
     }
 
-    fn seen(&self, path: &str, sees_from: u64) -> impl Iterator<Item = &Held> {
-        self.by_path.get(path).into_iter().flatten().filter(move |thread| thread.seq >= sees_from)
+    fn seen(&self, board: &Board, sees_from: u64) -> impl Iterator<Item = &Held> {
+        self.by_board.get(board).into_iter().flatten().filter(move |thread| thread.seq >= sees_from)
+    }
+
+    /// The threads a send of `board` can hold, by board and then oldest first.
+    fn seen_in<'a>(&'a self, board: &'a SendBoard, sees_from: u64) -> impl Iterator<Item = (&'a Board, &'a Held)> {
+        self.by_board.iter().filter(move |(on, _)| board.holds(on)).flat_map(move |(on, threads)| threads.iter().filter(move |thread| thread.seq >= sees_from).map(move |thread| (on, thread)))
     }
 
     /// What a send of the document's open threads holds: the ones with something new, but none that changed after `seen`, the revision the
     /// sender's window showed.
     pub(super) fn to_send(&self, named: &Named, seen: u64, scope: &Scope) -> Result<Sending, ThreadRefused> {
-        let news: Vec<&Held> = self.seen(named.path, scope.sees_from).filter(|thread| thread.resolved_by.is_none() && thread.has_news()).collect();
-        let ready: Vec<&Held> = news.iter().copied().filter(|thread| thread.revision <= seen && !scope.under_way.contains(&thread.id) && scope.takes_all_of(thread)).collect();
-        written(named, ready).ok_or(if news.iter().any(|thread| scope.under_way.contains(&thread.id)) { ThreadRefused::AlreadyWaiting } else { ThreadRefused::NothingNew })
+        let news: Vec<(&Board, &Held)> = self.seen_in(named.board, scope.sees_from).filter(|(_, thread)| thread.resolved_by.is_none() && thread.has_news()).collect();
+        let ready: Vec<(&Board, &Held)> = news.iter().copied().filter(|(_, thread)| thread.revision <= seen && !scope.under_way.contains(&thread.id) && scope.takes_all_of(thread)).collect();
+        written(named, ready).ok_or(if news.iter().any(|(_, thread)| scope.under_way.contains(&thread.id)) { ThreadRefused::AlreadyWaiting } else { ThreadRefused::NothingNew })
     }
 
     /// `sending` with the words as they are now, without the threads that no longer belong in it. With `as_seen` a thread that has words from
     /// after the send is left out too: nobody reads the text again before it goes. None when nothing is left.
     pub(super) fn write_again(&self, sending: &Sending, named: &Named, as_seen: bool, scope: &Scope) -> Option<Sending> {
         let still = |sent: &Sent| {
-            let thread = self.seen(named.path, scope.sees_from).find(|thread| thread.id == sent.id)?;
+            let (board, thread) = self.seen_in(named.board, scope.sees_from).find(|(_, thread)| thread.id == sent.id)?;
             let unread = as_seen && thread.live().any(|comment| comment.words > sent.revision);
-            (thread.resolved_by.is_none() && thread.has_news() && scope.takes_all_of(thread) && !unread).then_some(thread)
+            (thread.resolved_by.is_none() && thread.has_news() && scope.takes_all_of(thread) && !unread).then_some((board, thread))
         };
         written(named, sending.threads.iter().filter_map(still).collect())
     }
@@ -492,13 +573,13 @@ impl Threads {
     pub(super) fn sent(&mut self, sending: &Sending, got: bool, now: u64) -> Vec<Change> {
         let mut revision = self.revision;
         let mut changes = Vec::new();
-        for (path, threads) in &mut self.by_path {
+        for (board, threads) in &mut self.by_board {
             for thread in threads {
                 let Some(sent) = sending.threads.iter().find(|sent| sent.id == thread.id) else { continue };
                 revision = now.max(revision + 1);
                 thread.sent = if got { thread.sent.max(sent.revision) } else { thread.sent.min(sent.before) };
                 thread.revision = revision;
-                changes.push(Change { path: path.clone(), seq: thread.seq, thread: thread.id.clone(), now: Some((thread.head(), None)) });
+                changes.push(Change { board: board.clone(), seq: thread.seq, thread: thread.id.clone(), now: Some((thread.head(), None)) });
             }
         }
         self.revision = revision;
@@ -506,10 +587,12 @@ impl Threads {
     }
 }
 
-fn written(named: &Named, threads: Vec<&Held>) -> Option<Sending> {
-    let piece = |thread: &&Held| Piece {
+fn written(named: &Named, threads: Vec<(&Board, &Held)>) -> Option<Sending> {
+    let piece = |(board, thread): &(&Board, &Held)| Piece {
         id: thread.id.clone(),
+        path: board.path().to_owned(),
         line: thread.line,
+        span: thread.span,
         outdated: thread.outdated,
         quote: thread.quote.clone(),
         comments: thread.live().map(|comment| (comment.by.clone(), comment.text.clone())).collect(),
@@ -518,14 +601,14 @@ fn written(named: &Named, threads: Vec<&Held>) -> Option<Sending> {
     let threads = threads
         .into_iter()
         .take(count)
-        .map(|thread| Sent { id: thread.id.clone(), revision: thread.revision, before: thread.sent, comments: thread.live().map(|comment| comment.id.clone()).collect() })
+        .map(|(_, thread)| Sent { id: thread.id.clone(), revision: thread.revision, before: thread.sent, comments: thread.live().map(|comment| comment.id.clone()).collect() })
         .collect();
-    (count > 0).then(|| Sending { path: named.path.to_owned(), text, threads })
+    (count > 0).then(|| Sending { board: named.board.clone(), text, threads })
 }
 
-/// The threads of document `document` (at `path`) as frames that each stay under the budget. No threads are one frame.
-pub(super) fn frames(threads: &SharedThreads, document: &str, path: &str, sees_from: u64) -> Vec<HostMsg> {
-    let (threads, revision) = threads.held().list(path, sees_from);
+/// The threads of `board` as frames that each stay under the budget, under `document`, the id the guest knows it by. No threads are one frame.
+pub(super) fn frames(threads: &SharedThreads, document: &str, board: &Board, sees_from: u64) -> Vec<HostMsg> {
+    let (threads, revision) = threads.held().list(board, sees_from);
     let total = threads.len();
     let mut frames = Vec::new();
     let (mut part, mut from, mut size) = (Vec::new(), 0, 0);
