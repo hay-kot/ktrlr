@@ -945,3 +945,71 @@ fn declared_namespaces_belong_to_the_local_machine() {
     let machines: Vec<String> = s.conn_for_test().prepare("SELECT machine FROM task_groups").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
     assert_eq!(machines, ["local"]);
 }
+
+fn assign(s: &mut TaskStore, item: &Item, session: &str) {
+    s.update(&item.id, ItemUpdate { session_id: Some(session.into()), ..Default::default() }).unwrap();
+}
+
+fn tree_titles(s: &TaskStore, session: &str) -> (Vec<String>, Vec<String>) {
+    let tree = s.session_tree(session).unwrap();
+    (tree.items.into_iter().map(|i| i.title).collect(), tree.titles_above.into_values().collect())
+}
+
+#[test]
+fn a_sessions_tree_is_what_it_is_assigned_and_everything_under_it() {
+    let mut s = store();
+    let e = epic(&mut s, "epic");
+    let parent = task(&mut s, "parent", &e);
+    let mine = task(&mut s, "mine", &parent);
+    let below = task(&mut s, "below", &mine);
+    task(&mut s, "deepest", &below);
+    task(&mut s, "sibling", &parent);
+    let elsewhere = epic(&mut s, "elsewhere");
+    task(&mut s, "not mine", &elsewhere);
+    assign(&mut s, &mine, "s-1");
+    assign(&mut s, &below, "s-2");
+
+    assert_eq!(tree_titles(&s, "s-1"), (vec!["mine".into(), "below".into(), "deepest".into()], vec!["epic".into()]), "neither the parent nor the sibling, and of the epic its title");
+    assert_eq!(tree_titles(&s, "s-2"), (vec!["below".into(), "deepest".into()], vec!["epic".into()]));
+}
+
+#[test]
+fn an_epic_assigned_to_the_session_is_in_its_tree_and_not_above_it() {
+    let mut s = store();
+    let e = epic(&mut s, "epic");
+    let a = task(&mut s, "a", &e);
+    assign(&mut s, &e, "s-1");
+    assign(&mut s, &a, "s-1");
+    assert_eq!(tree_titles(&s, "s-1"), (vec!["epic".into(), "a".into()], vec![]), "each once");
+}
+
+#[test]
+fn an_empty_session_has_no_tree_although_unassigned_items_hold_an_empty_one() {
+    let mut s = store();
+    let e = epic(&mut s, "epic");
+    task(&mut s, "a", &e);
+    assert_eq!(s.session_tree("").unwrap(), SessionTree::default());
+    assert_eq!(s.session_tree("s-none").unwrap(), SessionTree::default());
+}
+
+#[test]
+fn a_task_leaves_the_tree_when_it_is_unassigned_moved_out_or_archived() {
+    let mut s = store();
+    let (e, other) = (epic(&mut s, "epic"), epic(&mut s, "other"));
+    let mine = task(&mut s, "mine", &e);
+    let moved = task(&mut s, "moved", &mine);
+    let finished = task(&mut s, "finished", &mine);
+    assign(&mut s, &mine, "s-1");
+    assert_eq!(tree_titles(&s, "s-1").0, ["mine", "moved", "finished"]);
+
+    s.update(&moved.id, ItemUpdate { parent_id: Some(other.id.clone()), ..Default::default() }).unwrap();
+    assert_eq!(tree_titles(&s, "s-1"), (vec!["mine".into(), "finished".into()], vec!["epic".into()]));
+
+    s.update(&finished.id, status(Status::Done)).unwrap();
+    assert_eq!(tree_titles(&s, "s-1").0, ["mine", "finished"], "a finished task stays until it is archived");
+    s.archive(&finished.id).unwrap();
+    assert_eq!(tree_titles(&s, "s-1").0, ["mine"]);
+
+    assign(&mut s, &mine, "");
+    assert_eq!(s.session_tree("s-1").unwrap(), SessionTree::default());
+}

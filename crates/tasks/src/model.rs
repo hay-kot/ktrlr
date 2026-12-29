@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use clap::ValueEnum;
 use ktrlr_kernel::Timestamp;
 use schemars::JsonSchema;
@@ -203,6 +205,15 @@ pub struct NextFilter {
     pub epic_id: Option<String>,
     pub repo: Option<String>,
     pub session_id: Option<String>,
+}
+
+/// What belongs to a session: the items assigned to it and everything under them, whoever those are assigned to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionTree {
+    /// Without archived items, each after its parent.
+    pub items: Vec<Item>,
+    /// The epics above `items` that are not in it, by id: only the title, since the rest of such an epic is not the session's.
+    pub titles_above: BTreeMap<String, String>,
 }
 
 /// Everything a write changed, in order, including items whose derived fields moved.

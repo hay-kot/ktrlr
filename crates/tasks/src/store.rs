@@ -6,7 +6,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Params, named_params, p
 use serde_json::{Map, Value};
 
 use crate::groups::{GroupValue, TaskGroup, check_group, clean_namespace};
-use crate::model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, TaskError};
+use crate::model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, SessionTree, Status, TaskError};
 use crate::tags;
 
 const MAX_DEPTH: u32 = 10;
@@ -200,6 +200,26 @@ impl TaskStore {
         let status = filter.status.map(Status::as_str).unwrap_or("");
         let items = query_items(&self.conn, &sql, named_params! { ":epic": epic, ":session": session, ":repo": repo, ":status": status, ":archived": filter.archived })?;
         Ok(items.into_iter().filter(|item| ktrlr_kernel::tags::contains_all(&item.tags, &filter.tags)).collect())
+    }
+
+    /// The items of `session`. An empty `session` has none, although every unassigned item holds an empty session id.
+    pub fn session_tree(&self, session: &str) -> Result<SessionTree, TaskError> {
+        let sql = format!(
+            "WITH RECURSIVE own(id) AS (
+               SELECT id FROM task_items WHERE session_id = ?1 AND session_id != ''
+               UNION SELECT t.id FROM task_items t JOIN own o ON t.parent_id = o.id)
+             SELECT {ITEM_COLUMNS} FROM task_items WHERE id IN (SELECT id FROM own) AND archived_at = 0
+             ORDER BY depth ASC, created_at ASC, id ASC"
+        );
+        let items = query_items(&self.conn, &sql, [session])?;
+        let own: HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        let mut titles_above = BTreeMap::new();
+        for item in items.iter().filter(|item| !item.epic_id.is_empty() && !own.contains(item.epic_id.as_str())) {
+            if !titles_above.contains_key(&item.epic_id) {
+                titles_above.insert(item.epic_id.clone(), get_item(&self.conn, &item.epic_id)?.title);
+            }
+        }
+        Ok(SessionTree { items, titles_above })
     }
 
     /// Every item in snapshot order: oldest first, `id` breaking ties.
