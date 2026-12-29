@@ -118,6 +118,25 @@ pub struct Paint {
     pub ended: PaintEnd,
 }
 
+impl Paint {
+    /// Whether the terminal shows its alternate screen, as a full-screen program's does.
+    pub fn full_screen(&self) -> bool {
+        let mut on = false;
+        for sequence in self.bytes.split(|b| *b == 0x1b).filter_map(|s| s.strip_prefix(b"[?")) {
+            let end = sequence.iter().position(|b| (0x40..=0x7e).contains(b)).unwrap_or(sequence.len());
+            let (modes, rest) = sequence.split_at(end);
+            if modes.split(|b| *b == b';').any(|mode| matches!(mode, b"47" | b"1047" | b"1049")) {
+                match rest.first() {
+                    Some(b'h') => on = true,
+                    Some(b'l') => on = false,
+                    _ => {}
+                }
+            }
+        }
+        on
+    }
+}
+
 /// Why a paint stopped waiting for frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaintEnd {
@@ -710,6 +729,16 @@ mod tests {
         .to_string();
         assert_eq!(connect_error(&stderr).unwrap().to_string(), "the core pipe cannot be accessed\n\nstop it with hc server stop in an elevated terminal");
         assert!(connect_error("not JSON").is_none());
+    }
+
+    #[test]
+    fn a_paint_says_whether_the_terminal_shows_a_full_screen_program() {
+        let paint = |bytes: &[u8]| Paint { bytes: bytes.to_vec(), cols: 80, rows: 24, attach: Duration::ZERO, wait: Duration::ZERO, ended: PaintEnd::Quiet }.full_screen();
+        assert!(paint(b"\x1b[!p\x1b[?1049l\x1b[?1049h\x1b[2Jhi"), "the last switch counts");
+        assert!(paint(b"\x1b[?1000;1049h"));
+        assert!(!paint(b"\x1b[?1049h\x1b[?1049l$ ls"));
+        assert!(!paint(b"\x1b[?2026h?1049h plain text\x1b[?25h"));
+        assert!(!paint(b""));
     }
 
     #[test]

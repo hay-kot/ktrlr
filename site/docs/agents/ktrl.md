@@ -138,6 +138,7 @@ ktrl session wait api-auth web-export --until ready --timeout 600
 ```
 
 - `session list` gives each agent's status (`working`, `blocked`, `done`, `idle`), context use, git state and pull request.
+- `session read` gives the screen and the lines above it. An agent that fills the whole screen gives its screen only, because reading further back would scroll it under the person who types there.
 - `session send` types the text and presses Enter. It waits while a person has an unsent draft. It refuses a blocked agent unless you add `--force`.
 - `--if idle` types only when the agent is idle. `--wait` returns when the agent finishes the turn.
 - `session wait` waits until a session reaches a status. `ready` means idle or done. Use it instead of polling.

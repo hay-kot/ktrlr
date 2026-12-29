@@ -90,7 +90,8 @@ impl Op for TerminalHc {
         summary: "Run any herdr-core hc command against a terminal, on the machine it lives on",
         guidance: "A pass-through with nothing added: the daemon of the machine runs `hc <args>` in its own core session and answers its exit code, stdout and stderr. \
                    With a session or terminal, that terminal's address goes right after the command name for send, keys, read, get, wait, interrupt, kill, rm, label, keep and put; other commands run as given. \
-                   A path in the arguments (`put`) is a path on the machine hc runs on. Nothing is piped to hc's stdin.",
+                   A path in the arguments (`put`) is a path on the machine hc runs on. Nothing is piped to hc's stdin. \
+                   `read --lines` scrolls a full-screen program and holds its keyboard meanwhile: session.read and terminal.read never do.",
     };
     type In = TerminalHcIn;
     type Out = TerminalHcOut;

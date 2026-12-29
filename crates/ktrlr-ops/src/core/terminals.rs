@@ -119,7 +119,7 @@ impl Op for TerminalRead {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Read a terminal's screen and recent history as text",
-        guidance: "Answer with the visible screen plus lines of history above it.",
+        guidance: "Answer with the visible screen plus lines of history above it. A full-screen program answers with its screen only, and complete is false.",
     };
     type In = TerminalReadIn;
     type Out = TerminalReadOut;

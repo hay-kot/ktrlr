@@ -370,6 +370,54 @@ while True:
     draw()
 "#;
 
+/// A full-screen program that scrolls on the mouse wheel, as Claude Code's does, and logs all it reads to argv 1.
+#[cfg(unix)]
+const SCROLLING_TUI_PY: &str = r#"import os, re, sys, tty
+tty.setraw(0)
+os.write(1, b'\033[?1049h\033[?1000h\033[?1006h\033]7501;state=idle:app=fake\033\\')
+log, top = open(sys.argv[1], 'ab', buffering=0), 350
+while True:
+    os.write(1, ''.join('\033[%d;1H\033[Kline %d of the demo' % (r + 1, top + r) for r in range(20)).encode())
+    data = os.read(0, 4096)
+    if not data:
+        break
+    log.write(data)
+    for button in re.findall(rb'\033\[<(64|65);', data):
+        top = max(1, min(350, top + (-3 if button == b'64' else 3)))
+"#;
+
+/// Core reads the history of a full-screen program by scrolling it and holds the keyboard meanwhile, so a person who
+/// types there waits a second or more. The daemon reads only the screen of such a program.
+#[cfg(unix)]
+#[test]
+fn a_read_never_scrolls_a_full_screen_agent() {
+    let Some(hc) = core_or_skip() else { return };
+    let scratch = Scratch::new();
+    let core = CoreSession { hc, name: format!("tkf{}", std::process::id()) };
+    let run = Run { scratch: &scratch, core: &core };
+    let folder = scratch.dir.path().join("work");
+    std::fs::create_dir(&folder).unwrap();
+    test_support::git(&folder, &["init", "-q"]);
+    let (tui, log) = (scratch.dir.path().join("tui.py"), scratch.dir.path().join("input.log"));
+    std::fs::write(&tui, SCROLLING_TUI_PY).unwrap();
+    let created = run.json(&["session", "create", "tui", "--path", folder.to_str().unwrap(), "--agent", &format!("python3 {} {}", tui.display(), log.display()), "--wait"]);
+    let address = created["terminals"][0]["address"].as_str().unwrap();
+    wait_for("the program's screen", || run.json(&["terminal", "read", address, "--lines", "0"])["text"].as_str().unwrap().contains("line 369"));
+
+    for args in [&["session", "read", "tui"][..], &["session", "read", "tui", "--lines", "50"], &["terminal", "read", address, "--lines", "50"]] {
+        let read = run.json(args);
+        assert!(read["text"].as_str().unwrap().contains("line 350"), "{args:?}: {read}");
+        assert_eq!(read["complete"], false, "{args:?}: history was asked for and is missing");
+    }
+    run.json(&["terminal", "keys", address, "x"]);
+    wait_for("the key", || std::fs::read(&log).unwrap().contains(&b'x'));
+    assert_eq!(String::from_utf8_lossy(&std::fs::read(&log).unwrap()), "x", "the reads sent the program no wheel");
+
+    let shell = run.json(&["session", "send", "tui", "seq 1 300", "--terminal", "shell"]);
+    let shell = shell["address"].as_str().unwrap();
+    wait_for("a shell's history", || run.json(&["terminal", "read", shell, "--lines", "400"])["text"].as_str().unwrap().lines().any(|l| l.trim() == "7"));
+}
+
 #[cfg(unix)]
 /// Busy loops that hold CPUs until dropped, also when the test panics.
 struct Load(Vec<std::process::Child>);

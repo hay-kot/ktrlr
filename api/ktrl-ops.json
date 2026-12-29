@@ -74792,7 +74792,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the screen and recent history of the session's agent, or of the named terminal, as text. For an agent, input is what its input box holds on this screen: certain only when empty, because a dim prompt suggestion or placeholder reads like typed text. An agent in the conversation view has no screen: the text is its conversation's last lines ('> ' the person's messages, '* ' tool calls, the answers as written), ending with its status in brackets, and the address is conversation/<session>/<agent>.",
+      "guidance": "The screen and recent history of the session's agent or the named terminal, as text. A full-screen program gives its screen only (complete: false). For an agent, input is its input box on this screen: certain only when empty, as a dim suggestion or placeholder reads like typed text. In the conversation view the text is the conversation's last lines ('> ' the person's messages, '* ' tool calls, the answers as written), then its status in brackets; the address is conversation/<session>/<agent>.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -117570,7 +117570,7 @@
     },
     {
       "effect": "write",
-      "guidance": "A pass-through with nothing added: the daemon of the machine runs `hc <args>` in its own core session and answers its exit code, stdout and stderr. With a session or terminal, that terminal's address goes right after the command name for send, keys, read, get, wait, interrupt, kill, rm, label, keep and put; other commands run as given. A path in the arguments (`put`) is a path on the machine hc runs on. Nothing is piped to hc's stdin.",
+      "guidance": "A pass-through with nothing added: the daemon of the machine runs `hc <args>` in its own core session and answers its exit code, stdout and stderr. With a session or terminal, that terminal's address goes right after the command name for send, keys, read, get, wait, interrupt, kill, rm, label, keep and put; other commands run as given. A path in the arguments (`put`) is a path on the machine hc runs on. Nothing is piped to hc's stdin. `read --lines` scrolls a full-screen program and holds its keyboard meanwhile: session.read and terminal.read never do.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -117862,7 +117862,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the visible screen plus lines of history above it.",
+      "guidance": "Answer with the visible screen plus lines of history above it. A full-screen program answers with its screen only, and complete is false.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {

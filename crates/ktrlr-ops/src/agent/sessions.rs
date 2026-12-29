@@ -1150,10 +1150,10 @@ impl Op for SessionRead {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Read what a session's agent or terminal shows",
-        guidance: "Answer with the screen and recent history of the session's agent, or of the named terminal, as text. \
-                   For an agent, input is what its input box holds on this screen: certain only when empty, because a dim prompt suggestion or placeholder reads like typed text. \
-                   An agent in the conversation view has no screen: the text is its conversation's last lines ('> ' the person's messages, '* ' tool calls, the answers as written), \
-                   ending with its status in brackets, and the address is conversation/<session>/<agent>.",
+        guidance: "The screen and recent history of the session's agent or the named terminal, as text. A full-screen program gives its screen only (complete: false). \
+                   For an agent, input is its input box on this screen: certain only when empty, as a dim suggestion or placeholder reads like typed text. \
+                   In the conversation view the text is the conversation's last lines ('> ' the person's messages, '* ' tool calls, the answers as written), \
+                   then its status in brackets; the address is conversation/<session>/<agent>.",
     };
     type In = SessionReadIn;
     type Out = SessionReadOut;

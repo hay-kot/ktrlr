@@ -3682,6 +3682,9 @@ including a small herdr-core skill you can install with the user's permission.
 
 - `hc ls --json`, `hc read t3 --lines 50`, `hc run --json --cwd <dir> --label k=v -- <cmd>`,
   `hc label t3 k=v`, `hc send t3 "text"`, `hc wait t3`. `hc --help` for all.
+  `hc read --lines`, also through `ktrl hc`, scrolls a full-screen program (an
+  agent) and holds its keyboard for seconds: read an agent with `ktrl session read`, which gives
+  its screen only.
 - Other machines: `hc machine ls`; `hc run --on <machine> ...` starts a
   terminal there (`vps/t7`), `hc exec --on <machine> git status` runs one
   command there and prints exactly its output.

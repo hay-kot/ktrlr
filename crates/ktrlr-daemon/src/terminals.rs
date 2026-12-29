@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use core_client::types::{KeysResult, Labels, ReadResult, RunSpec, SendOptions, SendResult, Terminal};
 use core_client::watch::{Change, Filter, Watch};
-use core_client::{ConnectOptions, Core};
+use core_client::{ConnectOptions, Core, NoReply, PaintEnd};
 use ktrlr_ops::agent::terminals::{HC_TIMEOUT_DEFAULT_S, TERMINAL_COMMANDS, TerminalHc, TerminalHcIn, TerminalHcOut};
 use ktrlr_ops::core::terminals::{SendText, SentOut, TerminalInfo, TerminalKeys, TerminalList, TerminalListOut, TerminalRead, TerminalReadOut, TerminalReport, TerminalSend, split_label};
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -121,6 +121,19 @@ impl CoreLink {
         Ok(core)
     }
 
+    /// Whether a read of this terminal's history would scroll the program in it. A terminal that shows nothing in time
+    /// counts as one: a wrong yes costs the reader some history, a wrong no costs a person their keyboard. A terminal
+    /// that cannot be painted has ended, and nothing runs there to scroll.
+    fn scrolls_to_read(&self, terminal: &str) -> Result<bool, RpcError> {
+        let core = self.core()?;
+        Ok(match core.paint(terminal, PAINT_QUIET, PAINT_BUSY, PAINT_LIMIT) {
+            // A paint also closes when the connection drops, and the program can outlive that.
+            Ok(paint) if paint.ended == PaintEnd::Closed => core.is_closed(),
+            Ok(paint) => paint.bytes.is_empty() || paint.full_screen(),
+            Err(e) => e.is::<NoReply>() || core.is_closed(),
+        })
+    }
+
     /// Runs `f` on the core. A failure with no error kind from the core means
     /// the connection broke, so the next call connects again.
     fn with<T>(&self, f: impl FnOnce(&Core) -> anyhow::Result<T>) -> Result<T, RpcError> {
@@ -169,7 +182,13 @@ impl Terminals for CoreLink {
         self.with(|core| core.list(labels, all))
     }
 
+    /// The core reads the history of a full-screen program by scrolling it, and holds the terminal's keyboard meanwhile:
+    /// a key typed there showed 1 to 4 s late (t-oprorfs4). So such a program answers its screen only.
     fn read(&self, terminal: &str, lines: usize) -> Result<ReadResult, RpcError> {
+        if lines > 0 && self.scrolls_to_read(terminal)? {
+            let screen = self.with(|core| core.read(terminal, 0))?;
+            return Ok(ReadResult { complete: false, ..screen });
+        }
         self.with(|core| core.read(terminal, lines))
     }
 
