@@ -25,7 +25,19 @@ fn tiles_room() -> f32 {
     TILES as f32 * tokens::size::GUEST_TILE + (TILES - 1) as f32 * space::ROW
 }
 
+/// The pane width under which the bar of a shared conversation drops its words and folds the tiles: with all three tiles the buttons take
+/// about 200 px, and the name needs room beside them.
+const NARROW: f32 = 300.0;
+
+/// The room of the folded chip's count: a share has at most four guests, so one digit or the dots of someone who types.
+const COUNT_ROOM: f32 = 12.0;
+
 impl ConversationView {
+    pub(super) fn bar_is_narrow(&self) -> bool {
+        let width = self.pane_width.get();
+        width > px(0.0) && width < z(NARROW)
+    }
+
     /// This conversation's share that has not ended, as the daemon last said.
     pub(super) fn live_share(&self) -> Option<Share> {
         daemon::with_shares(|shares| shares.of_conversation(&self.session, &self.agent).cloned())
@@ -81,8 +93,8 @@ impl ConversationView {
     }
 
     /// The chip of a shared conversation: the share mark and the tiles of the guests who are in, faded for one whose connection is lost. It sits in the bar's trailing slot, left of
-    /// the buttons that stay put, so it moves nothing when it comes.
-    pub(super) fn share_chip(&self, share: &Share, cx: &mut Context<Self>) -> AnyElement {
+    /// the buttons that stay put, so it moves nothing when it comes. `folded` shows how many guests are in instead of their tiles.
+    pub(super) fn share_chip(&self, share: &Share, folded: bool, cx: &mut Context<Self>) -> AnyElement {
         let guests: Vec<&Guest> = share.present().collect();
         let shown = guests
             .iter()
@@ -118,8 +130,9 @@ impl ConversationView {
             .tooltip(ui::tip(tip))
             .aria_label(label)
             .child(div().flex_none().debug_selector(|| "conversation-share-mark".into()).child(ui::icon(Icon::Share, sidebar_icons::ROW_ICON, c("dim"))))
-            .child(div().flex().items_center().justify_start().gap(z(space::ROW)).min_w(z(tiles_room())).map(|d| {
+            .child(div().flex().items_center().justify_start().gap(z(space::ROW)).min_w(z(if folded { COUNT_ROOM } else { tiles_room() })).map(|d| {
                 match typing {
+                    _ if folded => d.child(div().debug_selector(|| "conversation-share-folded".into()).child(if typing.is_some() { "\u{2026}".to_owned() } else { guests.len().to_string() })),
                     Some(_) => d.w(z(tiles_room())).child(div().id("conversation-share-typing").debug_selector(|| "conversation-share-typing".into()).child(CHIP_TYPING)),
                     None => d
                         .children(shown)
@@ -262,6 +275,29 @@ mod tests {
             cx.run_until_parked();
             draw(cx);
             assert_eq!(width(cx), waiting, "guests coming in do not move what is beside the chip");
+        }
+    }
+
+    #[gpui::test]
+    fn a_narrow_pane_folds_the_tiles_and_keeps_every_button_in_the_bar_and_send_in_the_box(cx: &mut TestAppContext) {
+        let guests: Vec<_> = (1..=4).map(|id| json!({ "id": id, "name": "Wu Ma", "state": "allowed", "words": ["a", "b"] })).collect();
+        let (_host, cx) = open_shared(cx, "slim-s", share_of("slim-s", "sh-slim", json!(guests)));
+        let long = json!({ "session": "slim-s", "view": "conversation", "agent": "claude", "status": "idle", "items": [], "model": "a-model-with-a-long-name", "effort": "high" });
+        crate::daemon::set_conversation("slim-s", "claude", long);
+        assert!(cx.debug_bounds("conversation-share-tile-1").is_some() && cx.debug_bounds("conversation-share-folded").is_none());
+        for width in [299.0, 220.0, 180.0] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(600.0)));
+            for _ in 0..3 {
+                cx.run_until_parked();
+                draw(cx);
+            }
+            assert!(cx.debug_bounds("conversation-share-tile-1").is_none() && cx.debug_bounds("conversation-share-folded").is_some(), "at {width} the tiles are a count");
+            for button in ["conversation-chat", "conversation-share", "conversation-interrupt", "conversation-to-terminal"] {
+                let at = cx.debug_bounds(button).unwrap_or_else(|| panic!("{button} is not drawn"));
+                assert!(at.left() >= gpui::px(0.0) && at.right() <= gpui::px(width), "{button} at {at:?} in a pane of {width}");
+            }
+            let (area, send) = (cx.debug_bounds("conversation-composer-area").unwrap(), cx.debug_bounds("conversation-send-rest").unwrap());
+            assert!(send.right() < area.right() - gpui::px(10.0), "at {width} send {send:?} stays inside the box in {area:?}");
         }
     }
 

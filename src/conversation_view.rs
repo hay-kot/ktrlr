@@ -167,8 +167,9 @@ pub(crate) const SEND: f32 = 28.0;
 
 /// The composer's bottom row holds what acts on the next message (Hayden, t-du0xurze): attach at the left, the model
 /// and the send button at the right. The controls are shorter than the send button and sit on its bottom edge
-/// (Hayden, t-tnp26qrl).
+/// (Hayden, t-tnp26qrl). In a narrow pane the model's name gives way, so the send button stays inside the box.
 fn control_row(attach: AnyElement, model: Option<AnyElement>, send: AnyElement) -> gpui::Div {
+    let model = model.map(|model| div().flex().min_w_0().child(model));
     div().flex().items_end().gap(z(space::TIGHT)).child(attach).child(div().flex_1()).children(model).child(send)
 }
 
@@ -2998,14 +2999,21 @@ impl ConversationView {
         let status = view["status"].as_str().unwrap_or("stopped");
         let can_interrupt = interruptible(view) || self.shell_running();
         let mark = AgentStatus::parse(if status == "starting" { "working" } else { status });
-        let words = match (status, mark) {
+        let status_words = match (status, mark) {
             ("starting", _) => "Starting",
             (_, Some(mark)) => mark.label(),
             _ => "Not running",
         };
         let interrupt_tip = if can_interrupt { "Interrupt (Esc)" } else { "Interrupt: the agent isn't working" };
         let shared = self.live_share();
-        ui::shell::bar()
+        let narrow = shared.is_some() && self.bar_is_narrow();
+        let words = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(z(space::STACK))
+            .overflow_hidden()
             .child(ui::icon(Icon::Chat, sidebar_icons::ROW_ICON, c("dim")))
             .child(div().min_w_0().truncate().text_size(z(tokens::text::BODY)).font_weight(FontWeight::MEDIUM).child(name))
             .child(
@@ -3015,32 +3023,34 @@ impl ConversationView {
                     .gap(z(space::STACK))
                     .text_size(z(tokens::text::DETAIL))
                     .text_color(c("dim"))
-                    .when_some(mark, |d, m| d.child(ui::status_mark(m, sidebar_icons::ROW_ICON)))
-                    .child(words)
-                    .when_some(view["turn_started_at"].as_u64(), |d, start| d.child(turn_clock("conversation-header-clock", start))),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
                     .flex_none()
-                    .items_center()
-                    .gap(z(space::HAIR))
-                    .children(shared.as_ref().map(|share| self.chat_button(share, cx)))
-                    .children(shared.as_ref().map(|share| self.share_chip(share, cx)))
-                    .child(
-                        sidebar_icons::header_button("conversation-interrupt", Icon::Stop)
-                            .tooltip(ui::tip(interrupt_tip))
-                            .when(!can_interrupt, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
-                            .when(can_interrupt, |d| d.on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))),
-                    )
-                    // Always enabled: the way back must work even when the agent's status is stuck; the window asks before it cuts a turn off.
-                    .child(
-                        sidebar_icons::header_button("conversation-to-terminal", Icon::Terminal)
-                            .tooltip(ui::tip("Terminal View"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::ToTerminal(None)))),
-                    ),
-            )
+                    .when_some(mark, |d, m| d.child(ui::status_mark(m, sidebar_icons::ROW_ICON)))
+                    .when(!narrow || mark.is_none(), |d| d.child(status_words))
+                    .when_some(view["turn_started_at"].as_u64().filter(|_| !narrow), |d, start| d.child(turn_clock("conversation-header-clock", start))),
+            );
+        ui::shell::bar().child(words).child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(z(space::HAIR))
+                .children(shared.as_ref().map(|share| self.chat_button(share, cx)))
+                .children(shared.as_ref().map(|share| self.share_chip(share, narrow, cx)))
+                .child(
+                    sidebar_icons::header_button("conversation-interrupt", Icon::Stop)
+                        .debug_selector(|| "conversation-interrupt".into())
+                        .tooltip(ui::tip(interrupt_tip))
+                        .when(!can_interrupt, |d| d.opacity(tokens::fade::DISABLED).cursor_default())
+                        .when(can_interrupt, |d| d.on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))),
+                )
+                // Always enabled: the way back must work even when the agent's status is stuck; the window asks before it cuts a turn off.
+                .child(
+                    sidebar_icons::header_button("conversation-to-terminal", Icon::Terminal)
+                        .debug_selector(|| "conversation-to-terminal".into())
+                        .tooltip(ui::tip("Terminal View"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ConversationViewEvent::ToTerminal(None)))),
+                ),
+        )
     }
 
     /// The pane is drawn cached, so the send button and the shell look change only when emptiness or the `!` flips,
@@ -3442,7 +3452,7 @@ impl ConversationView {
             .id(name)
             .relative()
             .flex()
-            .flex_none()
+            .map(|d| if look == ChipLook::Model { d.min_w_0() } else { d.flex_none() })
             .items_center()
             .gap(z(space::HAIR))
             .h(z(20.0))
@@ -3531,7 +3541,7 @@ impl ConversationView {
             Some(path) => Some(ui::program_mark(path, false, 12.0, c("muted"))),
             None => own("icon").map(|path| ui::program_mark(path, program["tint"].as_bool().unwrap_or(true), 12.0, c("muted"))),
         };
-        let label = div().flex().items_center().gap(z(space::TIGHT)).children(mark).child(model_label(view));
+        let label = div().flex().min_w_0().items_center().gap(z(space::TIGHT)).children(mark).child(div().min_w_0().truncate().child(model_label(view)));
         self.chip(ChipMenu::Model, label, model_tip(view, can_write), ChipLook::Model, can_write && listed, cx)
     }
 
