@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ::share::wire::{Can, GuestId, GuestMsg, HostMsg, Row, RowFrom};
 use ktrlr_ops::agent::conversation::Item;
 use ktrlr_ops::agent::share::{JoinedState, JoinedView, ShareDeciderKind, ShareGuestState, ShareRole};
-use ktrlr_ops::agent::share_commands::{CommandLevel, ShareAnswerIn};
+use ktrlr_ops::agent::share_commands::{CommandLevel, ShareAnswerIn, SkipState};
 use ktrlr_proto::{ErrorKind, RpcError};
 
 use super::guest::Command;
@@ -24,6 +24,9 @@ pub(super) struct Commands {
     pub(super) level: CommandLevel,
     /// The run of the agent's process as the share last saw it, which the ask ids on its rows bind to (`Shares::note_run`).
     run: Option<String>,
+    /// Where the switch to the skip mode stands while the level is Skip, or why it went back.
+    pub(super) skip_state: Option<SkipState>,
+    pub(super) level_note: Option<String>,
 }
 
 impl Default for Commands {
@@ -32,7 +35,7 @@ impl Default for Commands {
         let digest = Sha256::digest(sessions::new_uuid().as_bytes());
         let mut salt = [0; 16];
         salt.copy_from_slice(&digest[..16]);
-        Commands { salt, level: CommandLevel::Editors, run: None }
+        Commands { salt, level: CommandLevel::Editors, run: None, skip_state: None, level_note: None }
     }
 }
 

@@ -630,7 +630,17 @@ fn allow(state: &mut State, input: &ShareGuestIn) -> Result<ShareView, RpcError>
     let out = guest.out.as_ref().ok_or_else(|| not_found(&id))?;
     let rows = items.iter().filter(|item| guest.shows(item)).map(|item| hosted.row(item)).collect();
     let role = guest.role;
-    out.push(HostMsg::Welcome { version: PROTOCOL_VERSION, host, agent: program, ends_at, you: GuestId(guest.id), share: id.clone(), role: Some(roles::wire_role(role)), can, level: None });
+    out.push(HostMsg::Welcome {
+        version: PROTOCOL_VERSION,
+        host,
+        agent: program,
+        ends_at,
+        you: GuestId(guest.id),
+        share: id.clone(),
+        role: Some(roles::wire_role(role)),
+        can,
+        level: hosted.wire_level(),
+    });
     out.push(about);
     out.push_snapshot(rows, Status { working: working(status) });
     for item in items.iter().filter(|item| guest.shows(item)) {
@@ -940,6 +950,7 @@ pub(super) fn role_work(inner: &Arc<Inner>, work: RoleWork) {
             }
         }
         RoleWork::Stop { share, guest } => stop_by_role(inner, &share, guest),
+        RoleWork::Restore(key) => super::skip::restore_owed(inner, &key),
         RoleWork::Answer(work) => super::answers::answer_by_role(inner, *work),
     }
 }

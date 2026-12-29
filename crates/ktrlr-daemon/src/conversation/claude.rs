@@ -1628,6 +1628,10 @@ impl AgentAdapter for Adapter {
         true
     }
 
+    fn skip_mode(&self) -> Option<&'static str> {
+        Some("bypassPermissions")
+    }
+
     fn effort_needs_restart(&self) -> bool {
         true
     }

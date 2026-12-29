@@ -730,6 +730,8 @@ impl Daemon {
         jobs::migrate_once(&inner);
         // After the workspaces and the old job switches load and before the scheduler and the poller start, so they start on the new ids.
         default_migrate::arm(&inner);
+        // Before anything can launch an agent: no share outlives a restart, so an agent a share left in its skip mode is owed its earlier one.
+        share::skip::recover_at_start(&inner);
         scheduler::start(&inner);
         inbox::start(&inner);
         actions::start(&inner);
@@ -740,6 +742,7 @@ impl Daemon {
         // Before the listener takes calls: a view that loaded first would start a second process.
         conversation::host::reattach_all(&inner);
         conversation::resume_all_at_start(&inner);
+        share::skip::after_reattach(&inner);
         pins::start_migration(&inner);
         agent_alerts::start(&inner);
         cloud_news::start(&inner);

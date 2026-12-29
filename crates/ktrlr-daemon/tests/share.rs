@@ -5664,3 +5664,188 @@ fn a_joined_editor_answers_with_share_answer_and_a_participant_cannot() {
     let seen = joined_until(&mut p.gconn, &p.joined, |v| v["rows"].as_array().is_some_and(|rows| rows.iter().any(|row| row["tool"]["answered_by"]["name"] == "Alex Kim")));
     assert!(seen.get("answer_note").is_none(), "{seen}");
 }
+
+/// `STUB_CLAUDE` that also takes `set_permission_mode` and reports the new mode, as claude does.
+const STUB_CLAUDE_MODES: &str = r#"#!/bin/sh
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.in"
+  case "$line" in
+    *'"set_permission_mode"'*)
+      mode=$(printf '%s' "$line" | sed 's/.*"mode":"\([^"]*\)".*/\1/')
+      printf '{"type":"system","subtype":"status","permissionMode":"%s"}\n' "$mode" ;;
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_1","name":"Write","input":{"file_path":"a.txt"}}]}}'
+      printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"a.txt"},"tool_use_id":"toolu_1"}}' ;;
+    *'"behavior":"allow"'*)
+      printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"written","is_error":false}]}}'
+      printf '%s\n' '{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"done"}]}}'
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+"#;
+
+impl Asked {
+    fn level(&mut self, level: &str) -> Value {
+        self.conn.call("share.level", json!({"share": self.share, "level": level})).unwrap()
+    }
+
+    fn share_view(&mut self, pick: impl FnMut(&Value) -> bool) -> Value {
+        share_until(&mut self.conn, &self.share, pick)
+    }
+
+    /// How many times claude was asked to switch to `mode`.
+    fn switches_to(&self, mode: &str) -> usize {
+        let asked = format!("\"mode\":\"{mode}\"");
+        self.h.agent_input().lines().filter(|line| line.contains("\"set_permission_mode\"") && line.contains(&asked)).count()
+    }
+
+    fn stored_mode(&mut self) -> Value {
+        self.status()["mode"].clone()
+    }
+
+    fn level_frame(&mut self) -> Option<::share::wire::CommandLevel> {
+        let heard = self.guest.heard_until(|m| matches!(m, HostMsg::Level { .. }));
+        let Some(HostMsg::Level { level }) = heard.into_iter().last() else { unreachable!() };
+        level
+    }
+}
+
+#[test]
+fn skip_puts_claude_in_bypass_without_storing_it_and_editors_gives_the_earlier_mode_back() {
+    let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
+    a.editor();
+    let set = a.level("skip");
+    assert_eq!((set["level"].as_str(), set["skip_mode"].as_str()), (Some("skip"), Some("Bypass permissions")), "{set}");
+    assert_eq!(set["levels"], json!(["only_me", "editors", "skip"]), "{set}");
+    assert_eq!(a.level_frame(), Some(::share::wire::CommandLevel::Skip));
+    assert!(a.role_frame().contains(&Can::Answer), "an Editor answers at Skip too");
+    wait_for("claude is asked to bypass permissions", || a.switches_to("bypassPermissions") == 1);
+    a.share_view(|v| v["skip_state"] == "on");
+    assert_ne!(a.stored_mode(), "bypassPermissions", "the stored mode never becomes the skip mode");
+
+    let back = a.level("editors");
+    assert!(back.get("skip_state").is_none(), "{back}");
+    wait_for("claude goes back to the mode it had", || a.switches_to("default") == 1);
+    assert_eq!(a.level_frame(), Some(::share::wire::CommandLevel::Editors));
+    a.marker_after_restore();
+    assert_eq!(a.switches_to("bypassPermissions"), 1);
+}
+
+impl Asked {
+    /// A level set twice in a row does nothing the second time, so a host message after it shows no switch was left over.
+    fn marker_after_restore(&mut self) {
+        let again = self.level("editors");
+        assert_eq!(again["level"], "editors", "{again}");
+    }
+}
+
+#[test]
+fn only_a_person_sets_the_level_and_a_forged_by_changes_nothing() {
+    let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
+    let mut claimant = Conn::connect(&a.h.paths.socket);
+    claimant.call("hello", json!({"caller": a.session})).unwrap();
+    for params in [json!({"share": a.share, "level": "skip"}), json!({"share": a.share, "level": "skip", "by": {"kind": "person", "name": "Hayden"}})] {
+        let refused = claimant.call("share.level", params.clone()).unwrap_err();
+        assert_eq!(kind(&refused), "conflict", "{params}: {refused}");
+    }
+    let shown = a.conn.call("share.show", json!({"share": a.share})).unwrap();
+    assert_eq!(shown["level"], "editors", "{shown}");
+    assert_eq!(a.switches_to("bypassPermissions"), 0);
+}
+
+#[test]
+fn at_only_me_an_editor_cannot_answer_and_hears_it() {
+    let mut a = Asked::start();
+    a.editor();
+    a.level("only_me");
+    assert_eq!(a.level_frame(), Some(::share::wire::CommandLevel::OnlyMe));
+    assert!(!a.role_frame().contains(&Can::Answer));
+    let (ok, _) = a.answer(a.allow());
+    assert!(!ok, "only the host answers at Only me");
+    a.still_waits();
+    a.level("editors");
+    assert!(a.role_frame().contains(&Can::Answer));
+    assert_eq!(a.answer(a.allow()).0, true);
+}
+
+#[test]
+fn ending_a_share_at_skip_gives_claude_its_earlier_mode_back() {
+    let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
+    a.level("skip");
+    wait_for("claude is asked to bypass permissions", || a.switches_to("bypassPermissions") == 1);
+    a.conn.call("share.stop", json!({"share": a.share})).unwrap();
+    wait_for("claude goes back to the mode it had", || a.switches_to("default") == 1);
+}
+
+#[test]
+fn the_hosts_own_mode_pick_ends_skip_and_is_what_the_agent_keeps() {
+    let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
+    a.level("skip");
+    a.share_view(|v| v["skip_state"] == "on");
+    a.conn.call("conversation.mode", json!({"session": a.session, "mode": "plan"})).unwrap();
+    let after = a.share_view(|v| v["level"] == "editors");
+    assert!(after.get("skip_state").is_none(), "{after}");
+    wait_for("claude is asked for plan", || a.switches_to("plan") == 1);
+    conversation_until(&mut a.conn, &a.session, |v| v["mode"] == "plan");
+}
+
+#[test]
+fn a_daemon_that_starts_again_gives_an_agent_a_share_left_in_skip_its_earlier_mode() {
+    let mut a = Asked::start_stub(STUB_CLAUDE_MODES);
+    a.conn.call("conversation.mode", json!({"session": a.session, "mode": "acceptEdits"})).unwrap();
+    wait_for("claude is asked for accept edits", || a.switches_to("acceptEdits") == 1);
+    a.level("skip");
+    a.share_view(|v| v["skip_state"] == "on");
+    assert_eq!(a.stored_mode(), "acceptEdits");
+    a.h.restart();
+    let mut conn = a.h.conn();
+    conversation_until(&mut conn, &a.session, |v| v["mode"] == "acceptEdits");
+    wait_for("the reattached claude goes back to accept edits", || a.switches_to("acceptEdits") == 2);
+}
+
+#[test]
+fn a_claude_that_refuses_bypass_leaves_the_share_at_editors_with_the_reason() {
+    let stub = STUB_CLAUDE_MODES.replace(
+        "    *'\"set_permission_mode\"'*)\n",
+        "    *'\"bypassPermissions\"'*)\n      id=$(printf '%s' \"$line\" | sed 's/.*\"request_id\":\"\\([^\"]*\\)\".*/\\1/')\n      printf '{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"%s\",\"error\":\"bypass is off here\"}}\\n' \"$id\" ;;\n    *'\"set_permission_mode\"'*)\n",
+    );
+    assert_ne!(stub, STUB_CLAUDE_MODES);
+    let mut a = Asked::start_stub(&stub);
+    a.level("skip");
+    let back = a.share_view(|v| v["skip_state"] == "refused");
+    assert_eq!(back["level"], "editors", "{back}");
+    assert!(back["level_note"].as_str().is_some_and(|note| note.contains("bypass is off here")), "{back}");
+    assert_ne!(a.stored_mode(), "bypassPermissions");
+}
+
+#[test]
+fn skip_starts_codex_again_in_full_access_and_editors_starts_it_in_its_own_mode() {
+    let mut s = EditorShare::start(false);
+    let args = s.codex.with_extension("args");
+    let launches = |args: &Path| std::fs::read_to_string(args).unwrap_or_default().lines().map(str::to_owned).collect::<Vec<_>>();
+    let before = launches(&args).len();
+    let set = s.conn.call("share.level", json!({"share": s.share, "level": "skip"})).unwrap();
+    assert_eq!((set["level"].as_str(), set["skip_mode"].as_str()), (Some("skip"), Some("Full access")), "{set}");
+    s.host_says("in full access");
+    let all = launches(&args);
+    assert!(all.len() > before && all.last().unwrap().contains("--ask-for-approval never --sandbox danger-full-access"), "{all:?}");
+    let shown = s.conn.call("conversation.show", json!({"session": s.session})).unwrap();
+    assert_ne!(shown["mode"], "full-access", "the stored mode never becomes the skip mode: {shown}");
+
+    // A message sent while the Full access turn runs would steer that turn: codex finishes it in Full access.
+    conversation_until(&mut s.conn, &s.session, |v| v["status"] != "working");
+    s.conn.call("share.level", json!({"share": s.share, "level": "editors"})).unwrap();
+    let count = launches(&args).len();
+    s.host_says("back in read only");
+    let all = launches(&args);
+    let shown = s.conn.call("share.show", json!({"share": s.share})).unwrap();
+    let conv = s.conn.call("conversation.show", json!({"session": s.session})).unwrap();
+    assert!(
+        all.len() > count && all.last().unwrap().contains("--sandbox read-only") && !all.last().unwrap().contains("danger-full-access"),
+        "{all:?}\nshare: {shown}\nconversation status {} mode {}\ninput:\n{}",
+        conv["status"],
+        conv["mode"],
+        s.codex_input()
+    );
+}

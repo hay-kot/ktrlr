@@ -28,6 +28,7 @@ pub(crate) mod host;
 pub(crate) mod images;
 mod input;
 mod leaving;
+pub(crate) mod mode_switch;
 pub(crate) mod pi;
 pub(crate) mod queue;
 pub(crate) mod read;
@@ -396,6 +397,35 @@ fn settings_of(agent: &AgentRecord) -> Settings<'_> {
     Settings { mode: agent.mode.as_deref(), model: agent.model.as_deref(), effort: agent.effort.as_deref() }
 }
 
+/// The settings a launch of `key` takes: the row's, with the skip mode while a share of it is at Skip (`share::skip::launch_mode`).
+fn launch_settings<'a>(inner: &Inner, key: &ConvKey, agent: &'a AgentRecord) -> Settings<'a> {
+    let mut settings = settings_of(agent);
+    if let Some(mode) = crate::share::skip::launch_mode(&inner.state(), key) {
+        settings.mode = Some(mode);
+    }
+    settings
+}
+
+/// The mode of `program` that never asks, which a share's Skip all permissions switches it to.
+pub(crate) fn skip_mode_of(program: &str) -> Option<&'static str> {
+    Agent::named(program).and_then(|agent| agent.adapter().skip_mode())
+}
+
+/// Whether `program` never asks anything a share's level could hand to its guests.
+pub(crate) fn never_asks(program: &str) -> bool {
+    Agent::named(program).is_some_and(|agent| agent.adapter().never_asks())
+}
+
+/// The mode the running agent of `key` last confirmed.
+pub(crate) fn reported_mode(state: &State, key: &ConvKey) -> Option<String> {
+    state.conversations.by_key.get(key).and_then(|c| c.reported_mode.clone())
+}
+
+/// The agent's stored mode changed outside `conversation.mode` (a share's restore): its views read it again.
+pub(crate) fn mode_stored(state: &mut State, key: &ConvKey) {
+    publish_changed(state, key);
+}
+
 /// What the agent's own record of conversation `id` was last set to. A name the cached `models` know by another name
 /// comes back as their `value`.
 fn history_of(inner: &Inner, session: &Session, agent: Agent, id: &str, models: &[ModelChoice]) -> HistoryMeta {
@@ -686,6 +716,8 @@ struct Conversation {
     mode_before: Option<String>,
     /// The mode the running agent confirmed, which lags a switch (`braking::brake`). Empty until it speaks, and again with each process.
     reported_mode: Option<String>,
+    /// A share's command level owes codex a new mode, which it takes with a new process once the running turn ends (`mode_switch`).
+    switch_at_turn_end: bool,
     /// What codex reported of its approval and sandbox, of the running process.
     approval: Option<codex_host::Approval>,
     /// How the codex process this daemon started was launched, kept to check the host's settings again at each turn.
@@ -2715,7 +2747,9 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, st
     let id = known.or_else(|| guess_id(inner, &slot, agent, terminal));
     let known_models = inner.state().conversations.by_key.get(key).map(|c| c.models.clone()).unwrap_or_default();
     let history = id.as_deref().map(|id| history_of(inner, session, agent, id, &known_models)).unwrap_or_default();
-    let mode = history.mode.or_else(|| row.mode.clone()).or_else(|| agent.adapter().command_mode(command));
+    // While a share owes the agent its earlier mode, the agent's own record may still say the skip mode: the row holds the earlier one.
+    let history_mode = history.mode.filter(|_| !crate::share::skip::has_row(&inner.state(), key));
+    let mode = history_mode.or_else(|| row.mode.clone()).or_else(|| agent.adapter().command_mode(command));
     let (command_model, command_effort) = agent.adapter().command_choice(command);
     let model = history.model.or_else(|| row.model.clone()).or(command_model);
     let effort = history.effort.or_else(|| row.effort.clone()).or(command_effort);
@@ -4212,6 +4246,7 @@ fn to_change<'a>(inner: &'a Arc<Inner>, session: &str, agent: Option<&str>) -> R
 
 fn set_mode(inner: &Arc<Inner>, input: ConversationModeIn) -> Result<ConversationView, RpcError> {
     let (starting, slot, agent) = to_change(inner, &input.session, input.terminal.as_deref())?;
+    crate::share::skip::host_picked_mode(inner, &slot.key);
     let session = &slot.session;
     let (live, (stopped, items_changed)) = {
         let mut state = inner.state();
@@ -4466,7 +4501,7 @@ fn start_process(inner: &Arc<Inner>, key: &ConvKey, _starting: &Starting) -> Res
     let agent = in_view(slot)?;
     let (session, command) = (&slot.session, slot.command.as_str());
     crate::agent_trust::trust_for_claude(inner, slot.identity.as_ref(), std::path::Path::new(&session.path));
-    let settings = settings_of(&slot.agent);
+    let settings = launch_settings(inner, key, &slot.agent);
     // Before `launch`, which may give the slot a new conversation id: the mark is of the transcript the view read.
     let history = history_mark(inner, slot, agent);
     let (line, mut driver) = agent.adapter().launch(inner, slot, &settings)?;
@@ -4608,7 +4643,7 @@ fn reattach(inner: &Arc<Inner>, found: host::Found) -> Result<(), String> {
     if meta.terminal.as_deref().is_some_and(|name| name != slot.key.agent) {
         return Err("the conversation's agent changed".to_owned());
     }
-    let driver = agent.adapter().reattach_fold(inner, &slot, &settings_of(&slot.agent)).map_err(|e| e.message)?;
+    let driver = agent.adapter().reattach_fold(inner, &slot, &launch_settings(inner, &slot.key, &slot.agent)).map_err(|e| e.message)?;
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     unsent::bring_back(inner, &slot.key, agent);
     turn_changes::bring_back(inner, &slot.key, agent);
@@ -5139,11 +5174,13 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let mut mode_seen = news.mode.take();
     let refused_pick = news.refused_pick.take();
     let mut undone = None;
+    let mut mode_refused = None;
     if let Some((refused, message)) = news.refused.take() {
-        conversation.error = Some(message);
+        conversation.error = Some(message.clone());
         match refused {
             // An agent that says which mode it has knows best: the one before may never have reached it.
             Refused::Mode => {
+                mode_refused = Some(message);
                 let before = conversation.mode_before.take();
                 mode_seen = mode_seen.or(before);
             }
@@ -5402,6 +5439,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     if let Some(mode) = mode_seen {
         keep_setting(inner, key, Setting::Mode, Some(&mode));
+        crate::share::skip::mode_seen(inner, key, &mode);
+    }
+    if let Some(why) = mode_refused {
+        crate::share::skip::mode_refused(inner, key, &why);
     }
     if let Some(setting) = undone {
         match refused_pick {
@@ -5443,6 +5484,10 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     }
     if expires {
         watch_expiries(inner, key, generation);
+    }
+    // Before the queue goes on, so that the next prompt starts in the mode a share's level owes the agent.
+    if mode_switch::due(inner, key) {
+        mode_switch::at_turn_end(inner, key);
     }
     if queue_ready {
         queue::deliver_next(inner, key);

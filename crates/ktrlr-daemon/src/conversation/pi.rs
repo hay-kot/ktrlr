@@ -1388,6 +1388,11 @@ impl AgentAdapter for Adapter {
         "pi"
     }
 
+    /// pi asks no approval of its own; an extension's dialog is no command, so its share has no level.
+    fn never_asks(&self) -> bool {
+        true
+    }
+
     fn writes_history(&self) -> bool {
         true
     }

@@ -18,8 +18,8 @@ mod ops;
 mod parts;
 mod proposals;
 mod roles;
+pub(crate) mod skip;
 mod tasks;
-mod skip;
 mod typing;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -536,11 +536,11 @@ impl Hosted {
             documents_problem: self.documents.as_ref().and_then(|documents| documents.problem()),
             documents_project: self.documents.as_ref().map(|documents| documents.project_id()),
             tasks: Some(self.tasks.on()),
-            level: None,
-            levels: Vec::new(),
-            skip_mode: None,
-            skip_state: None,
-            level_note: None,
+            level: self.level(),
+            levels: self.levels(),
+            skip_mode: self.skip_mode_label(),
+            skip_state: self.commands.skip_state,
+            level_note: self.commands.level_note.clone(),
         }
     }
 
@@ -597,6 +597,8 @@ pub(crate) struct Shares {
     tasks_tx: Option<mpsc::SyncSender<()>>,
     /// Guests of ended shares that may still hear the end, oldest first. Each holds its place on the allow list.
     untold: VecDeque<Untold>,
+    /// The agents that owe their earlier mode after Skip and have not reported it yet.
+    restores: skip::Restores,
 }
 
 impl Default for Shares {
@@ -621,6 +623,7 @@ impl Shares {
             documents_tx: None,
             tasks_tx: None,
             untold: VecDeque::new(),
+            restores: skip::Restores::new(),
         }
     }
 
@@ -703,7 +706,13 @@ impl Shares {
 
     pub(crate) fn view(&self, id: &str) -> Option<ShareView> {
         let now = self.now();
-        self.hosted.get(id).map(|h| h.view(now))
+        self.hosted.get(id).map(|h| self.view_of(h, now))
+    }
+
+    fn view_of(&self, hosted: &Hosted, now: u64) -> ShareView {
+        let mut view = hosted.view(now);
+        self.level_view(hosted, &mut view);
+        view
     }
 
     /// Every share, newest first.
@@ -711,7 +720,7 @@ impl Shares {
         let mut shares: Vec<&Hosted> = self.hosted.values().collect();
         shares.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
         let now = self.now();
-        shares.into_iter().map(|h| h.view(now)).collect()
+        shares.into_iter().map(|h| self.view_of(h, now)).collect()
     }
 
     /// A conversation entry changed or arrived: every allowed guest of its share gets the row.
@@ -784,6 +793,11 @@ impl Shares {
     fn end(&mut self, id: &str, reason: ShareEndReason) -> Vec<String> {
         let at = self.now();
         let Some(share) = self.hosted.get_mut(id).filter(|h| h.ended.is_none()) else { return Vec::new() };
+        // Every end owes the agent its earlier mode back, whatever ended the share; the worker gives it, since this runs under the lock.
+        if share.level() == Some(ktrlr_ops::agent::share_commands::CommandLevel::Skip) {
+            self.role_work.push(RoleWork::Restore(ConvKey::new(&share.session, &share.agent)));
+        }
+        let Some(share) = self.hosted.get_mut(id) else { return Vec::new() };
         share.ended = Some((reason, at));
         share.chat.clear();
         share.chat_rates.clear();
@@ -1300,7 +1314,7 @@ impl Shares {
                 share: hosted.id.clone(),
                 role: Some(roles::wire_role(role)),
                 can: hosted.can_for(&hosted.guests[at]),
-                level: None,
+                level: hosted.wire_level(),
             });
             out.push(hosted.about());
             out.push_snapshot(rows, Status { working: working(conversation.status) });
@@ -1339,6 +1353,8 @@ impl Shares {
 }
 
 fn publish_all(state: &mut State, ids: impl IntoIterator<Item = String>) {
+    // A share that an op ended (not the apply thread) leaves its restore here.
+    let ids: Vec<String> = ids.into_iter().chain(state.shares.hand_role_work_over()).collect();
     let mut seen = HashSet::new();
     let mut queues = Vec::new();
     for id in ids.into_iter().filter(|id| seen.insert(id.clone())) {
@@ -1530,6 +1546,7 @@ pub(crate) fn config_changed(inner: &Arc<Inner>) {
 pub(crate) fn tick(inner: &Arc<Inner>) {
     let mut state = inner.state();
     let ids = state.shares.expire();
+    skip::tell_stuck(&mut state);
     publish_all(&mut state, ids);
     state.shares.tell_moved_tasks();
 }
@@ -4471,11 +4488,13 @@ mod tests {
         ];
         for (name, source) in files {
             let allowed: &[&str] = match name {
-                "gateway.rs" | "guest.rs" | "roles.rs" | "typing.rs" | "chat.rs" | "about.rs" => &[],
+                "gateway.rs" | "guest.rs" | "typing.rs" | "chat.rs" | "about.rs" => &[],
+                "roles.rs" => &["ConvKey"],
                 "proposals.rs" => &["plain_for_agent"],
                 // An Editor's answer reaches the agent only through `conversation::answer`, which checks the share again under its lock.
                 "answers.rs" => &["ConvKey", "answer", "still_holds"],
-                "skip.rs" => &[],
+                // Only a person's `share.level`, a mode pick, a share's end or a restart switches the agent's mode; no guest frame reaches it.
+                "skip.rs" => &["ConvKey", "mode_switch", "skip_mode_of", "never_asks", "reported_mode", "mode_stored"],
                 "mod.rs" => &["ConvKey", "Unasked", "items_and_status", "image_sources", "images", "queue_changed"],
                 _ => &[
                     "ConvKey",

@@ -947,6 +947,10 @@ impl AgentAdapter for Adapter {
         MODES.iter().map(|mode| describe_mode(MODE_ROWS, mode)).collect()
     }
 
+    fn skip_mode(&self) -> Option<&'static str> {
+        Some("full-access")
+    }
+
     fn with_mode(&self, line: &str, mode: Option<&str>, _structured: bool) -> String {
         with_mode(line, mode)
     }

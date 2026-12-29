@@ -15,6 +15,8 @@ pub(crate) enum RoleWork {
     Approve { share: String, proposal: String },
     /// Stop the agent of `share` for guest `guest`, if it is still an allowed Editor.
     Stop { share: String, guest: u8 },
+    /// Give the agent of a share that ended at Skip its earlier mode back (`skip::restore_owed`).
+    Restore(crate::conversation::ConvKey),
     /// Decide an Editor's answer to the agent (`answers::answer_by_role`).
     Answer(Box<super::answers::AnswerWork>),
 }
