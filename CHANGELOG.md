@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.363] - 2026-12-29
+
 ### Machines
 
 #### Fixes
