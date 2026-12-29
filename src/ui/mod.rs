@@ -53,7 +53,7 @@ pub use select::{Select, SelectEvent, SelectItem};
 pub use status_mark::status_mark;
 pub use switch::Switch;
 pub use tag_input::{TagInput, TagInputEvent};
-pub use time::{ago, ago_long};
+pub use time::{ago, ago_long, ago_ms};
 use tokens::{Tint, tint};
 
 /// A tooltip: one short line over a small control.

@@ -7,6 +7,7 @@ use crate::sharing::chat_view::{self, ChatEvent, ChatView};
 use crate::sharing::documents::{self, DocumentsView};
 use crate::sharing::owners::{self, Claim};
 use crate::sharing::people::{self, PeopleEvent, PeopleView};
+use crate::sharing::tasks::{self, TasksPane};
 use crate::sharing::tree::{Part, ShareTree, Side, TreeEvent};
 use crate::sharing::{guest_view, layouts};
 use crate::ui::{self, Button, ButtonKind, Icon, Tip, sidebar_icons, tokens};
@@ -39,11 +40,12 @@ pub(super) struct StoppedShare {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Kind {
-    /// `project` is the Drive project whose documents the guests see, while they see any.
+    /// `project` is the Drive project whose documents the guests see, while they see any, and `tasks` whether they see the session's tasks.
     Hosted {
         session: String,
         agent: String,
         project: Option<String>,
+        tasks: bool,
     },
     Joined {
         agent: String,
@@ -83,15 +85,19 @@ fn kind_of(share: &str) -> Option<Kind> {
             session: s.session.clone(),
             agent: s.agent.clone(),
             project: s.documents_project.clone().filter(|_| s.documents == Some(true)),
+            tasks: s.tasks == Some(true),
         });
         hosted.or_else(|| joined.get(share).map(|view| Kind::Joined { agent: view.agent_name() }))
     })
 }
 
-fn has_documents(share: &str, kind: &Kind) -> bool {
-    match kind {
-        Kind::Hosted { project, .. } => project.is_some(),
-        Kind::Joined { .. } => crate::daemon::with_joined(|joined| joined.get(share).is_some_and(|view| view.has_part(Part::Documents.word()))),
+/// Whether guests see `part` in this share. The conversation, the chat and the people are in every share.
+fn has(share: &str, kind: &Kind, part: Part) -> bool {
+    match (part, kind) {
+        (Part::Agent | Part::Chat | Part::People, _) => true,
+        (Part::Documents, Kind::Hosted { project, .. }) => project.is_some(),
+        (Part::Tasks, Kind::Hosted { tasks, .. }) => *tasks,
+        (Part::Documents | Part::Tasks, Kind::Joined { .. }) => crate::daemon::with_joined(|joined| joined.get(share).is_some_and(|view| view.has_part(part.word()))),
     }
 }
 
@@ -106,6 +112,9 @@ fn shows(share: &str, kind: &Kind, part: Part, content: Option<&Content>) -> boo
         (Part::People, _) => view == people::VIEW && props["share"] == share,
         (Part::Documents, Kind::Hosted { project, .. }) => view == crate::drive_view::VIEW && project.as_deref().is_some_and(|project| props["project"] == project),
         (Part::Documents, Kind::Joined { .. }) => view == documents::VIEW && props["share"] == share,
+        // The pane keeps what the person filters by in its props, so any Tasks view in the share's space is this part.
+        (Part::Tasks, Kind::Hosted { .. }) => view == crate::tasks_view::VIEW,
+        (Part::Tasks, Kind::Joined { .. }) => view == tasks::VIEW && props["share"] == share,
     }
 }
 
@@ -252,8 +261,8 @@ impl AppWindow {
         if matches!(kind, Kind::Joined { .. }) && owners::claim(&share, self.guest_key) == Claim::Elsewhere {
             return Err("This shared conversation is open in another window.".to_owned());
         }
-        if part == Some(Part::Documents) && !has_documents(&share, &kind) {
-            return Err("Guests see no documents in this share.".to_owned());
+        if let Some(part) = part.filter(|part| !has(&share, &kind, *part)) {
+            return Err(format!("Guests see no {} in this share.", part.word()));
         }
         let document = Self::owned(args, "document");
         if document.is_some() && !matches!((part, &kind), (Some(Part::Documents), Kind::Joined { .. })) {
@@ -305,6 +314,8 @@ impl AppWindow {
             // The host reads its own project where it always does: in the Drive view.
             (Part::Documents, Kind::Hosted { project, .. }) => Content::View { view: crate::drive_view::VIEW.to_owned(), props: json!({ "project": project }) },
             (Part::Documents, Kind::Joined { .. }) => Content::View { view: documents::VIEW.to_owned(), props: json!({ "share": share }) },
+            (Part::Tasks, Kind::Hosted { session, .. }) => Content::View { view: crate::tasks_view::VIEW.to_owned(), props: json!({ "query": format!("session:{session}") }) },
+            (Part::Tasks, Kind::Joined { .. }) => Content::View { view: tasks::VIEW.to_owned(), props: json!({ "share": share }) },
         };
         let beside = self.model.focused_pane().filter(|_| split);
         if let Some(beside) = beside {
@@ -356,6 +367,17 @@ impl AppWindow {
                 this.proposal_call(op, json!({ key: share, "text": text }), window, cx);
             });
             self.chat_views.insert(pane, (view, events));
+        }
+    }
+
+    pub(super) fn sync_shared_tasks_views(&mut self, cx: &mut Context<Self>) {
+        let panes: Vec<(String, String)> = self.view_blocks(tasks::VIEW).into_iter().filter_map(|(id, props)| Some((id, props["share"].as_str()?.to_owned()))).collect();
+        self.shared_tasks_views.retain(|id, view| panes.iter().any(|(pane, share)| pane == id && view.read(cx).share() == share));
+        for (pane, share) in panes {
+            if !self.shared_tasks_views.contains_key(&pane) {
+                let calls = self.session_calls.clone();
+                self.shared_tasks_views.insert(pane, cx.new(|cx| TasksPane::new(share, calls, cx)));
+            }
         }
     }
 
@@ -419,6 +441,7 @@ impl AppWindow {
             PeopleEvent::CopyLink => self.copy_invite_link(view.clone(), share, window, cx),
             PeopleEvent::TurnOffLink => self.share_call("share.uninvite", json!({ "share": share }), window, cx),
             PeopleEvent::ShowDocuments(on) => self.share_call("share.parts", json!({ "share": share, "documents": on }), window, cx),
+            PeopleEvent::ShowTasks(on) => self.share_call("share.parts", json!({ "share": share, "tasks": on }), window, cx),
             PeopleEvent::Extend => self.run("share.extend", json!({ "share": share }), window, cx),
             PeopleEvent::Stop => self.ask_to_stop_share(share, window, cx),
             PeopleEvent::Leave => self.leave_joined(share, window, cx),

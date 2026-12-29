@@ -10,7 +10,7 @@
 #
 # The seeded share has Mia Lund (the guest app) as Editor, Sam Ortiz as
 # Participant with a message waiting, and Alex Kim as Viewer, plus a few lines
-# of chat, and shares the documents of its made-up project. Drive the host with KTRLR_APP_HOME=<host home> target/debug/ktrlr do ...
+# of chat, and shares the documents of its made-up project and the tasks of its session. Drive the host with KTRLR_APP_HOME=<host home> target/debug/ktrlr do ...
 # and the guest with its own home, then capture with scripts/capture
 # (KTRLR_CAPTURE_SLOT=host or guest picks the window). A second up reuses the
 # homes: it ends the share it made before and makes a new one.
@@ -115,6 +115,26 @@ DOC
   { echo '# Raw log'; head -c 1200000 /dev/zero | tr '\0' 'x'; } >"$root/research/raw-log.md"
 }
 
+# Made-up tasks: an epic with two of its tasks on session $1, one with tasks under it, and an epic of its own.
+tasks() {
+  local session=$1 epic rewrite compare docs id
+  add() { on "$host_home" task create "$@" | jq -r .id; }
+  epic=$(add "Tokenizer rewrite" --type epic --desc "Plan and notes of the whole rewrite.")
+  rewrite=$(add "Read a line at a time" --parent-id "$epic" --desc $'The tokenizer reads a **line** at a time, so an error can say where it is.\n\n- Keep the old one behind a flag\n- Tabs inside string literals stay as they are\n\n```rust\nlet line = reader.next_line()?;\n```')
+  id=$(add "String literals with escapes" --parent-id "$rewrite" --desc "Read the escaped quote as part of the literal.")
+  on "$host_home" task update "$id" --status done >/dev/null
+  add "Say line and column in each error" --parent-id "$rewrite" >/dev/null
+  compare=$(add "Compare both on the sample files" --parent-id "$epic" --desc "Twelve files, from 2 KB to 4 MB.")
+  add "Announce the rewrite" --parent-id "$epic" --desc "On no session, so guests do not see it." >/dev/null
+  docs=$(add "Update the reference page" --type epic --desc "The part on string literals is out of date.")
+  for id in "$rewrite" "$compare" "$docs"; do
+    on "$host_home" task update "$id" --assign-session "$session" >/dev/null
+  done
+  on "$host_home" task update "$rewrite" --status in_progress >/dev/null
+  on "$host_home" task comment "$rewrite" "The flag is `--old-tokenizer`. It goes away one release later." >/dev/null
+  on "$host_home" task comment "$rewrite" "Tabs work now. Escaped quotes are next." >/dev/null
+}
+
 # Joins the daemon of home $3 to share $1 with code $2 under name $4, lets it in and answers the guest's ids: guest joined.
 join() {
   local share=$1 code=$2 home=$3 name=$4 joined guest
@@ -155,7 +175,8 @@ seed() {
   local made code
   on "$host_home" drive init --session "$session" >/dev/null
   documents
-  made=$(on "$host_home" share create "$session" --ends manual --documents true)
+  tasks "$session"
+  made=$(on "$host_home" share create "$session" --ends manual --documents true --tasks true)
   share=$(jq -r .id <<<"$made")
   code=$(jq -r .code <<<"$made")
   # A code lets in one guest: the next one asks the share for a new code.

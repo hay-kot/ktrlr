@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::conversation_view::space;
 use crate::new_session::Failure;
 use crate::settings::{color as c, z};
+use crate::sharing::people;
 use crate::sharing::state::{CodeOff, Guest, GuestState, INVITE_SHOWN, Invite, InviteOff, MAX_GUESTS, Role, Share, ShareState};
 use crate::ui::form::error_band;
 use crate::ui::{self, Button, ButtonKind, Dialog, Icon, Select, SelectEvent, SelectItem, tokens};
@@ -244,6 +245,8 @@ pub struct ShareDialog {
     /// The Drive project of the session, whose documents guests may see. None for a session without a repo.
     project: Option<String>,
     documents: bool,
+    /// Whether guests see the tasks of the session.
+    tasks: bool,
     /// A call is on its way: the primary says so and takes no click.
     working: Option<&'static str>,
     failure: Option<Failure>,
@@ -313,6 +316,7 @@ impl ShareDialog {
             history: true,
             project,
             documents: true,
+            tasks: true,
             working: None,
             failure: None,
             now: Instant::now(),
@@ -480,7 +484,7 @@ impl ShareDialog {
         self.working = Some("Creating...");
         self.failure = None;
         let (role, link) = (self.picked_role(cx), self.picked_link(cx));
-        let mut input = json!({ "session": self.session, "agent": self.agent, "ends": self.picked_ends(cx).wire(), "history": self.history, "link": link.json() });
+        let mut input = json!({ "session": self.session, "agent": self.agent, "ends": self.picked_ends(cx).wire(), "history": self.history, "tasks": self.tasks, "link": link.json() });
         if role != Role::Participant {
             input["role"] = json!(role.word());
         }
@@ -940,31 +944,29 @@ impl ShareDialog {
                 )
                 .into_any_element(),
             );
-            rows.extend(self.project.as_deref().map(|project| self.also_see_row(project, cx)));
+            rows.push(self.also_see_row(cx));
         }
         vec![ui::setting::card(rows).into_any_element(), note(LINK_INTRO)]
     }
 
-    fn also_see_row(&self, project: &str, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity().downgrade();
-        let switch = ui::Switch::new("share-documents", self.documents).label("Documents").on_change(move |next, _, cx| {
-            this.update(cx, |this, cx| {
-                this.documents = next;
-                cx.notify();
-            })
-            .ok();
-        });
-        let control = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(z(space::ROW))
-            .text_size(z(tokens::text::BODY))
-            .child("Documents")
-            .child(div().flex().flex_none().debug_selector(|| "share-documents-switch".into()).child(switch));
-        let about = super::people::documents_words(Some(project), self.documents, None);
+    fn also_see_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let switch = |id: &'static str, name: &'static str, on: bool, set: fn(&mut Self, bool)| {
+            let this = cx.entity().downgrade();
+            let switch = ui::Switch::new(id, on).label(name).on_change(move |next, _, cx| {
+                this.update(cx, |this, cx| {
+                    set(this, next);
+                    cx.notify();
+                })
+                .ok();
+            });
+            people::part_switch(name, format!("{id}-switch"), switch)
+        };
+        let documents = self.project.is_some().then(|| switch("share-documents", "Documents", self.documents, |this, on| this.documents = on).into_any_element());
+        let tasks = people::with_tasks_tip("share-tasks-row", switch("share-tasks", "Tasks", self.tasks, |this, on| this.tasks = on)).into_any_element();
+        let about = people::also_see_words(self.project.as_deref().map(|project| (Some(project), self.documents)), self.tasks, None);
         // Room for two lines, so the card keeps its height when the words change.
-        ui::setting::row("Guests also see", Some(div().min_h(z(2.0 * ui::setting::ABOUT_LINE)).child(about).into_any_element()), control).into_any_element()
+        let about = div().min_h(z(2.0 * ui::setting::ABOUT_LINE)).child(about).into_any_element();
+        ui::setting::row("Guests also see", Some(about), people::part_switches(documents.into_iter().chain([tasks]))).into_any_element()
     }
 
     /// The invite link: cut short with Copy beside it, how it stands with Turn off beside that, and who asks. The link never shows
@@ -1355,7 +1357,7 @@ mod tests {
         click(cx, "share-primary");
         assert_eq!(
             *created.lock().unwrap(),
-            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "link": { "uses": 1, "expires": "one_hour" } })],
+            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "tasks": true, "link": { "uses": 1, "expires": "one_hour" } })],
             "Share, then Create invite link: nothing to pick for one guest"
         );
         draw(cx);
@@ -1365,7 +1367,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_form_shares_the_documents_of_the_project_unless_they_are_switched_off(cx: &mut TestAppContext) {
+    fn the_form_shares_the_documents_and_the_tasks_unless_they_are_switched_off(cx: &mut TestAppContext) {
         assert_eq!(super::project_of(&json!({ "repo": "acme/web" })).as_deref(), Some("acme/web"));
         assert_eq!(super::project_of(&json!({ "repo": "acme/web", "workspace": "local/workspace/ops" })), None, "an agent workspace has documents of its own");
         assert_eq!(super::project_of(&json!({ "repo": "" })), None, "a chat has no project");
@@ -1380,10 +1382,12 @@ mod tests {
             draw(cx);
             if off {
                 click(cx, "share-documents-switch");
+                click(cx, "share-tasks-switch");
             }
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
-            assert_eq!(created.lock().unwrap()[0]["documents"], json!(!off));
+            let sent = created.lock().unwrap()[0].clone();
+            assert_eq!((&sent["documents"], &sent["tasks"]), (&json!(!off), &json!(!off)));
         }
     }
 
@@ -1400,7 +1404,10 @@ mod tests {
         assert!(events(&host, cx).is_empty() && created.lock().unwrap().is_empty(), "the keys went to the lists, not to the dialog");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        assert_eq!(*created.lock().unwrap(), [json!({ "session": "s-1", "agent": "claude", "ends": "4h", "history": false, "role": "viewer", "link": { "uses": 3, "expires": "ten_minutes" } })]);
+        assert_eq!(
+            *created.lock().unwrap(),
+            [json!({ "session": "s-1", "agent": "claude", "ends": "4h", "history": false, "tasks": true, "role": "viewer", "link": { "uses": 3, "expires": "ten_minutes" } })]
+        );
     }
 
     #[gpui::test]
@@ -1456,7 +1463,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             *created.lock().unwrap(),
-            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "role": "viewer", "link": { "uses": 1, "expires": "one_hour" } })],
+            [json!({ "session": "s-1", "agent": "claude", "ends": "1h", "history": true, "tasks": true, "role": "viewer", "link": { "uses": 1, "expires": "one_hour" } })],
             "a pick leaves the keyboard on the dialog, so Enter makes the link"
         );
     }

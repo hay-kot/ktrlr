@@ -27,6 +27,7 @@ pub struct Body {
     open_drive: Option<OpenDrive>,
     on_select: Option<OnSelect>,
     find: Option<Find>,
+    images: Option<super::ImageResolver>,
 }
 
 /// What a find in the view around a body wants it to show: every occurrence of `query` in the text it shows (not the
@@ -67,13 +68,19 @@ pub fn shown_text(source: &str, typed_lines: bool) -> String {
 impl Body {
     /// `id` keys the text view's state, so it stays the same while the text is the same item.
     pub fn new(id: impl Into<SharedString>, source: impl Into<String>) -> Self {
-        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: None, machine: None, open_drive: None, on_select: None, find: None }
+        Body { id: id.into(), source: source.into(), hard_breaks: false, long_form: None, machine: None, open_drive: None, on_select: None, find: None, images: None }
     }
 
     /// The machine whose output the text is (`None` or `local`: this computer): a loopback link in it names that
     /// machine's port, so a click forwards it here first (`links::open_url_from`).
     pub fn from_machine(mut self, machine: Option<String>) -> Self {
         self.machine = machine;
+        self
+    }
+
+    /// Where a picture comes from. Without it the body loads each address as it stands.
+    pub fn images(mut self, images: super::ImageResolver) -> Self {
+        self.images = Some(images);
         self
     }
 
@@ -158,6 +165,10 @@ impl RenderOnce for Body {
             .selectable(true)
             .markdown_extensions(fences::extensions_with(column, None, density, super::glossary::Known::default(), self.machine.clone()))
             .shared_code_block_highlighter(super::highlight::fences());
+        let view = match self.images {
+            Some(images) => view.image_source(move |uri| images(uri)),
+            None => view,
+        };
         // Marking glossary terms rewrites the source, so the view's ranges are no longer the caller's.
         let remapped = terms.is_some() || self.hard_breaks;
         let view = match terms {

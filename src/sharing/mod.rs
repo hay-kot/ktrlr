@@ -12,10 +12,12 @@ pub mod joined;
 pub mod layouts;
 pub mod owners;
 pub mod people;
+pub mod pictures;
 pub mod proposals;
 pub mod propose;
 pub mod request;
 pub mod state;
+pub mod tasks;
 pub mod tree;
 pub mod typing;
 

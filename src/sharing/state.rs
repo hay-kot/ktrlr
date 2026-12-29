@@ -400,6 +400,9 @@ pub struct Share {
     /// The Drive project the documents are from, with its machine.
     #[serde(default)]
     pub documents_project: Option<String>,
+    /// Whether guests see the tasks of the session. None from an older daemon.
+    #[serde(default)]
+    pub tasks: Option<bool>,
 }
 
 /// When an Editor's messages go straight to the agent, as the host's daemon says: while the agent asks before it changes anything, and in

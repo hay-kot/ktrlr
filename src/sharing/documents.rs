@@ -3,7 +3,7 @@
 //! by the id. Everything here is a stranger's text, so a link leads only to a document of the same list or to a web page, and a picture is
 //! never loaded.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,10 +18,11 @@ use serde_json::{Value, json};
 use crate::conversation_view::space;
 use crate::daemon;
 use crate::drive_view::data::{self, Entry, Kind, NavRow};
-use crate::markdown::{ImageResolver, doc_links, reader};
+use crate::markdown::{doc_links, reader};
 use crate::sessions::calls::SessionCalls;
 use crate::settings::{color as c, z};
 use crate::sharing::joined::{JoinedState, conversation_session};
+use crate::sharing::pictures::Pictures;
 use crate::ui::list_nav::{self, ByKeyboard, Edge, Nav, nav_key};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, Load, Place, file_tree, row_window, tokens, tree};
@@ -202,7 +203,7 @@ pub struct DocumentsView {
     reveal_row: Cell<Option<usize>>,
     pane: Rc<Cell<Pixels>>,
     column: crate::markdown::mermaid::card::ColumnWidth,
-    picture: RefCell<Option<(Hsla, Hsla, Arc<Image>)>>,
+    pictures: Pictures,
     _watch: Task<()>,
 }
 
@@ -229,7 +230,7 @@ impl DocumentsView {
             reveal_row: Cell::new(None),
             pane: Rc::default(),
             column: Default::default(),
-            picture: RefCell::new(None),
+            pictures: Pictures::default(),
             _watch: daemon::watch_view(cx, Self::follow),
         };
         view.follow(cx);
@@ -516,21 +517,6 @@ impl DocumentsView {
             .into_any_element()
     }
 
-    /// Loads nothing: a picture's address is the host's, and asking for it would tell a stranger's server who reads.
-    fn pictures(&self) -> ImageResolver {
-        let (line, ink) = (c("border"), c("dim"));
-        let mut held = self.picture.borrow_mut();
-        let picture = match &*held {
-            Some((for_line, for_ink, picture)) if (*for_line, *for_ink) == (line, ink) => picture.clone(),
-            _ => {
-                let picture = Arc::new(Image::from_bytes(ImageFormat::Svg, picture_svg(line, ink).into_bytes()));
-                *held = Some((line, ink, picture.clone()));
-                picture
-            }
-        };
-        Arc::new(move |_| ImageSource::Image(picture.clone()))
-    }
-
     fn render_reader(&self, now: &Now, cx: &mut Context<Self>) -> AnyElement {
         let note = |title: &str, body: String| ui::empty_state(title.to_owned(), Some(body.into())).debug_selector(|| "share-documents-note".into()).into_any_element();
         let host = &now.host;
@@ -559,7 +545,7 @@ impl DocumentsView {
                         this.update(cx, |this, cx| this.open_path(&path, cx)).ok();
                     });
                     let links = doc_links::Wiring { links: self.links.clone(), open: follow, terms: Default::default(), machine: Some(conversation_session(&self.share)) };
-                    let options = reader::Options { column: self.column.clone(), images: Some(self.pictures()), links: Some(links), ..Default::default() };
+                    let options = reader::Options { column: self.column.clone(), images: Some(self.pictures.resolver()), links: Some(links), ..Default::default() };
                     div().debug_selector(|| "share-documents-reader".into()).size_full().child(reader::column(state, self.pane.clone(), options, cx)).into_any_element()
                 }
                 None => div().into_any_element(),
@@ -632,19 +618,11 @@ fn text_of(answer: &Value, listing: &Listing, path: &str, share: &str) -> Text {
     Text { state, markdown: reader::document(&header, body), links: listing.links(folder, body, share) }
 }
 
-/// A framed picture mark, in the place of every picture.
-fn picture_svg(line: Hsla, ink: Hsla) -> String {
-    let (line, ink) = (ui::button::hex_of(line), ui::button::hex_of(ink));
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="96" viewBox="0 0 160 96" fill="none"><rect x="0.5" y="0.5" width="159" height="95" rx="7.5" stroke="{line}"/><g transform="translate(64 32) scale(2)" stroke="{ink}" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="11" height="11" rx="1.8"/><circle cx="6" cy="6" r="1.1"/><path d="M13.5 10.5 10.5 7.5 3.5 13.5"/></g></svg>"##
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use gpui::{Entity, ImageSource, SharedUri, TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
     use ktrlr_proto::{ErrorKind, RpcError};
     use serde_json::{Value, json};
 
@@ -902,17 +880,5 @@ mod tests {
         assert_eq!(drawn(cx, "share-documents-tree"), before);
         click(cx, "share-documents-toggle");
         assert_eq!(drawn(cx, "share-documents-tree"), !before);
-    }
-
-    #[gpui::test]
-    fn no_picture_is_ever_loaded_and_each_has_a_mark_in_its_place(cx: &mut TestAppContext) {
-        let daemon = Arc::new(Daemon { list: Mutex::new(list()), ..Daemon::default() });
-        let (view, cx) = open(cx, "sj-doc-picture", &daemon);
-        view.read_with(cx, |view, _| {
-            let pictures = view.pictures();
-            for address in ["https://example.com/a.png", "http://127.0.0.1:9/a.png", "img/a.png", "/etc/hosts", "file:///etc/hosts", "data:image/png;base64,AA=="] {
-                assert!(matches!(pictures(&SharedUri::from(address.to_owned())), ImageSource::Image(_)), "{address} is not asked for");
-            }
-        });
     }
 }

@@ -32,6 +32,7 @@ const ROLE_CONTROL: f32 = 124.0;
 const ROLE_LIST: f32 = 260.0;
 const EXTEND: &str = "extend";
 const DOCUMENTS: &str = "documents";
+const TASKS: &str = "tasks";
 const COPY_LINK: &str = "copy-link";
 const TURN_OFF_LINK: &str = "turn-off-link";
 
@@ -59,6 +60,8 @@ pub enum PeopleEvent {
     TurnOffLink,
     /// Shows the guests the documents of the project, or takes them away.
     ShowDocuments(bool),
+    /// Shows the guests the tasks of the session, or takes them away.
+    ShowTasks(bool),
     Extend,
     /// The window asks before it runs `share.stop`.
     Stop,
@@ -334,16 +337,21 @@ impl PeopleView {
     }
 
     /// What guests see besides the conversation, the chat and each other.
-    fn also_see_row(&self, share: &Share, on: bool, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.weak_entity();
-        let switch = ui::Switch::new("share-people-documents", on).label("Documents").disabled(self.calls.contains(DOCUMENTS)).on_change(move |next, _, cx| {
-            this.update(cx, |this, cx| this.call(DOCUMENTS, PeopleEvent::ShowDocuments(next), cx)).ok();
-        });
-        let control = div().flex().items_center().gap(z(space::ROW)).text_size(z(tokens::text::BODY)).child("Documents").child(div().debug_selector(|| "share-people-documents".into()).child(switch));
-        // Room for two lines, so the rows under it stay when the words change with the switch.
-        let about = div().min_h(z(2.0 * ABOUT_LINE)).child(documents_words(share.documents_project.as_deref(), on, share.documents_problem.as_deref()));
-        let words = words("Guests also see", about);
-        row("share-people-also-see".to_owned(), tile(Icon::Folder), words, vec![control.into_any_element()])
+    fn also_see_row(&self, share: &Share, cx: &mut Context<Self>) -> AnyElement {
+        let switch = |call: &'static str, name: &'static str, on: bool, event: fn(bool) -> PeopleEvent| {
+            let this = cx.weak_entity();
+            let id = format!("share-people-{call}");
+            let switch = ui::Switch::new(SharedString::from(id.clone()), on).label(name).disabled(self.calls.contains(call)).on_change(move |next, _, cx| {
+                this.update(cx, |this, cx| this.call(call, event(next), cx)).ok();
+            });
+            part_switch(name, id, switch)
+        };
+        let documents = share.documents.map(|on| switch(DOCUMENTS, "Documents", on, PeopleEvent::ShowDocuments).into_any_element());
+        let tasks = share.tasks.map(|on| with_tasks_tip("share-people-tasks-row", switch(TASKS, "Tasks", on, PeopleEvent::ShowTasks)).into_any_element());
+        // Room for two lines, so the rows under it stay when the words change with a switch.
+        let about =
+            div().min_h(z(2.0 * ABOUT_LINE)).child(also_see_words(share.documents.map(|on| (share.documents_project.as_deref(), on)), share.tasks == Some(true), share.documents_problem.as_deref()));
+        row("share-people-also-see".to_owned(), tile(Icon::Folder), words("Guests also see", about), vec![part_switches(documents.into_iter().chain(tasks))])
     }
 
     fn hosted_body(&mut self, share: &Share, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -353,7 +361,9 @@ impl PeopleView {
             rows.push(self.guest_row(share, guest, window, cx));
         }
         rows.push(self.invite_row(share, cx));
-        rows.extend(share.documents.map(|on| self.also_see_row(share, on, cx)));
+        if share.documents.is_some() || share.tasks.is_some() {
+            rows.push(self.also_see_row(share, cx));
+        }
         let ends = share.ends_in(self.now).map(ends_in_words);
         let extend = ends.is_some().then(|| {
             Button::new("share-people-extend", "+1 hour", ButtonKind::Secondary)
@@ -518,14 +528,37 @@ fn own_role_words(view: &JoinedView) -> String {
     if view.can_stop() { format!("{writes} You can stop {agent}.") } else { writes }
 }
 
-/// What the switch for the documents does now. The project is named: it is all of its documents, not only this conversation's.
-pub fn documents_words(project: Option<&str>, on: bool, problem: Option<&str>) -> String {
-    let project = project.map_or("the project", |project| project.split_once("/drive/").map_or(project, |(_, name)| name));
-    match (on, problem) {
-        (true, Some(problem)) => format!("On, but guests see no documents: {problem}"),
-        (true, None) => format!("On: guests can read all documents of {project}, also new ones."),
-        (false, _) => format!("Off: guests see no documents of {project}."),
+/// What guests read besides the conversation now. The project is named: it is all of its documents, not only this conversation's.
+/// `documents` is the project and whether they are on, None without a project.
+pub fn also_see_words(documents: Option<(Option<&str>, bool)>, tasks: bool, problem: Option<&str>) -> String {
+    const TASKS: &str = "the tasks of this session";
+    let project = |project: Option<&str>| project.map_or("the project", |project| project.split_once("/drive/").map_or(project, |(_, name)| name)).to_owned();
+    match (documents, problem) {
+        (Some((_, true)), Some(problem)) if tasks => format!("Guests can read {TASKS}. They see no documents: {problem}"),
+        (Some((_, true)), Some(problem)) => format!("On, but guests see no documents: {problem}"),
+        (Some((of, true)), None) if tasks => format!("Guests can read all documents of {}, also new ones, and {TASKS}.", project(of)),
+        (Some((of, true)), None) => format!("Guests can read all documents of {}, also new ones.", project(of)),
+        _ if tasks => format!("Guests can read {TASKS}."),
+        (Some((of, false)), _) => format!("Guests see no documents of {} and no tasks.", project(of)),
+        (None, _) => "Guests see no tasks.".to_owned(),
     }
+}
+
+/// The switches of "Guests also see", one under the other, so the words beside them keep their room.
+pub fn part_switches(switches: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+    div().flex().flex_col().flex_none().items_end().gap(z(space::ROW)).children(switches).into_any_element()
+}
+
+pub fn part_switch(name: &'static str, selector: String, switch: ui::Switch) -> Div {
+    div().flex().flex_none().items_center().gap(z(space::ROW)).text_size(z(tokens::text::BODY)).child(name).child(div().flex().flex_none().debug_selector(move || selector.clone()).child(switch))
+}
+
+/// A tooltip keeps the line breaks it is given and makes none of its own.
+const TASKS_TIP: &str =
+    "The tasks assigned to this session and everything under them.\nTexts and comments go over as written, earlier ones too.\nA task the session picks up later goes over by itself.";
+
+pub fn with_tasks_tip(id: &'static str, control: Div) -> impl IntoElement {
+    control.id(id).tooltip(ui::tip(TASKS_TIP))
 }
 
 /// Why no new invite can be made now.
@@ -570,7 +603,7 @@ mod tests {
     use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px};
     use serde_json::{Value, json};
 
-    use super::{ANSWER_WAIT, PeopleEvent, PeopleView, documents_words, invite_words, own_role_words, status_words};
+    use super::{ANSWER_WAIT, PeopleEvent, PeopleView, also_see_words, invite_words, own_role_words, status_words};
     use crate::daemon;
     use crate::sharing::JoinedView;
     use crate::sharing::state::{Guest, Invite, Role};
@@ -661,7 +694,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn guests_also_see_has_one_switch_that_asks_once_and_says_why_nothing_shows(cx: &mut TestAppContext) {
+    fn guests_also_see_has_a_switch_for_each_part_that_asks_once_and_says_why_nothing_shows(cx: &mut TestAppContext) {
         let share = |id: &str, documents: Value| {
             let mut share = hosted(id, json!([]));
             share["documents"] = documents;
@@ -674,12 +707,33 @@ mod tests {
         click(cx, "share-people-documents");
         assert_eq!(asked(&host, cx), [PeopleEvent::ShowDocuments(false)], "a second click before the news asks nothing");
 
+        assert!(!drawn(cx, "share-people-tasks"), "an older daemon has no tasks to switch");
+
+        let mut chat = share("sh-chat", json!(null));
+        chat["tasks"] = json!(false);
+        daemon::apply_share_for_test(chat);
+        let (host, cx) = open(cx, "local/sh-chat");
+        assert!(!drawn(cx, "share-people-documents"), "a chat without a project has only tasks");
+        click(cx, "share-people-tasks");
+        click(cx, "share-people-tasks");
+        assert_eq!(asked(&host, cx), [PeopleEvent::ShowTasks(true)]);
+
         daemon::apply_share_for_test(share("sh-none", json!(null)));
         let (_, cx) = open(cx, "local/sh-none");
-        assert!(!drawn(cx, "share-people-also-see"), "a conversation without a project has nothing to switch");
+        assert!(!drawn(cx, "share-people-also-see"), "nothing to switch, no row");
 
-        assert_eq!(documents_words(Some("box/drive/acme/web"), true, None), "On: guests can read all documents of acme/web, also new ones.");
-        assert_eq!(documents_words(Some("local/drive/acme/web"), true, Some("its folder is a link")), "On, but guests see no documents: its folder is a link");
+        let web = |on| Some((Some("box/drive/acme/web"), on));
+        for (documents, tasks, problem, words) in [
+            (web(true), true, None, "Guests can read all documents of acme/web, also new ones, and the tasks of this session."),
+            (web(true), false, None, "Guests can read all documents of acme/web, also new ones."),
+            (web(true), true, Some("its folder is a link"), "Guests can read the tasks of this session. They see no documents: its folder is a link"),
+            (web(true), false, Some("its folder is a link"), "On, but guests see no documents: its folder is a link"),
+            (web(false), true, None, "Guests can read the tasks of this session."),
+            (web(false), false, None, "Guests see no documents of acme/web and no tasks."),
+            (None, false, None, "Guests see no tasks."),
+        ] {
+            assert_eq!(also_see_words(documents, tasks, problem), words);
+        }
     }
 
     #[gpui::test]

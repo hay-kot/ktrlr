@@ -120,6 +120,9 @@ pub struct JoinedView {
     /// Counts the changes of the list of documents.
     #[serde(default)]
     pub documents_revision: u64,
+    /// Counts the changes of the tasks: the list, a text or a comment.
+    #[serde(default)]
+    pub tasks_revision: u64,
     /// The chat lines this guest may read, oldest first.
     #[serde(default)]
     pub chat: Vec<super::chat::ChatLine>,
@@ -197,9 +200,9 @@ impl JoinedView {
         self.session_name.as_deref().map(super::state::clean_message).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "Shared conversation".to_owned())
     }
 
-    /// An older host names no parts and has the three that came first. Documents came later, so a host that has them says so.
+    /// An older host names no parts and has the three that came first. Documents and tasks came later, so a host that has them says so.
     pub fn has_part(&self, word: &str) -> bool {
-        (self.parts.is_empty() && word != "documents") || self.parts.iter().any(|part| part == word)
+        (self.parts.is_empty() && !matches!(word, "documents" | "tasks")) || self.parts.iter().any(|part| part == word)
     }
 
     pub fn host_name(&self) -> String {
