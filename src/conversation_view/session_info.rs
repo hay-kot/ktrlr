@@ -396,7 +396,10 @@ impl ConversationView {
             let shells = self.shells_chip(cx).map(|chip| div().id("conversation-context-shells").debug_selector(|| "conversation-context-shells".into()).flex_none().child(chip).into_any_element());
             let widgets =
                 self.widgets_chip(view, cx).map(|chip| div().id("conversation-context-widgets").debug_selector(|| "conversation-context-widgets".into()).flex_none().child(chip).into_any_element());
-            chip.into_iter().chain(shells).chain(widgets).chain(super::extension_ui::status_line(view)).collect()
+            // Last, so that a question moves no other chip.
+            let questions =
+                self.questions_chip(cx).map(|chip| div().id("conversation-context-questions").debug_selector(|| "conversation-context-questions".into()).flex_none().child(chip).into_any_element());
+            chip.into_iter().chain(shells).chain(widgets).chain(questions).chain(super::extension_ui::status_line(view)).collect()
         };
         context_row(left, super::context_meter::meter(view), self.mode_chip(view, can_write, cx))
     }

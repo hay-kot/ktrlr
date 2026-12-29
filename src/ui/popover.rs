@@ -19,6 +19,8 @@ pub const MENU_MAX_WIDTH: f32 = 380.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuAt {
     Below(Bounds<Pixels>),
+    /// Over a box at the bottom of its pane, left edges aligned.
+    Above(Bounds<Pixels>),
     Pointer(Point<Pixels>),
 }
 
@@ -50,6 +52,7 @@ impl Anchors {
 pub fn place(at: MenuAt) -> Anchored {
     let frame = match at {
         MenuAt::Below(button) => anchored().anchor(Anchor::TopLeft).attach(button, Anchor::BottomLeft).offset(point(px(0.0), z(GAP))),
+        MenuAt::Above(field) => anchored().anchor(Anchor::BottomLeft).attach(field, Anchor::TopLeft).offset(point(px(0.0), -z(GAP))),
         MenuAt::Pointer(pointer) => anchored().position(point(pointer.x.max(z(MARGIN)), pointer.y.max(z(MARGIN)))),
     };
     frame.snap_to_window_with_margin(z(MARGIN))

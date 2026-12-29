@@ -409,7 +409,7 @@ impl Render for FilterMenu {
                 .child(div().text_color(c("foreground")).child(field.label.clone()))
         });
         let ignore = match self.at {
-            MenuAt::Below(button) => Some(button),
+            MenuAt::Below(button) | MenuAt::Above(button) => Some(button),
             MenuAt::Pointer(_) => None,
         };
         let popover = popover_chrome(SharedString::from(format!("{id}-popover")))

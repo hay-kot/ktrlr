@@ -1,5 +1,6 @@
 //! The pending asks of one session (`ask.create`) as question cards the person answers in place: in the conversation's
-//! transcript and in a strip over the terminal of the agent that asked. The card is the one question card
+//! transcript and in a strip over the terminal of the agent that asked. An ask whose agent went on (`nonblocking`) stays
+//! folded until the person opens it ([`LaterAsks`]): over the transcript, or from one line of the strip. The card is the one question card
 //! ([`crate::question_card`]); this keeps the asks and sends what the person chose.
 
 use std::collections::{HashMap, HashSet};
@@ -12,13 +13,13 @@ use serde_json::{Value, json};
 use crate::daemon;
 use crate::question_card::{self, Answers, AskContext, Place, Question, QuestionCard, QuestionCardEvent, from_ask_record};
 use crate::settings::{color as c, z};
-use crate::status::Level;
+use crate::status::{AgentStatus, Level};
 use crate::ui::{self, Icon, sidebar_icons, tokens};
 
 const ROW_GAP: f32 = 8.0;
 
-/// How the cards sit: every pending ask in a column (the conversation), or the oldest one with a count of the rest
-/// (the strip over a terminal, which must not cover the screen).
+/// How the cards of the asks an agent waits on sit: every one in a column (the conversation), or the oldest one with a count of
+/// the rest (the strip over a terminal, which must not cover the screen).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shape {
     All,
@@ -38,6 +39,8 @@ pub struct AskCards {
     shape: Shape,
     asks: Vec<Value>,
     cards: HashMap<String, Entity<QuestionCard>>,
+    later: Entity<LaterAsks>,
+    _later: Subscription,
     _watch: Task<()>,
 }
 
@@ -50,9 +53,12 @@ impl EventEmitter<AskCardsEvent> for AskCards {}
 
 impl AskCards {
     pub fn new(owner: Owner, shape: Shape, cx: &mut Context<Self>) -> Self {
-        let asks = asks_of(&owner);
+        let (asks, later) = split(asks_of(&owner));
+        let place = if shape == Shape::Oldest { Place::OverTerminal } else { Place::OverChat };
+        let later = cx.new(|_| LaterAsks::new(later, place));
+        let observed = cx.observe(&later, |_, _, cx| cx.notify());
         let watch = daemon::watch_view(cx, |this: &mut AskCards, cx| this.refresh(cx));
-        AskCards { owner, shape, asks, cards: HashMap::new(), _watch: watch }
+        AskCards { owner, shape, asks, cards: HashMap::new(), later, _later: observed, _watch: watch }
     }
 
     /// Shows the asks of `owner` from now on.
@@ -64,12 +70,19 @@ impl AskCards {
         self.refresh(cx);
     }
 
+    /// Whether no agent waits on an ask.
     pub fn is_empty(&self) -> bool {
         self.asks.is_empty()
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        let asks = asks_of(&self.owner);
+    /// The asks whose agent went on.
+    pub fn later(&self) -> &Entity<LaterAsks> {
+        &self.later
+    }
+
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        let (asks, later) = split(asks_of(&self.owner));
+        self.later.update(cx, |shown, cx| shown.set_asks(later, cx));
         if asks == self.asks {
             return;
         }
@@ -79,7 +92,7 @@ impl AskCards {
         cx.notify();
     }
 
-    /// The card of the oldest pending ask, the one the conversation's keys answer.
+    /// The card of the oldest ask an agent waits on, the one the conversation's keys answer.
     pub fn first_card(&mut self, cx: &mut Context<Self>) -> Option<Entity<QuestionCard>> {
         let ask = self.asks.first()?.clone();
         Some(self.card(&ask, cx))
@@ -101,6 +114,188 @@ impl AskCards {
         self.cards.insert(id, card.clone());
         card
     }
+}
+
+/// The asks an agent waits on, and the ones it went on without, each oldest first.
+fn split(asks: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
+    asks.into_iter().partition(|ask| ask["nonblocking"] != true)
+}
+
+/// The asks of one agent that hold nothing up, folded until the person opens them, and then one card with steps to the others.
+pub struct LaterAsks {
+    asks: Vec<Value>,
+    cards: HashMap<String, Entity<QuestionCard>>,
+    place: Place,
+    open: bool,
+    /// The place of the shown ask in `asks`.
+    at: usize,
+    /// Whether the person knows which ask is shown. An ask that left by itself brings another one under their hands, and a key on
+    /// its way must not answer that one.
+    armed: bool,
+    /// Another card has the owner's keys.
+    yields_keys: bool,
+    /// The shown ask, once the person sent something for it.
+    settled_here: Option<String>,
+}
+
+/// The shown card went, by a step, a fold or its end: its fields can hold the keyboard still.
+pub struct LeftCard(pub Entity<QuestionCard>);
+
+impl EventEmitter<LeftCard> for LaterAsks {}
+
+impl LaterAsks {
+    fn new(asks: Vec<Value>, place: Place) -> Self {
+        LaterAsks { asks, cards: HashMap::new(), place, open: false, at: 0, armed: false, yields_keys: false, settled_here: None }
+    }
+
+    pub fn asks(&self) -> &[Value] {
+        &self.asks
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        let open = open && !self.asks.is_empty();
+        self.armed = open;
+        if self.open != open {
+            self.leave_card(cx);
+            self.open = open;
+            cx.notify();
+        }
+    }
+
+    fn leave_card(&self, cx: &mut Context<Self>) {
+        if let Some(card) = self.asks.get(self.at).filter(|_| self.open).and_then(|ask| self.cards.get(&id_of(ask))) {
+            cx.emit(LeftCard(card.clone()));
+        }
+    }
+
+    fn set_asks(&mut self, asks: Vec<Value>, cx: &mut Context<Self>) {
+        if asks == self.asks {
+            return;
+        }
+        let shown = self.asks.get(self.at).map(id_of);
+        let still = shown.as_ref().and_then(|shown| asks.iter().position(|ask| id_of(ask) == *shown));
+        if still.is_none() {
+            self.leave_card(cx);
+            self.armed &= shown.is_some() && self.settled_here == shown;
+            self.settled_here = None;
+        }
+        self.at = still.unwrap_or(self.at).min(asks.len().saturating_sub(1));
+        self.open &= !asks.is_empty();
+        self.cards.retain(|id, _| asks.iter().any(|ask| id_of(ask) == *id));
+        self.asks = asks;
+        cx.notify();
+    }
+
+    fn turn(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let at = if forward { (self.at + 1).min(self.asks.len().saturating_sub(1)) } else { self.at.saturating_sub(1) };
+        if at != self.at {
+            self.leave_card(cx);
+        }
+        (self.at, self.armed) = (at, true);
+        cx.notify();
+    }
+
+    /// While `yields`, the open card shows no keys and takes none.
+    pub fn yield_keys(&mut self, yields: bool, cx: &mut Context<Self>) {
+        if self.yields_keys != yields {
+            self.yields_keys = yields;
+            cx.notify();
+        }
+    }
+
+    /// The open card, whether or not the keys reach it.
+    pub fn open_card(&mut self, cx: &mut Context<Self>) -> Option<Entity<QuestionCard>> {
+        let ask = self.asks.get(self.at).filter(|_| self.open)?.clone();
+        Some(self.card(&ask, cx))
+    }
+
+    /// The open card, when the owner's keys are for it.
+    pub fn keyed_card(&mut self, cx: &mut Context<Self>) -> Option<Entity<QuestionCard>> {
+        (self.armed && !self.yields_keys).then(|| self.open_card(cx)).flatten()
+    }
+
+    fn card(&mut self, ask: &Value, cx: &mut Context<Self>) -> Entity<QuestionCard> {
+        let id = id_of(ask);
+        if let Some(card) = self.cards.get(&id) {
+            return card.clone();
+        }
+        let card = card_of(ask, self.place, cx, |this: &mut Self, card, call, cx| match call {
+            Some(call) => {
+                let ask = call.ask.clone();
+                if send(card, call, cx, |_, _| {}) {
+                    this.settled_here = Some(ask);
+                }
+            }
+            None => cx.notify(),
+        });
+        cx.subscribe(&card, |this, _, event: &QuestionCardEvent, cx| {
+            if let QuestionCardEvent::Turned { forward } = event {
+                this.turn(*forward, cx);
+            }
+        })
+        .detach();
+        self.cards.insert(id, card.clone());
+        card
+    }
+}
+
+impl Render for LaterAsks {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let turn = (self.asks.len() > 1).then_some((self.at, self.asks.len()));
+        let armed = self.armed && !self.yields_keys;
+        let card = self.open_card(cx);
+        if let Some(card) = &card {
+            card.update(cx, |card, cx| {
+                card.set_turn(turn, cx);
+                card.set_armed(armed, cx);
+            });
+        }
+        let arm = cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            if !this.armed {
+                this.armed = true;
+                cx.notify();
+            }
+        });
+        div().on_mouse_down(MouseButton::Left, arm).children(card)
+    }
+}
+
+/// The one line over a terminal for the asks that hold nothing up. A click opens their card above it, and folds it again.
+fn later_line(count: usize, open: bool, later: &Entity<LaterAsks>) -> impl IntoElement + use<> {
+    let later = later.clone();
+    div()
+        .id("ask-later-line")
+        .debug_selector(|| "ask-later-line".into())
+        .flex()
+        .items_center()
+        .gap(z(ROW_GAP))
+        .h(z(tokens::size::MENU_ROW))
+        .px(z(ROW_GAP))
+        .rounded(z(tokens::radius::LG))
+        .border_1()
+        .border_color(c("border"))
+        .bg(c("popover"))
+        .text_size(z(tokens::text::DETAIL))
+        .text_color(c("muted"))
+        .cursor_pointer()
+        .hover(|s| s.text_color(c("foreground")))
+        .child(ui::status_mark(AgentStatus::Blocked, sidebar_icons::ROW_ICON))
+        .child(div().flex_1().min_w_0().truncate().child(format!("{} for you, not blocking", count_words(count))))
+        .child(div().flex_none().child(if open { "Hide" } else { "Show" }))
+        .on_click(move |_, _, cx| later.update(cx, |later, cx| later.set_open(!open, cx)))
+}
+
+/// "1 question", "2 questions": how many asks wait, for the chip and the line.
+pub fn count_words(count: usize) -> String {
+    if count == 1 { "1 question".to_owned() } else { format!("{count} questions") }
+}
+
+fn id_of(ask: &Value) -> String {
+    ask["id"].as_str().unwrap_or_default().to_owned()
 }
 
 /// What a card's answer, reply or decline sends.
@@ -154,6 +349,7 @@ pub fn card_of<V: 'static>(ask: &Value, place: Place, cx: &mut Context<V>, on_ev
             QuestionCardEvent::Replied(words) => call("ask.reply", json!({ "id": id, "text": words })),
             QuestionCardEvent::Declined(note) => call("ask.cancel", with_note(json!({ "id": id }), note.as_deref())),
             QuestionCardEvent::Resized => None,
+            QuestionCardEvent::Turned { .. } => return,
         };
         on_event(this, card, call, cx);
     })
@@ -289,12 +485,19 @@ impl Render for AskCards {
         };
         let more = self.asks.len() - shown.len();
         let mut column = div().flex().flex_col().gap(z(ROW_GAP));
+        let later = self.later.read(cx);
+        let (count, open) = (later.asks.len(), later.open);
+        let line = (self.shape == Shape::Oldest && count > 0).then(|| later_line(count, open, &self.later));
+        // One card at a time over a terminal: the one the person opened, and the agent's own is back once they fold it.
+        if line.is_some() && open {
+            return column.child(self.later.clone()).children(line);
+        }
         for ask in &shown {
             let card = self.card(ask, cx);
             card.update(cx, |card, cx| card.set_more(more, cx));
             column = column.child(card);
         }
-        column
+        column.children(line)
     }
 }
 
@@ -444,6 +647,37 @@ mod tests {
         }
         click(cx, "question-answer-ask-leave");
         assert_eq!(sent(&cards, cx), [("ask.answer", json!({"id": "ask-leave", "answer": ["Join table"], "note": "kept"}))]);
+    }
+
+    #[gpui::test]
+    fn over_a_terminal_a_question_nobody_waits_on_is_one_line_that_opens_its_card(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let ask = |id: &str, nonblocking: bool| {
+            crate::daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed",
+                "data": {"id": id, "machine": "local", "session": "s-line", "agent": "claude", "nonblocking": nonblocking, "status": "pending", "created_at": "2026-12-29T18:00:00Z",
+                    "questions": [{"id": "q1", "question": "Which store?", "options": [{"label": "Join table"}, {"label": "JSON column"}], "other": true}]}}));
+        };
+        ask("later-1", true);
+        ask("later-2", true);
+        let owner = Owner { session: "s-line".into(), agent: "claude".into() };
+        let (cards, cx) = cx.add_window_view(|_, cx| AskCards::new(owner, Shape::Oldest, cx));
+        redraw(cx);
+        assert!(cx.debug_bounds("ask-later-line").is_some() && cx.debug_bounds("question-card-later-1").is_none());
+        click(cx, "ask-later-line");
+        let (card, line) = (cx.debug_bounds("question-card-later-1").expect("open"), cx.debug_bounds("ask-later-line").unwrap());
+        assert!(card.bottom() <= line.top());
+        assert!(cx.debug_bounds("question-number-later-1-0-0").is_none(), "the terminal has the keys");
+        click(cx, "question-next-later-1");
+        click(cx, "question-option-later-2-0-1");
+        click(cx, "question-answer-later-2");
+        assert_eq!(sent(&cards, cx), [("ask.answer", json!({"id": "later-2", "answer": ["JSON column"]}))]);
+
+        ask("blocks", false);
+        cards.update(cx, |cards, cx| cards.refresh(cx));
+        redraw(cx);
+        assert!(cx.debug_bounds("question-card-blocks").is_none(), "one card at a time covers the screen");
+        click(cx, "ask-later-line");
+        assert!(cx.debug_bounds("question-card-blocks").is_some() && cx.debug_bounds("question-card-later-2").is_none());
     }
 
     struct SettledAsk(Value);

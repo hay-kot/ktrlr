@@ -284,6 +284,15 @@ Experimental (feature conversation). Show or hide the background shells popover 
 | `pane` | no |
 | `shown` | no |
 
+## `conversation.questions`
+
+Experimental (feature conversation). Open or fold the card of the questions an agent asked and went on without (ktrl ask create --wait 0) in a conversation pane (default: the focused one, else the only one), as a click on its question chip does: shown true or false, else it toggles. The open card takes conversation.question's keys, and left and right step to another question. With no question it stays folded. Answers { shown, questions: [{ id, questions }] }.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `shown` | no |
+
 ## `conversation.widgets`
 
 Experimental (feature conversation). Show or hide the popover with the widgets of the agent's extensions (pi's setWidget) in a conversation pane (default: the focused one, else the only one), as a click on its chip does: shown true or false, else it toggles. With no widget it stays hidden. Answers { shown, widgets: [{ key, text }], statuses: [{ key, text }] }, where statuses are the extensions' status texts (pi's setStatus) in the line under the composer.

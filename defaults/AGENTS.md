@@ -2514,7 +2514,8 @@ doesn't show.
   running shells always, ended ones only in the turn window ("1 shell failed",
   "2 shells ended"), and no chip when none is left. A dismissed shell leaves
   the list at once. `conversation.shells {pane?, shown?}` shows or hides that
-  popover. The daemon's `conversation.task_output {session, terminal?, call}`
+  popover, and `conversation.questions {pane?, shown?}` opens or folds the
+  card of the questions the agent asked and went on without. The daemon's `conversation.task_output {session, terminal?, call}`
   answers the last lines and the addresses from the output file on the
   session's machine; `conversation.task_stop {session, terminal?, call}`
   stops the shell through claude (`stop_task`) or pi. codex and ACP agents

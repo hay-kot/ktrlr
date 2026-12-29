@@ -24,6 +24,7 @@ mod extension_ui;
 mod find;
 mod history;
 mod proposals;
+mod questions;
 mod queue;
 mod quotes;
 mod senders;
@@ -1025,6 +1026,10 @@ impl ConversationView {
                     cx.stop_propagation();
                     return;
                 }
+                if this.update(cx, |this, cx| this.leave_question(&event.keystroke, window, cx)) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if !composer_focus.is_focused(window) {
                     return;
                 }
@@ -1107,6 +1112,14 @@ impl ConversationView {
             this.list.remeasure_items(tail..tail + 1);
             cx.notify();
         });
+        let later = asks.read(cx).later().clone();
+        cx.observe(&later, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&later, window, |this, _, left: &crate::ask_card::LeftCard, window, cx| {
+            if left.0.read(cx).field_focused(window, cx) {
+                window.focus(&this.focus_target(cx), cx);
+            }
+        })
+        .detach();
         let tracker = tracker::Tracker::new(cx);
         let tracker_blur = cx.on_focus_out(&tracker.focus, window, |this, _, _, cx| this.point_at(None, cx));
         let (session_key, agent_key) = (session.clone(), agent.clone());
@@ -2618,7 +2631,7 @@ impl ConversationView {
                     this.questions.remove(&asked);
                     this.answer(decline_answer(&asked), cx);
                 }
-                QuestionCardEvent::Replied(_) | QuestionCardEvent::Resized => {}
+                QuestionCardEvent::Replied(_) | QuestionCardEvent::Resized | QuestionCardEvent::Turned { .. } => {}
             }
             this.remeasure_item(&item);
             cx.notify();
@@ -2728,12 +2741,13 @@ impl ConversationView {
         })
     }
 
-    /// The card the person answers now: the agent's open question, else the oldest `ktrl ask` of this agent.
+    /// The card the person answers now: the agent's open question, else the oldest `ktrl ask` the agent waits on, else the open
+    /// card of one it does not wait on.
     fn waiting_card(&mut self, cx: &mut Context<Self>) -> Option<Entity<QuestionCard>> {
         if let Some((item, request, questions)) = self.open_ask() {
             return Some(self.question_entity(&item, &request, questions, cx));
         }
-        self.asks.update(cx, |asks, cx| asks.first_card(cx))
+        self.asks.update(cx, |asks, cx| asks.first_card(cx)).or_else(|| self.later(cx).update(cx, |later, cx| later.keyed_card(cx)))
     }
 
     /// The waiting card's keys while the composer is empty ([`QuestionCard::key`]). Returns whether it took the key.
@@ -3483,7 +3497,7 @@ impl ConversationView {
                     }
                 }
             },
-            (ChipMenu::Shells | ChipMenu::Widgets, _) => {}
+            (ChipMenu::Shells | ChipMenu::Widgets | ChipMenu::Questions, _) => {}
             (ChipMenu::Mode, _) => self.set_mode(id, cx),
             (ChipMenu::Model, Some(("model", value))) => self.set_model(json!({ "model": value }), cx),
             (ChipMenu::Model, Some(("effort", level))) => self.set_model(json!({ "effort": level }), cx),
@@ -3525,8 +3539,10 @@ impl ConversationView {
             ChipLook::Quiet | ChipLook::Mode { risky: false } => c("dim"),
             ChipLook::Model | ChipLook::Mode { risky: true } => c("muted"),
             ChipLook::Status(status) => c(status.token()),
+            ChipLook::Needs => c(AgentStatus::Blocked.token()),
         };
-        let tinted = matches!(look, ChipLook::Status(_));
+        let tinted = matches!(look, ChipLook::Status(_) | ChipLook::Needs);
+        let open = if menu == ChipMenu::Questions { self.later(cx).read(cx).is_open() } else { self.chip_menu == Some(menu) };
         let chip = div()
             .id(name)
             .relative()
@@ -3540,20 +3556,22 @@ impl ConversationView {
             .text_size(z(tokens::text::CAPTION))
             .text_color(ink)
             .when(tinted, |d| d.bg(tokens::tint(ink, tokens::Tint::Wash)))
-            .when(self.chip_menu == Some(menu), |d| d.bg(c("hover")))
+            .when(open, |d| d.bg(c("hover")))
             .tooltip(ui::tip(tip))
             .when_some(if let ChipLook::Mode { risky } = look { Some(risky) } else { None }, |d, risky| {
                 d.child(if risky { ui::icon(Icon::ShieldOff, 12.0, c("warning")) } else { ui::icon(Icon::Shield, 12.0, ink) })
             })
             .when_some(if let ChipLook::Status(status) = look { Some(status) } else { None }, |d, status| d.child(ui::status_mark::run_mark(status, 12.0)))
+            .when(look == ChipLook::Needs, |d| d.child(ui::status_mark(AgentStatus::Blocked, 12.0)))
             .child(label)
             .child(ui::icon(Icon::ChevronDown, 12.0, ink))
             .child(self.anchors.track(name));
         if interactive {
             chip.cursor_pointer()
                 .hover(|s| s.bg(c("hover")))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_menu(menu, cx);
+                .on_click(cx.listener(move |this, _, window, cx| match menu {
+                    ChipMenu::Questions => this.toggle_questions(window, cx),
+                    _ => this.toggle_menu(menu, cx),
                 }))
                 .into_any_element()
         } else {
@@ -4183,13 +4201,15 @@ fn modes_of(view: &Value) -> Vec<&str> {
 }
 
 /// How a composer chip draws: quiet, the model's a step brighter, the permission mode behind its shield, or a run's
-/// status with its mark on the status's wash (the subagents chip while one runs or after one failed, t-hzkephj5).
+/// status with its mark on the status's wash (the subagents chip while one runs or after one failed, t-hzkephj5). `Needs` waits for
+/// the person, in the colour of what waits for them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChipLook {
     Quiet,
     Model,
     Mode { risky: bool },
     Status(crate::status::RunStatus),
+    Needs,
 }
 
 /// The composer menus that hang from a chip.
@@ -4203,6 +4223,9 @@ enum ChipMenu {
     Shells,
     /// The context line's chip of what the agent's extensions show, with a popover of its own too.
     Widgets,
+    /// The context line's chip of the questions the agent went on without. Its card stays while the person reads or types, so it is
+    /// never the open `chip_menu` (`LaterAsks::is_open`).
+    Questions,
 }
 
 impl ChipMenu {
@@ -4213,6 +4236,7 @@ impl ChipMenu {
             ChipMenu::Subagents => "conversation-subagents",
             ChipMenu::Shells => "conversation-shells",
             ChipMenu::Widgets => "conversation-widgets",
+            ChipMenu::Questions => "conversation-questions",
         }
     }
 
@@ -4223,6 +4247,7 @@ impl ChipMenu {
             ChipMenu::Subagents => "conversation-subagents-menu",
             ChipMenu::Shells => "conversation-shells-menu",
             ChipMenu::Widgets => "conversation-widgets-menu",
+            ChipMenu::Questions => "conversation-questions-card",
         }
     }
 }
@@ -4235,7 +4260,7 @@ fn menu_entries(menu: ChipMenu, view: &Value, items: &[Value], rows: &session_in
             let subagents = rows.of(session_info::lineage(items, session_info::stopped(view)));
             session_info::subagent_entries(session_info::shown(subagents), view["model"].as_str())
         }
-        ChipMenu::Shells | ChipMenu::Widgets => Vec::new(),
+        ChipMenu::Shells | ChipMenu::Widgets | ChipMenu::Questions => Vec::new(),
     }
 }
 
@@ -4560,7 +4585,9 @@ impl Render for ConversationView {
         });
         let root = div().id("conversation-view").group(DROP_GROUP).relative().size_full().flex().flex_col().bg(c("surface")).child(measure);
         let root = if self.guest.is_some() { root.child(body).children(error) } else { root.child(self.header(&view, cx)).child(body).children(error).children(composer_area) };
-        root.children(self.chip_menu(&view, cx))
+        let questions = if self.guest.is_none() { self.questions_popover(cx) } else { None };
+        root.children(questions)
+            .children(self.chip_menu(&view, cx))
             .children(self.completion_popup(cx))
             .children(self.quote_pick_button(cx))
             .when(can_write, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.add_files(paths.paths().to_vec(), cx))).child(drop_zone()))

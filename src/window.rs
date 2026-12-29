@@ -5585,6 +5585,13 @@ impl AppWindow {
             }
             let focus = view.read(cx).focus_handle().clone();
             let asks = cx.new(|cx| crate::ask_card::AskCards::new(owner, crate::ask_card::Shape::Oldest, cx));
+            let (later, terminal) = (asks.read(cx).later().clone(), focus.clone());
+            cx.subscribe_in(&later, window, move |_, _, left: &crate::ask_card::LeftCard, window, cx| {
+                if left.0.read(cx).field_focused(window, cx) {
+                    window.focus(&terminal, cx);
+                }
+            })
+            .detach();
             if let Some(previous) = self.terms.insert(id, Term { view, address, asks, focus, _sub: sub }) {
                 self.publish_selection(&previous.address, window, cx);
             }
@@ -10149,6 +10156,10 @@ impl AppWindow {
             }
             "conversation.shells" => {
                 let r = self.conversation_view_for(a).map(|view| view.update(cx, |v, cx| v.shells_act(a["shown"].as_bool(), cx)));
+                self.answer(r);
+            }
+            "conversation.questions" => {
+                let r = self.conversation_view_for(a).map(|view| view.update(cx, |v, cx| v.questions_act(a["shown"].as_bool(), window, cx)));
                 self.answer(r);
             }
             "terminal.quote" => {
@@ -14886,7 +14897,7 @@ pub(crate) fn cached<V: Render>(view: &Entity<V>) -> AnyElement {
 /// An agent's pending ask over the bottom of its terminal: it floats, so the terminal keeps its size and the agent's
 /// screen does not reflow when an ask comes or goes.
 fn ask_strip(asks: &Entity<crate::ask_card::AskCards>, terminal: &Entity<TerminalView>, cx: &App) -> AnyElement {
-    if asks.read(cx).is_empty() {
+    if asks.read(cx).is_empty() && asks.read(cx).later().read(cx).asks().is_empty() {
         return div().into_any_element();
     }
     let (rows, cell_height) = terminal.read(cx).rows_and_cell_height();

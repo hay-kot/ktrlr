@@ -205,17 +205,31 @@ pub enum QuestionCardEvent {
     Declined(Option<String>),
     /// The card changed size, so a list that holds it measures it again.
     Resized,
+    /// The person steps to the ask after this one, or before it.
+    Turned { forward: bool },
 }
 
 /// Where the card sits. In the transcript the person's keys reach it and its footer shows them; over a terminal the
 /// terminal keeps the keys, and the card needs a fill the screen cannot show through. `List` is a card in a list of
 /// asks whose owner passes keys only to the card with the focus: it looks as in the transcript, and N and R work too,
-/// which in the transcript start a message.
+/// which in the transcript start a message. `OverChat` floats over the transcript, and its owner passes keys only while it is armed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
     Transcript,
     OverTerminal,
     List,
+    OverChat,
+}
+
+impl Place {
+    fn floats(self) -> bool {
+        matches!(self, Place::OverTerminal | Place::OverChat)
+    }
+
+    /// Whether the card has the keys only while its owner arms it.
+    fn is_armed_by_owner(self) -> bool {
+        matches!(self, Place::List | Place::OverChat)
+    }
 }
 
 /// The field for a typed answer.
@@ -265,6 +279,8 @@ pub struct QuestionCard {
     others: HashMap<String, Field>,
     /// How many other asks wait behind this one, where only one shows.
     more: usize,
+    /// The place of this ask among the ones its owner steps through, from 0, and how many there are.
+    turn: Option<(usize, usize)>,
     error: Option<String>,
     ask: Option<AskContext>,
     note: Option<Entity<InputState>>,
@@ -274,7 +290,7 @@ pub struct QuestionCard {
     replying: bool,
     /// Where the keyboard goes back to when the note or reply field closes.
     return_focus: Option<FocusHandle>,
-    /// In `Place::List`, whether the list's keys reach this card: only then does it show them.
+    /// Whether the owner's keys reach this card, where the owner says so (`Place::is_armed_by_owner`): only then does it show them.
     armed: bool,
     /// A call for this ask is on its way, so the card takes no second answer.
     sending: bool,
@@ -295,6 +311,7 @@ impl QuestionCard {
             picked: HashMap::new(),
             others: HashMap::new(),
             more: 0,
+            turn: None,
             error: None,
             ask: None,
             note: None,
@@ -335,11 +352,15 @@ impl QuestionCard {
     /// Whether one of the card's text fields has the keyboard.
     pub fn field_focused(&self, window: &Window, cx: &App) -> bool {
         let words = [&self.note, &self.reply].into_iter().flatten().any(|f| f.read(cx).focus_handle(cx).is_focused(window));
-        words
-            || self.others.values().any(|field| match field {
-                Field::Line(f) => f.read(cx).focus_handle(cx).is_focused(window),
-                Field::Lines(f) => f.read(cx).focus_handle(cx).is_focused(window),
-            })
+        words || self.answer_field_focused(window, cx)
+    }
+
+    /// Whether the field for the answer in the person's own words has the keyboard. Esc closes the note's and the reply's by itself.
+    pub fn answer_field_focused(&self, window: &Window, cx: &App) -> bool {
+        self.others.values().any(|field| match field {
+            Field::Line(f) => f.read(cx).focus_handle(cx).is_focused(window),
+            Field::Lines(f) => f.read(cx).focus_handle(cx).is_focused(window),
+        })
     }
 
     /// The card of a `ktrl ask`: it shows the ask's body and links, and offers a note and Reply.
@@ -451,6 +472,14 @@ impl QuestionCard {
     pub fn set_more(&mut self, more: usize, cx: &mut Context<Self>) {
         if self.more != more {
             self.more = more;
+            self.changed(cx);
+        }
+    }
+
+    /// The ask's place among the ones the person can step through, None for one that stands alone.
+    pub fn set_turn(&mut self, turn: Option<(usize, usize)>, cx: &mut Context<Self>) {
+        if self.turn != turn {
+            self.turn = turn;
             self.changed(cx);
         }
     }
@@ -596,8 +625,8 @@ impl QuestionCard {
     /// The card's keys while the conversation's composer is empty: a number picks that option of the shown question
     /// (the number after the last option goes to the Other field), Enter goes to the next question or answers on the
     /// last, Shift+Tab goes back a question, and S skips the shown question of a card of several. In `Place::List`, N
-    /// opens an ask's note and R its reply. While replying only Enter and R act. Esc stays Stop. Returns whether it took
-    /// the key.
+    /// opens an ask's note and R its reply. Left and Right step through asks that share a place. While replying only Enter and R act.
+    /// Esc is the owner's. Returns whether it took the key.
     pub fn key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(question) = self.shown().cloned() else { return false };
         if is_shift_tab(keystroke) {
@@ -608,6 +637,10 @@ impl QuestionCard {
         }
         if keystroke.key == "enter" {
             self.primary(cx);
+            return true;
+        }
+        if self.turn.is_some() && matches!(keystroke.key.as_str(), "left" | "right") {
+            cx.emit(QuestionCardEvent::Turned { forward: keystroke.key == "right" });
             return true;
         }
         if self.place == Place::List && self.ask.is_some() {
@@ -654,7 +687,7 @@ pub fn is_shift_tab(keystroke: &Keystroke) -> bool {
 pub fn panel(place: Place) -> Div {
     let fill = match place {
         Place::Transcript | Place::List => c("surface"),
-        Place::OverTerminal => c("popover"),
+        Place::OverTerminal | Place::OverChat => c("popover"),
     };
     div().flex().flex_col().min_w_0().gap(z(space::PART)).py(z(space::EDGE - 2.0)).rounded(z(tokens::radius::XL)).border_1().bg(fill).border_color(line())
 }
@@ -731,8 +764,8 @@ impl Render for QuestionCard {
         let (replying, sending) = (self.replying, self.sending);
         // Over a terminal the terminal has the keys.
         let numbered = self.place != Place::OverTerminal;
-        // In a list only the armed card shows its numbers, and none shows while a reply is open. They keep their room, so nothing moves.
-        let keys_work = numbered && (self.place != Place::List || self.armed);
+        // A card its owner arms shows its numbers only while armed, and none shows while a reply is open. They keep their room, so nothing moves.
+        let keys_work = numbered && (!self.place.is_armed_by_owner() || self.armed);
         if self.place == Place::List && self.armed {
             card = card.border_color(c("pane_focus"));
         }
@@ -749,13 +782,25 @@ impl Render for QuestionCard {
         if question.multi {
             about.push(div().flex_none().child(if about.is_empty() { "Pick any" } else { "pick any" }).into_any_element());
         }
-        let has_top = !about.is_empty() || self.more > 0;
+        let has_top = !about.is_empty() || self.more > 0 || self.turn.is_some();
         let mut top = div().flex().items_center().gap(z(space::TIGHT)).text_size(z(tokens::text::DETAIL)).text_color(c("muted"));
         for (n, part) in about.into_iter().enumerate() {
             top = top.when(n > 0, |d| d.child("\u{b7}")).child(part);
         }
         if self.more > 0 {
             top = top.child(div().flex_1()).child(div().flex_none().child(format!("{} more waiting", self.more)));
+        }
+        if let Some((at, of)) = self.turn {
+            let turn = |part: &str, icon, label: &str, key: &str, forward: bool, can: bool| {
+                let selector = self.selector(part);
+                let button = ui::icon_button(SharedString::from(selector.clone()), icon, false).size(z(20.0)).debug_selector(move || selector).tooltip(ui::tip(tip(label, key)));
+                if can { button.on_click(cx.listener(move |_, _, _, cx| cx.emit(QuestionCardEvent::Turned { forward }))) } else { button.opacity(tokens::fade::DISABLED).cursor_default() }
+            };
+            let previous = turn("previous", Icon::ChevronLeft, "Previous question", "Left", false, at > 0);
+            let next = turn("next", Icon::ChevronRight, "Next question", "Right", true, at + 1 < of);
+            let selector = self.selector("turn");
+            let words = div().debug_selector(move || selector).flex_none().child(format!("{} of {of} waiting", at + 1));
+            top = top.child(div().flex_1()).child(previous).child(words).child(next);
         }
         let question_selector = self.selector("text");
         card = card.child(inset().when(has_top, |d| d.child(top)).child(
@@ -766,7 +811,7 @@ impl Render for QuestionCard {
                 let selector = self.selector("body");
                 let markdown = crate::markdown::Body::new(format!("question-markdown-{key}"), body).from_machine(Some(ask.machine.clone()));
                 let shown = inset().id(SharedString::from(selector.clone())).debug_selector(move || selector).text_size(z(tokens::text::BODY)).child(markdown);
-                card = card.child(if self.place == Place::OverTerminal { shown.max_h(z(BODY_CAP)).overflow_y_scroll().occlude() } else { shown });
+                card = card.child(if self.place.floats() { shown.max_h(z(BODY_CAP)).overflow_y_scroll().occlude() } else { shown });
             }
             if !ask.links.is_empty() {
                 let links = ask.links.iter().enumerate().map(|(n, link)| {

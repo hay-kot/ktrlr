@@ -154,6 +154,11 @@ pub const COMMANDS: &[Command] = &[
         "Experimental (feature conversation). Show or hide the background shells popover of a conversation pane (default: the focused one, else the only one), as a click on its shells chip does: shown true or false, else it toggles. It lists the shells and monitors the agent left running past the call that started them, with their last output lines, the addresses they printed, Stop and Dismiss. Answers { shown, shells: [{ call, title, status }] }.",
     ),
     cmd(
+        "conversation.questions",
+        &[opt("pane"), opt("shown")],
+        "Experimental (feature conversation). Open or fold the card of the questions an agent asked and went on without (ktrl ask create --wait 0) in a conversation pane (default: the focused one, else the only one), as a click on its question chip does: shown true or false, else it toggles. The open card takes conversation.question's keys, and left and right step to another question. With no question it stays folded. Answers { shown, questions: [{ id, questions }] }.",
+    ),
+    cmd(
         "conversation.widgets",
         &[opt("pane"), opt("shown")],
         "Experimental (feature conversation). Show or hide the popover with the widgets of the agent's extensions (pi's setWidget) in a conversation pane (default: the focused one, else the only one), as a click on its chip does: shown true or false, else it toggles. With no widget it stays hidden. Answers { shown, widgets: [{ key, text }], statuses: [{ key, text }] }, where statuses are the extensions' status texts (pi's setStatus) in the line under the composer.",
