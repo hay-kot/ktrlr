@@ -241,9 +241,14 @@ impl GuestView {
         let unread = if self.chat_shown == Some(true) { 0 } else { chat::unread_of(&self.joined) };
         let chat =
             chat_view::button("guest-chat", &view.agent_name(), unread, self.chat_shown.is_some()).on_click(cx.listener(|this, _, _, cx| cx.emit(GuestViewEvent::ToggleChat(this.joined.clone()))));
-        shell::bar()
-            .id("guest-bar")
-            .debug_selector(|| "guest-bar".into())
+        // In a narrow pane the words give way and the controls stay: a guest can always leave.
+        let words = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(z(space::ROW))
+            .overflow_hidden()
             .child(guest_avatar(view.host_initial(), None, ("guest-avatar", 0)))
             .child(
                 div()
@@ -255,13 +260,11 @@ impl GuestView {
                     .text_color(c("foreground"))
                     .child(format!("{host} / {}", view.agent_name())),
             )
-            .children(aside.map(|(id, words)| div().id(id).debug_selector(move || id.into()).flex_none().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(words)))
+            .children(aside.map(|(id, words)| div().id(id).debug_selector(move || id.into()).min_w_0().truncate().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(words)))
             .children(role_chip)
-            .children(state_chip.map(|chip| div().id("guest-state").debug_selector(|| "guest-state".into()).flex_none().child(chip)))
-            .child(div().flex_1())
-            .child(chat)
-            .children(stop)
-            .child(leave)
+            .children(state_chip.map(|chip| div().id("guest-state").debug_selector(|| "guest-state".into()).flex_none().child(chip)));
+        let controls = div().flex().flex_none().items_center().gap(z(space::ROW)).child(chat).children(stop).child(leave);
+        shell::bar().id("guest-bar").debug_selector(|| "guest-bar".into()).child(words).child(controls)
     }
 
     /// The one line of dim words the bar keeps after the title: what the host just did to the role while the note shows, else the path.
@@ -319,7 +322,7 @@ impl GuestView {
             .text_color(c("dim"))
             .child(div().id("guest-info-lead").debug_selector(|| "guest-info-lead".into()).flex_1().min_w_0().truncate().child(lead))
             .child(div().id("guest-approves").debug_selector(|| "guest-approves".into()).flex_none().child(approval_caption(view)))
-            .child(div().flex_none().child(format!("Shared by {host}{ends}")))
+            .child(div().min_w_0().truncate().child(format!("Shared by {host}{ends}")))
             .into_any_element()
     }
 }
@@ -1134,6 +1137,19 @@ mod tests {
         let all = events(&host, cx);
         let sent = all.iter().position(|event| matches!(event, GuestViewEvent::Propose { .. })).expect("the send went out");
         assert_eq!(all[sent - 1], GuestViewEvent::Typing { joined: id, on: false }, "a send stops the ping first");
+    }
+
+    #[gpui::test]
+    fn a_narrow_pane_keeps_the_chat_stop_and_leave_buttons_in_the_bar(cx: &mut TestAppContext) {
+        let id = hold("sj-narrow", "live", json!({ "role": "editor", "can": ["propose", "stop", "chat"], "working": true }), vec![]);
+        let (_host, cx) = open(cx, &id);
+        cx.simulate_resize(gpui::size(px(240.0), px(600.0)));
+        draw(cx);
+        let bar = cx.debug_bounds("guest-bar").unwrap();
+        for button in ["guest-chat", "guest-stop", "guest-leave"] {
+            let at = cx.debug_bounds(button).unwrap_or_else(|| panic!("{button} is not drawn"));
+            assert!(at.left() >= bar.left() && at.right() <= bar.right(), "{button} at {at:?} is outside {bar:?}");
+        }
     }
 
     #[gpui::test]
