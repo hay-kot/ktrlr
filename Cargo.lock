@@ -5350,6 +5350,7 @@ dependencies = [
  "skrifa 0.44.0",
  "smallvec",
  "swash",
+ "syn 2.0.119",
  "tar",
  "tempfile",
  "tiny-skia",

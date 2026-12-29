@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod daemon_layers;
+
 // Its `files` takes one extension; the one here takes several.
 #[allow(dead_code)]
 mod source;
@@ -431,36 +433,6 @@ fn without_unit_tests(path: &Path) -> String {
     let Some(module) = text.find("\nmod tests {") else { return text };
     let attribute = text[..module].rfind("\n#[cfg(").filter(|at| text[*at..module].contains("test"));
     text[..attribute.unwrap_or(module)].to_owned()
-}
-
-/// Daemon modules of the controller core (`.hive/design-docs/ktrlr-architecture.md`, "Controller core").
-const CORE_MODULES: &[&str] =
-    &["drive.rs", "drive_comments.rs", "drive_tags.rs", "events.rs", "inbox.rs", "item_tags.rs", "kv.rs", "notifications.rs", "pins.rs", "tasks.rs", "terminals.rs", "machines/tasks.rs"];
-
-/// Core modules that still reach into the agent layer, and why. Pay these down when the file
-/// changes; the list may only shrink. The ops keep the boundary (`core/` imports nothing from `agent/`).
-const CORE_TO_AGENT: &[(&str, &str)] = &[
-    ("drive.rs", "checkout Drive paths resolve a session reference"),
-    ("events.rs", "the snapshot carries sessions and workspaces"),
-    ("item_tags.rs", "workspace and schedule tags check the workspace exists and publish its change"),
-    ("terminals.rs", "terminal.hc is addressed by session"),
-];
-
-#[test]
-fn daemon_core_modules_reach_the_agent_layer_only_where_listed() {
-    let src = root().join("crates/ktrlr-daemon/src");
-    let mut wrong = Vec::new();
-    for module in CORE_MODULES {
-        let text = without_unit_tests(&src.join(module));
-        let reaches = text.contains("agent_sessions::") || text.contains("agent_workspaces::");
-        let listed = CORE_TO_AGENT.iter().any(|(m, _)| m == module);
-        match (reaches, listed) {
-            (true, false) => wrong.push(format!("{module} now calls agent_sessions/agent_workspaces: keep core code off the agent layer")),
-            (false, true) => wrong.push(format!("{module} no longer reaches the agent layer: drop it from CORE_TO_AGENT")),
-            _ => {}
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Starts of a child process that bypass `ktrlr-spawn`. On macOS a child started outside its
