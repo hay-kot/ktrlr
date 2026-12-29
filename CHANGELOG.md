@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- [Backend only] An internal error in one call to the daemon no longer stops the daemon from answering every call after it.
+
 ## [0.1.363] - 2026-12-29
 
 ### Machines

@@ -118,7 +118,7 @@ mod watch_roots;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 use ktrlr_kernel::Timestamp;
@@ -568,10 +568,15 @@ impl Inner {
     /// The state lock, with the holder's name for the bench.
     fn state_for(&self, holder: impl Fn() -> String) -> meter::StateGuard<'_> {
         // Only a call that has to wait is marked as waiting, so a stop can tell it from one at work.
-        let state = self.state.try_lock().unwrap_or_else(|_| {
-            let _waited = spawn::meter::span("lock_wait", &holder);
-            server::waiting(|| lock(&self.state))
-        });
+        let state = match self.state.try_lock() {
+            Ok(state) => state,
+            // This error holds the lock: a second try would wait for it forever.
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                let _waited = spawn::meter::span("lock_wait", &holder);
+                server::waiting(|| lock(&self.state))
+            }
+        };
         meter::StateGuard::new(state, spawn::meter::span("lock_held", &holder))
     }
 
@@ -907,5 +912,35 @@ mod private_data_tests {
         }
         let wal: Vec<_> = std::fs::read_dir(data).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with("-wal")).collect();
         assert!(wal.iter().all(|e| e.metadata().unwrap().permissions().mode() & 0o077 == 0), "every -wal is private");
+    }
+}
+
+#[cfg(test)]
+mod state_lock_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::Daemon;
+
+    #[test]
+    fn a_panic_under_the_state_lock_leaves_the_lock_usable() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::open_for_test(dir.path());
+        let inner = Arc::clone(&daemon.inner);
+        let panicked = std::thread::spawn(move || {
+            let _state = inner.state();
+            panic!("under the lock");
+        });
+        assert!(panicked.join().is_err());
+        let (inner, (took, taken)) = (Arc::clone(&daemon.inner), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            drop(inner.state());
+            took.send(()).ok();
+        });
+        if taken.recv_timeout(Duration::from_secs(10)).is_err() {
+            // Its stop takes the lock too, and would hang the test run.
+            std::mem::forget(daemon);
+            panic!("the state lock stays closed after a panic");
+        }
     }
 }
