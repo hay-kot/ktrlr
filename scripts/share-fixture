@@ -10,7 +10,7 @@
 #
 # The seeded share has Mia Lund (the guest app) as Editor, Sam Ortiz as
 # Participant with a message waiting, and Alex Kim as Viewer, plus a few lines
-# of chat, and shares the documents of its made-up project and the tasks of its session. Drive the host with KTRLR_APP_HOME=<host home> target/debug/ktrlr do ...
+# of chat, and shares the documents of its made-up project, with comment threads on one, and the tasks of its session. Drive the host with KTRLR_APP_HOME=<host home> target/debug/ktrlr do ...
 # and the guest with its own home, then capture with scripts/capture
 # (KTRLR_CAPTURE_SLOT=host or guest picks the window). A second up reuses the
 # homes: it ends the share it made before and makes a new one.
@@ -20,6 +20,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 checkout=$(cd "$here/.." && pwd -P)
 id=$(printf %s "$checkout" | shasum | cut -c1-8)
 root=/var/tmp/ktrlr-$id-sf
+fixture=$root
 ktrl=$checkout/target/debug/ktrl
 host_home=/var/tmp/ktrlr-$id-ho/home
 guest_home=/var/tmp/ktrlr-$id-gu/home
@@ -188,7 +189,33 @@ seed() {
   on "$host_home" share chat "$share" "Thanks for joining. I'll keep the agent in plan mode for now." >/dev/null
   on "$root/sam/home" share joined_chat "$sam_joined" "Could it handle tabs in string literals too?" >/dev/null
   on "$root/sam/home" share propose "$sam_joined" "Also cover escaped quotes inside string literals, with a test." >/dev/null
+  threads "$share" "$sam_joined" "$session"
   echo "$share" >"$root/share"
+}
+
+# Comment threads on the tokenizer plan of share $1: one with the agent's answer, one resolved, one whose words are gone, one by Mia Lund and
+# one by the host. $2 is Sam Ortiz's joined share, $3 the session.
+threads() {
+  local share=$1 joined=$2 session=$3 doc=plans/2026-tokenizer.md mia document first done root
+  root=$(on "$host_home" drive projects | jq -r '.projects[] | select(.id | endswith("/drive/acme/api")) | .root')
+  document=$(on "$fixture/sam/home" share joined_documents "$joined" | jq -r '.documents[] | select(.name == "2026-tokenizer.md") | .id')
+  mia=$(on "$guest_home" share list | jq -r '[.joined[]? | select(.state == "live")] | max_by(.created_at) | .id')
+  on "$fixture/sam/home" share joined_document "$joined" "$document" >/dev/null
+  on "$guest_home" share joined_document "$mia" "$document" >/dev/null
+  as_sam() { on "$fixture/sam/home" share joined_thread "$joined" "$@" >/dev/null; }
+  as_sam start --document "$document" --quote "Read string literals with escapes" --text "Does this cover a quote inside a **raw** string? The old one stops there."
+  as_sam start --document "$document" --quote "an error can say where it is" --text "Line only, or the column too?"
+  on "$guest_home" share joined_thread "$mia" start --document "$document" --quote "Tabs in strings" --text "Tabs count as one column, right?" >/dev/null
+  on "$host_home" share comment "$share" "$doc" --quote "Keep the old tokenizer behind a flag." "Shout if you know anyone who still needs it." >/dev/null
+  on "$host_home" share comment "$share" "$doc" --quote "the old notes are in" "Do we still need these?" >/dev/null
+  ids() { on "$host_home" share threads "$share" "$doc" | jq -r --arg quote "$1" '.documents[].threads[] | select(.quote | contains($quote)) | .id'; }
+  first=$(ids "string literals") done=$(ids "say where")
+  env -u KTRLR_TOKEN KTRLR_SESSION="$session" KTRLR_AGENT=claude KTRLR_APP_HOME="$host_home" "$ktrl" share reply "$first" 'Not yet. I added a step for it and a test, `raw_string_keeps_quotes`.' >/dev/null
+  as_sam reply --thread "${first##*/}" --text "Great, thanks."
+  on "$host_home" share reply "$done" "Both. The column counts characters." >/dev/null
+  on "$host_home" share resolve "$done" >/dev/null
+  # The words of the last thread go, so it reads as outdated.
+  sed -i.bak 's/, and the old notes are in \[a file that is gone\](gone.md)//' "$root/$doc" && rm -f "$root/$doc.bak"
 }
 
 stop_pid() {
