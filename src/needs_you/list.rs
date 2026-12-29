@@ -233,7 +233,11 @@ fn request_kind(request: &str, tool: &Value) -> Kind {
     let words = match (input("command"), input("file_path").or_else(|| input("path"))) {
         (Some(command), _) => format!("Wants to run: {command}"),
         (None, Some(path)) => format!("Wants to use {name}: {path}"),
-        (None, None) => format!("Wants to use {name}"),
+        // The row has an Allow button, so it says what the call gets.
+        (None, None) => match tool["input"].as_object().filter(|input| !input.is_empty()) {
+            Some(_) => format!("Wants to use {name}: {}", tool["input"]),
+            None => format!("Wants to use {name}"),
+        },
     };
     Kind::Permission { request: request.to_owned(), words }
 }
@@ -304,6 +308,13 @@ mod tests {
         let unread = list(Vec::new(), blocked(), &OpenRequests::default(), &Shares::default());
         assert_eq!(keys(&unread), ["agent/s-1/claude"]);
         assert_eq!(unread.items[0].target, json!({ "session": "s-1", "agent": "claude" }));
+    }
+
+    #[test]
+    fn a_tool_with_no_command_or_path_shows_its_input() {
+        let words = |input: Value| list(Vec::new(), session(&[("claude", "conversation", "blocked")]), &requests("claude", &[tool("mcp__db__drop", "r1", input)]), &Shares::default()).items[0].words();
+        assert_eq!(words(json!({ "table": "users" })), r#"Wants to use mcp__db__drop: {"table":"users"}"#);
+        assert_eq!(words(json!({})), "Wants to use mcp__db__drop");
     }
 
     #[test]
