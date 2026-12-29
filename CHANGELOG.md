@@ -15,6 +15,12 @@
 
 - A code block in a task's description or comment has room around its text, as in a Drive document. Before, the language and the code touched its left edge.
 
+### Plugins
+
+#### Fixes
+
+- A code block in a plugin's Markdown has the same room around its text and the theme's code colors, as elsewhere in the app.
+
 ## [0.1.358] - 2026-12-29
 
 ### Drive
