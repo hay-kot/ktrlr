@@ -2742,12 +2742,33 @@ fn joined_key(id: &str) -> ConversationKey {
 }
 
 /// What the conversation view holds as the head of a joined conversation: the agent, and a live line while the host's agent works.
-fn joined_head(view: &crate::sharing::JoinedView) -> Value {
-    let mut head = json!({ "agent": view.agent_name(), "view": "conversation", "status": if view.working { "working" } else { "idle" } });
-    if view.working {
-        head["activity"] = json!("Working");
+/// The host says only whether its agent works, and an agent that waits for an answer works (`share::working`): an open ask among the
+/// rows is what says it waits, so a host older than the app reads the same. The words fit a guest who may answer and one who may not.
+fn joined_head(agent: String, working: bool, items: &[Value]) -> Value {
+    // An ask left over from an earlier turn (cut off) is no wait: only the rows after the last message of a person count.
+    let this_turn = items.iter().rev().take_while(|item| item["kind"] != "user");
+    let waits = working && this_turn.into_iter().any(|item| item["tool"]["status"] == "asking");
+    let (status, activity) = match (working, waits) {
+        (_, true) => ("blocked", Some("Waiting for an answer")),
+        (true, false) => ("working", Some("Working")),
+        (false, _) => ("idle", None),
+    };
+    let mut head = json!({ "agent": agent, "view": "conversation", "status": status });
+    if let Some(words) = activity {
+        head["activity"] = json!(words);
     }
     head
+}
+
+impl Conversation {
+    /// A joined conversation's head after a row moved: an ask that opens or gets its answer changes what the agent does.
+    fn follow_joined_asks(&mut self) {
+        let working = matches!(self.view["status"].as_str(), Some("working" | "blocked"));
+        let head = joined_head(self.view["agent"].as_str().unwrap_or_default().to_owned(), working, &self.items);
+        if head["status"] != self.view["status"] {
+            self.set_view(head);
+        }
+    }
 }
 
 impl Shared {
@@ -2767,7 +2788,8 @@ impl Shared {
             view.machine = machine.to_owned();
         }
         if let Some(conversation) = self.conversations.get_mut(&joined_key(&view.qualified_id())) {
-            conversation.set_view(joined_head(&view));
+            let head = joined_head(view.agent_name(), view.working, &conversation.items);
+            conversation.set_view(head);
         }
     }
 
@@ -2777,6 +2799,7 @@ impl Shared {
         if self.joined.row(&id, &data["row"]) == crate::sharing::joined::RowAction::Apply {
             if let Some(conversation) = self.conversations.get_mut(&joined_key(&id)) {
                 conversation.put(data["row"].clone());
+                conversation.follow_joined_asks();
             }
         }
     }
@@ -2788,12 +2811,13 @@ impl Shared {
         if view.machine.is_empty() {
             view.machine = id.split_once('/').map_or("local", |(machine, _)| machine).to_owned();
         }
-        let mut head = joined_head(&view);
+        let mut head = joined_head(view.agent_name(), view.working, &[]);
         head["items"] = rows;
         let mut conversation = Conversation::from_reply(head);
         for row in self.joined.rows_held(id, view.revision) {
             conversation.put(row);
         }
+        conversation.follow_joined_asks();
         self.conversations.insert(joined_key(id), conversation);
         self.conversation_heads += 1;
         self.joined.apply_read(id, stamp, &reply);

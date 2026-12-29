@@ -824,6 +824,34 @@ mod tests {
         sync(host, cx);
     }
 
+    /// t-vyyd89mt: the host says only that its agent works, so the guest's line said Working under an open ask. The open ask among the
+    /// rows says it waits, with words for a guest who may answer and one who may not; a host older than the app sends the same rows.
+    #[gpui::test]
+    fn the_live_line_says_the_agent_waits_for_an_answer_while_an_ask_is_open(cx: &mut TestAppContext) {
+        let head = |id: &str| {
+            let session = crate::sharing::joined::conversation_session(id);
+            daemon::with_conversation(&session, crate::sharing::joined::CONVERSATION_AGENT, |c| c.map(|c| (c.view["status"].clone(), c.view["activity"].clone()))).expect("held")
+        };
+        let answered = || json!({ "id": "run", "kind": "tool", "tool": { "name": "Bash", "input": { "command": "cargo test" }, "output": "ok", "status": "done" } });
+        let waits = (json!("blocked"), json!("Waiting for an answer"));
+        for role in [json!({ "role": "editor", "can": ["propose", "send", "stop"], "working": true }), json!({ "role": "viewer", "can": [], "working": true })] {
+            let id = hold("sj-waits", "live", role, vec![message("m1", "user", "run the tests"), asking("run")]);
+            let (host, cx) = open(cx, &id);
+            assert_eq!(head(&id), waits, "an Editor and a Viewer read the same words");
+            assert!(drawn(cx, "conversation-live"), "the line shows while the agent waits");
+
+            daemon::apply_joined_row_for_test("local", "sj-waits", answered());
+            sync(&host, cx);
+            assert_eq!(head(&id), (json!("working"), json!("Working")), "an answered ask leaves the agent working");
+            daemon::apply_joined_row_for_test("local", "sj-waits", asking("run-2"));
+            assert_eq!(head(&id), waits, "a new ask waits again");
+            daemon::apply_joined_row_for_test("local", "sj-waits", message("m2", "user", "go on"));
+            assert_eq!(head(&id), (json!("working"), json!("Working")), "an ask cut off in an earlier turn is no wait in the next");
+            news(&host, cx, "sj-waits", "live", json!({ "working": false }));
+            assert_eq!(head(&id), (json!("idle"), Value::Null), "an ask left over from a turn that ended is no wait");
+        }
+    }
+
     #[gpui::test]
     fn the_composer_takes_text_only_and_says_who_approves_before_the_agent_sees_it(cx: &mut TestAppContext) {
         let id = hold("sj-words", "live", json!({}), vec![message("m1", "user", "hi")]);
