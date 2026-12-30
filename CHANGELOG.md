@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- When you comment on a file in a diff while you are scrolled down in it, the comment box now comes into view, below the file's header and ready to type in. Before, it opened out of sight at the top of the file. Save or cancel takes you back to the line you were reading, unless you scrolled in the meantime. Comments on lines, replies and edits that open out of sight do the same. The comment button also shows a box you already started for that file, with your text in it.
+- When a file joins a diff above the one you are reading, the diff now stays at your line. Before, it could jump to the top of another file.
+
 ## [0.1.368] - 2026-12-30
 
 ### Sessions

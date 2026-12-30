@@ -105,6 +105,8 @@ To comment on a whole file, also a binary, deleted or renamed one, do one of the
 - Pick **Comment on file** in its **⋮** menu.
 - Press <kbd>Shift</kbd>+<kbd>c</kbd> for the file at the top.
 
+The box opens under the file's header, and the diff scrolls to it. Save or cancel takes you back to the line you were reading.
+
 ## Read an agent's review
 
 When an agent reviews a session's branch, the session's row in the sidebar gets a dot. Opening the Diff pane clears it.

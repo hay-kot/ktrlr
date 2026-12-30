@@ -58,6 +58,25 @@ impl Item {
         }
     }
 
+    /// The same item of the file at `file`, for a change list that puts the file at another index.
+    pub fn in_file(&self, file: usize) -> Item {
+        let mut item = self.clone();
+        match &mut item {
+            Item::Card(f, _)
+            | Item::Draft(f, _)
+            | Item::Composer(f)
+            | Item::Header(f)
+            | Item::Hunk(f, _)
+            | Item::Row(f, ..)
+            | Item::Pair(f, ..)
+            | Item::Note(f, _)
+            | Item::Expand(f, _)
+            | Item::Opened(f, ..)
+            | Item::Gap(f) => *f = file,
+        }
+        item
+    }
+
     /// Whether two items show the same line, so a switch between one column and two keeps the place.
     pub fn same_line(&self, other: &Item) -> bool {
         let shows = |item: &Item, f: usize, h: usize, r: usize| match *item {

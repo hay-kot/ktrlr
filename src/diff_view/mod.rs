@@ -47,6 +47,8 @@ pub const VIEW: &str = "diff";
 const RAIL: Spec = Spec { key: "diff.rail", side: side_width::Side::Left, default: Size::Px(shell::SIDEBAR), min: 180.0, max_share: 0.5 };
 const OVERVIEW_FACTS: Spec = Spec { key: "diff.overview_facts", side: side_width::Side::Right, default: Size::Px(260.0), min: 200.0, max_share: 0.45 };
 const HEADER: f32 = 32.0;
+/// What the walk's bar covers of the stream's bottom edge.
+const WALK_BAR_ROOM: f32 = 56.0;
 
 #[derive(Clone, Copy)]
 struct Nudge {
@@ -115,6 +117,33 @@ struct ShareMode {
 
 /// Why a share's Diff pane writes no review comment.
 const SHARED_REVIEW: &str = "Comments here are the share's: select rows to start one";
+
+/// A place in the stream that outlives a rebuild: its item, that item's file, and how far into the item the view starts.
+struct Place {
+    item: Item,
+    path: String,
+    offset: Pixels,
+}
+
+impl Place {
+    /// Where the place is in a stream of `items`. A line that left the stream gives its file's header.
+    fn find(&self, items: &[Item], files: &[ChangedFile]) -> Option<ListOffset> {
+        let file = files.iter().position(|f| f.path == self.path)?;
+        let item = self.item.in_file(file);
+        match items.iter().position(|i| i.same_line(&item)) {
+            Some(item_ix) => Some(ListOffset { item_ix, offset_in_item: self.offset }),
+            None => items.iter().position(|i| *i == Item::Header(file)).map(|item_ix| ListOffset { item_ix, offset_in_item: px(0.0) }),
+        }
+    }
+}
+
+/// An open comment box on its way into view. Heights are known only once the list laid the items out, so each step waits a
+/// frame, and the steps are counted so a box that cannot fit ends the wait.
+#[derive(Clone, Copy)]
+struct BoxReveal {
+    laid_out: bool,
+    steps_left: u8,
+}
 
 /// The one comment box that is open.
 struct Composer {
@@ -287,6 +316,11 @@ pub struct DiffView {
     /// The theme's syntax colors the spans were made with; a theme switch makes them again.
     syntax_colors: HashMap<String, Hsla>,
     composer: Option<Composer>,
+    box_reveal: Option<BoxReveal>,
+    /// Where the person read when the comment box opened. None once they moved the stream themselves.
+    return_to: Option<Place>,
+    /// Where the last frame drew the comment box's text and buttons.
+    composer_drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
     selection: Option<Selection>,
     /// Text the person dragged over in the code, to copy. Line comments use `selection`; the two never show together.
     text_selection: Option<TextSelection>,
@@ -431,6 +465,7 @@ impl DiffView {
             let visible = event.visible_range.clone();
             weak.update(cx, |this, cx| {
                 this.cursor = None;
+                this.leave_box();
                 // The person scrolled away while a card's file was read: the stream must not jump back to the card's row.
                 this.row_pending = None;
                 this.read_visible(visible, cx);
@@ -577,6 +612,9 @@ impl DiffView {
             thread_code: HashMap::new(),
             syntax_colors: crate::markdown::highlight::syntax_colors(),
             composer: None,
+            box_reveal: None,
+            return_to: None,
+            composer_drawn: Rc::default(),
             selection: None,
             text_selection: None,
             sending: false,
@@ -788,6 +826,7 @@ impl DiffView {
             return;
         }
         self.target = target.clone();
+        self.leave_box();
         // Rows of another comparison are not this one's.
         self.loaded.clear();
         self.spans.clear();
@@ -970,12 +1009,13 @@ impl DiffView {
         if let Some((share, guest)) = self.share.as_ref().and_then(|share| Some((share.threads.clone(), share.guest.clone()?))) {
             share.update(cx, |threads, cx| threads.set_diff_files(guest.paths(), cx));
         }
+        let anchor = self.reading_place();
         self.changes = Some(changes);
         self.asked.clear();
         // The list may have changed under the index.
         self.cursor = None;
         self.sync_pickers(cx);
-        self.rebuild(cx);
+        self.rebuild_at(anchor, cx);
         for window in windows {
             self.read_window(window, cx);
         }
@@ -1098,8 +1138,11 @@ impl DiffView {
     /// Makes the stream again and keeps the item at the top where it was: the same item when
     /// it is still there, else its file's header.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let top = self.list.logical_scroll_top();
-        let anchor = self.items.get(top.item_ix).map(|item| (item.clone(), self.path_of(item.file()).map(str::to_owned)));
+        self.rebuild_at(self.reading_place(), cx);
+    }
+
+    /// `rebuild` with the place to keep, for a caller that has replaced the change list the stream's items count in.
+    fn rebuild_at(&mut self, anchor: Option<Place>, cx: &mut Context<Self>) {
         let empty = HashMap::new();
         // A file viewed at its current version folds once, when the stream first sees it so (a mark read from the daemon).
         let newly: Vec<(String, String)> =
@@ -1132,13 +1175,7 @@ impl DiffView {
         if self.is_guest() {
             items.retain(|item| !matches!(item, Item::Expand(..)));
         }
-        let place = anchor.and_then(|(item, path)| {
-            let file = files.iter().position(|f| Some(&f.path) == path.as_ref())?;
-            match items.iter().position(|i| i.file() == file && i.same_line(&item)) {
-                Some(ix) => Some(ListOffset { item_ix: ix, offset_in_item: top.offset_in_item }),
-                None => items.iter().position(|i| *i == Item::Header(file)).map(|ix| ListOffset { item_ix: ix, offset_in_item: px(0.0) }),
-            }
-        });
+        let place = anchor.and_then(|place| place.find(&items, files));
         self.items = items;
         if let Some(sel) = self.text_selection.as_mut()
             && !sel.follow(&self.items)
@@ -1147,6 +1184,10 @@ impl DiffView {
         }
         self.longest_line = self.widest_row();
         self.list.reset(self.items.len());
+        // The reset dropped the heights a reveal measures the box by.
+        if let Some(reveal) = self.box_reveal.as_mut() {
+            reveal.laid_out = false;
+        }
         if let Some(place) = place {
             self.list.scroll_to(place);
         }
@@ -1262,10 +1303,8 @@ impl DiffView {
         if self.changes.as_ref().is_none_or(|c| c.unavailable.is_some() || c.files.is_empty()) {
             return true;
         }
-        // A file that was marked viewed elsewhere folds or hides, and its cards and boxes with it.
-        let card_shown = |id: &String| self.cards.iter().position(|c| &c.comment.id == id).is_some_and(|ix| self.items.iter().any(|item| matches!(item, Item::Card(_, card) if *card == ix)));
         match &composer.purpose {
-            Purpose::Lines { .. } | Purpose::File { .. } => self.overview || !self.items.iter().any(|item| matches!(item, Item::Composer(_))),
+            Purpose::Lines { .. } | Purpose::File { .. } if self.overview => true,
             Purpose::Reply { .. } if self.overview => self.composer_outdated(),
             // The Overview draws a draft's box on the card of an unplaced draft and in a thread that is unfolded.
             Purpose::Edit { id } if self.overview => self.drafts.iter().position(|c| &c.id == id).is_none_or(|ix| match &self.drafts[ix].parent {
@@ -1275,12 +1314,93 @@ impl DiffView {
                 }
                 None => !self.unplaced.contains(&ix),
             }),
-            Purpose::Reply { parent } => !card_shown(parent),
-            Purpose::Edit { id } => self.drafts.iter().position(|c| &c.id == id).is_none_or(|ix| match &self.drafts[ix].parent {
-                Some(parent) => !card_shown(parent),
-                None => !self.items.iter().any(|item| matches!(item, Item::Draft(_, draft) if *draft == ix)),
-            }),
+            // A file that was marked viewed elsewhere folds or hides, and its cards and boxes with it.
+            _ => self.composer_item().is_none(),
         }
+    }
+
+    /// The stream's item that draws the open comment box: the box itself, or the card it is in.
+    fn composer_item(&self) -> Option<usize> {
+        let card_of = |id: &String| {
+            let card = self.cards.iter().position(|c| &c.comment.id == id)?;
+            self.items.iter().position(|item| matches!(item, Item::Card(_, at) if *at == card))
+        };
+        match &self.composer.as_ref()?.purpose {
+            Purpose::Lines { .. } | Purpose::File { .. } => self.items.iter().position(|item| matches!(item, Item::Composer(_))),
+            Purpose::Reply { parent } => card_of(parent),
+            Purpose::Edit { id } => {
+                let draft = self.drafts.iter().position(|c| &c.id == id)?;
+                match &self.drafts[draft].parent {
+                    Some(parent) => card_of(parent),
+                    None => self.items.iter().position(|item| matches!(item, Item::Draft(_, at) if *at == draft)),
+                }
+            }
+        }
+    }
+
+    fn reading_place(&self) -> Option<Place> {
+        let top = self.list.logical_scroll_top();
+        let item = self.items.get(top.item_ix)?;
+        Some(Place { path: self.path_of(item.file())?.to_owned(), item: item.clone(), offset: top.offset_in_item })
+    }
+
+    fn show_box(&mut self, cx: &mut Context<Self>) {
+        self.box_reveal = Some(BoxReveal { laid_out: false, steps_left: 5 });
+        cx.notify();
+    }
+
+    /// The person moved the stream: the comment box does not pull it back, not to itself nor to where it was opened from.
+    fn leave_box(&mut self) {
+        self.box_reveal = None;
+        self.return_to = None;
+    }
+
+    /// Moves the stream as little as it takes to show the whole comment box between the sticky header and the bottom edge.
+    fn settle_box(&mut self, cx: &mut Context<Self>) {
+        // Under the Overview the stream is not laid out: the box comes into view when the diff is back.
+        let Some(mut reveal) = self.box_reveal.filter(|_| !self.overview) else { return };
+        let Some(ix) = self.composer_item() else {
+            self.box_reveal = None;
+            return;
+        };
+        if self.nudge.is_some() {
+            reveal.laid_out = false;
+        } else if !reveal.laid_out {
+            if ix < self.list.logical_scroll_top().item_ix {
+                self.put_at_top(self.lead_in(ix));
+            }
+            self.composer_drawn.set(None);
+            reveal.laid_out = true;
+        } else {
+            let viewport = self.list.viewport_bounds();
+            let (from, to) = (viewport.top() + z(HEADER), viewport.bottom() - if self.walk.is_some() { z(WALK_BAR_ROOM) } else { px(0.0) });
+            // A card can be taller than the pane, so there the box in it counts.
+            let drawn = if matches!(self.items[ix], Item::Composer(_)) { self.list.bounds_for_item(ix) } else { self.composer_drawn.get() };
+            let off = drawn.map(|b| if b.bottom() > to { (b.bottom() - to).min(b.top() - from) } else { (b.top() - from).min(px(0.0)) });
+            if reveal.steps_left == 0 || off.is_some_and(|off| off.abs() < px(1.0)) {
+                self.box_reveal = None;
+                return;
+            }
+            match off {
+                Some(off) => self.list.scroll_by(off),
+                None => self.put_at_top(self.lead_in(ix)),
+            }
+            reveal = BoxReveal { laid_out: false, steps_left: reveal.steps_left - 1 };
+        }
+        self.box_reveal = Some(reveal);
+        Self::draw_again(cx);
+    }
+
+    /// Asks for one more frame after the one being drawn. A `notify` during a draw is dropped, so it goes out after it.
+    fn draw_again(cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        cx.defer(move |cx| _ = view.update(cx, |_, cx| cx.notify()));
+    }
+
+    /// Where a view of item `ix` starts: up to three items before it, the rows it is about, but not above its file's header.
+    fn lead_in(&self, ix: usize) -> usize {
+        let header = Item::Header(self.items[ix].file());
+        self.items[..ix].iter().rposition(|i| *i == header).map_or(ix, |h| h.max(ix.saturating_sub(3)))
     }
 
     /// Whether what the open comment box points at is no longer in the diff or the reviews.
@@ -1474,6 +1594,7 @@ impl DiffView {
     /// Scrolls the stream to a file's header; an isolated stream shows that file instead.
     pub fn reveal(&mut self, file: usize, cx: &mut Context<Self>) {
         let Some(path) = self.path_of(file).map(str::to_owned) else { return };
+        self.leave_box();
         self.overview = false;
         self.overview_settled = true;
         if self.isolate.is_some() && self.isolate.as_deref() != Some(path.as_str()) {
@@ -1542,7 +1663,13 @@ impl DiffView {
         .detach();
     }
 
+    /// Takes the person to item `ix`, as a key or a click asked.
     fn scroll_to_item(&mut self, ix: usize) {
+        self.leave_box();
+        self.put_at_top(ix);
+    }
+
+    fn put_at_top(&mut self, ix: usize) {
         self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.0) });
         // The sticky header covers the top of the stream: a hunk lands just below it.
         self.nudge = (!matches!(self.items.get(ix), Some(Item::Header(_)))).then_some(Nudge { ix, laid_out: false });
@@ -1555,7 +1682,7 @@ impl DiffView {
         let Some(nudge) = self.nudge.as_mut() else { return };
         if !nudge.laid_out {
             nudge.laid_out = true;
-            cx.notify();
+            Self::draw_again(cx);
             return;
         }
         let ix = nudge.ix;
@@ -1862,14 +1989,23 @@ impl DiffView {
                 this.save_composer(window, cx);
             }
         });
+        // A box that replaces another keeps the first one's place: the stream may have moved to show that box.
+        self.return_to = self.return_to.take().or_else(|| self.reading_place());
         self.composer = Some(Composer { purpose, input, error: None, busy: false, _submit: submit });
         self.rebuild(cx);
+        self.show_box(cx);
     }
 
     fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer = None;
         self.selection = None;
+        let back = self.return_to.take();
+        self.leave_box();
         self.rebuild(cx);
+        if let Some(back) = back.and_then(|place| place.find(&self.items, self.files())) {
+            self.nudge = None;
+            self.list.scroll_to(back);
+        }
         self.focus.focus(window, cx);
     }
 
@@ -1943,6 +2079,10 @@ impl DiffView {
                             Some(composer) => {
                                 composer.busy = false;
                                 composer.error = Some(e);
+                                // A script's save left the box where it was, perhaps out of sight.
+                                if this.return_to.is_some() {
+                                    this.show_box(cx);
+                                }
                             }
                             None => this.review_error = Some(format!("Couldn't save your comment: {e}")),
                         }
@@ -2012,12 +2152,13 @@ impl DiffView {
         let version = self.loaded.get(path).filter(|d| d.state == "text" && !d.version.is_empty()).map(|d| d.version.clone()).ok_or_else(|| format!("{path} is not read yet"))?;
         let (start, end) = (start.min(end), start.max(end));
         self.selection = Some(Selection { path: path.to_owned(), side, anchor: start, head: end, dragging: false });
+        self.folded.remove(path);
         self.open_composer(Purpose::Lines { path: path.to_owned(), side, start, end, version }, "", window, cx);
         Ok(())
     }
 
     /// Opens a box for a comment on a whole file. A file comment has no rows, so a binary file or one not read yet takes one
-    /// too; a folded file opens so the box shows under its header.
+    /// too; a folded file opens so the box shows under its header. A box already open for the file shows again with its words.
     fn open_file_note(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         if self.share.is_some() {
             return Err(SHARED_REVIEW.into());
@@ -2028,6 +2169,15 @@ impl DiffView {
         let version = self.loaded.get(path).map(|d| d.version.clone()).unwrap_or_default();
         self.folded.remove(path);
         self.file_menu = None;
+        if let Some(input) = self.composer.as_ref().filter(|c| matches!(&c.purpose, Purpose::File { path: open, .. } if open == path)).map(|c| c.input.clone()) {
+            if self.return_to.is_none() {
+                self.return_to = self.reading_place();
+            }
+            self.rebuild(cx);
+            input.update(cx, |state, cx| state.focus(window, cx));
+            self.show_box(cx);
+            return Ok(());
+        }
         self.open_composer(Purpose::File { path: path.to_owned(), version }, "", window, cx);
         Ok(())
     }
@@ -2104,6 +2254,8 @@ impl DiffView {
     fn submit_text(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         if let (Some(text), Some(composer)) = (args["text"].as_str(), self.composer.as_ref()) {
             composer.input.update(cx, |state, cx| state.set_value(text.to_owned(), window, cx));
+            // The person may be reading elsewhere: a comment that saves at once must not move the stream.
+            self.box_reveal = None;
             self.save_composer(window, cx);
         }
         Ok(())
@@ -2115,6 +2267,8 @@ impl DiffView {
         if self.composer.as_ref().is_some_and(|c| !c.busy && !c.input.read(cx).value().trim().is_empty()) {
             self.save_composer(window, cx);
         }
+        // The open box closes when its save ends, and the rows must not move under the drag then.
+        self.leave_box();
         self.text_selection = None;
         self.selection = Some(Selection { path: path.to_owned(), side: coord.0, anchor: coord.1, head: coord.1, dragging: true });
         cx.notify();
@@ -2415,10 +2569,8 @@ impl DiffView {
         self.overview = false;
         self.overview_settled = true;
         if let Some(at) = self.items.iter().position(|i| matches!(i, Item::Draft(_, d) if *d == ix)) {
-            let file = self.items[at].file();
-            self.cursor = Some(file);
-            let first = self.items[..at].iter().rposition(|i| *i == Item::Header(file)).map_or(at, |h| h.max(at.saturating_sub(3)));
-            self.scroll_to_item(first);
+            self.cursor = Some(self.items[at].file());
+            self.scroll_to_item(self.lead_in(at));
         }
         cx.notify();
     }
@@ -2589,10 +2741,13 @@ impl DiffView {
         let Some(composer) = &self.composer else { return div().into_any_element() };
         let reply = matches!(composer.purpose, Purpose::Reply { .. });
         let keys = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
+        let drawn = self.composer_drawn.clone();
         div()
+            .relative()
             .flex()
             .flex_col()
             .gap(z(8.0))
+            .child(canvas(move |bounds, _, _| drawn.set(Some(bounds)), |_, _, _, _| {}).absolute().size_full())
             // The text area takes focus on mouse-down, and then the press bubbles to the diff body,
             // which takes it back for its keys: the box must keep the press to itself.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2600,6 +2755,7 @@ impl DiffView {
             .when_some(composer.error.clone(), |d, e| d.child(div().text_size(z(tokens::text::BODY)).text_color(ui::danger()).child(e)))
             .child(
                 div()
+                    .debug_selector(|| "diff-composer-actions".into())
                     .flex()
                     .justify_end()
                     .gap(z(8.0))
@@ -3811,6 +3967,7 @@ impl Render for DiffView {
         let _view = crate::bench::view("diff", cx);
         self.sync_thread_rows(cx);
         self.settle_nudge(cx);
+        self.settle_box(cx);
         self.sync_wrap();
         if !self.wrap_drawn {
             self.hscroll = self.hscroll.min(self.max_hscroll(window));
@@ -3970,6 +4127,8 @@ mod tests {
         seen_calls: Arc<Mutex<u32>>,
         /// The target and write of each `review.comment` call.
         comments: Arc<Mutex<Vec<(Target, CommentWrite)>>>,
+        /// `review.comment` fails with this.
+        comment_error: Option<String>,
         uncommented: Arc<Mutex<Vec<String>>>,
         sends: Arc<Mutex<Vec<SendRequest>>>,
         /// `review.send` fails with this instead of typing the text.
@@ -4101,6 +4260,9 @@ mod tests {
         }
         fn comment(&self, _: &str, target: &Target, write: CommentWrite) -> Result<ReviewState, String> {
             self.comments.lock().unwrap().push((target.clone(), write.clone()));
+            if let Some(error) = &self.comment_error {
+                return Err(error.clone());
+            }
             let mut state = self.reviews.lock().unwrap();
             let draft = state.draft.get_or_insert_with(|| super::data::Review { id: "rv-d".into(), ..Default::default() });
             let id = format!("rc-d{}", draft.comments.len() + 1);
@@ -5382,6 +5544,351 @@ mod tests {
             spare.comments.lock().unwrap()[0].1,
             CommentWrite::New { kind: CommentKind::File, path: Some("src/f0000.rs".into()), start: None, end: None, version: Some("v1".into()), text: "split this file".into() }
         );
+    }
+
+    fn rows_to(last: u32) -> Vec<Row> {
+        (1..=last).map(|n| Row { kind: RowKind::Addition, old_line: 0, new_line: n, text: format!("line {n}") }).collect()
+    }
+
+    /// Files of 300 rows each, with the stream at row 200 of the first one.
+    fn open_far_down(cx: &mut TestAppContext, files: usize) -> (Entity<DiffView>, &mut VisualTestContext, Fake) {
+        let fake = Fake { changes: changed(files), rows: rows_to(300), ..Fake::default() };
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        scroll_to_row(&view, cx, 200);
+        (view, cx, spare)
+    }
+
+    /// As `open_far_down`, with an agent comment on the second file for a walk.
+    fn open_far_down_with_a_card(cx: &mut TestAppContext) -> (Entity<DiffView>, &mut VisualTestContext) {
+        let fake = Fake { changes: changed(2), rows: rows_to(300), reviews: Arc::new(Mutex::new(a_tall_card_far_down(1))), ..Fake::default() };
+        let (view, cx) = open(cx, fake);
+        view.update(cx, |v, cx| v.set_overview(false, cx));
+        cx.run_until_parked();
+        scroll_to_row(&view, cx, 200);
+        (view, cx)
+    }
+
+    /// The last line of the first file that shows whole, from line 200 on.
+    fn last_row_in_view(view: &Entity<DiffView>, cx: &mut VisualTestContext) -> u32 {
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let bottom = v.list.viewport_bounds().bottom();
+            (200..300).take_while(|&line| v.list.bounds_for_item(v.row_item(0, (Side::Additions, line)).unwrap()).is_some_and(|b| b.bottom() <= bottom)).last().unwrap()
+        })
+    }
+
+    fn scroll_to_row(view: &Entity<DiffView>, cx: &mut VisualTestContext, line: u32) {
+        view.update(cx, |v, cx| {
+            let item_ix = v.row_item(0, (Side::Additions, line)).expect("the row is in the stream");
+            v.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: px(5.0) });
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    /// The item at the top of the stream and how far into it the view starts.
+    fn reading(view: &Entity<DiffView>, cx: &mut VisualTestContext) -> (Item, Pixels) {
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let top = v.list.logical_scroll_top();
+            (v.items[top.item_ix].clone(), top.offset_in_item)
+        })
+    }
+
+    #[track_caller]
+    fn assert_box_ready(view: &Entity<DiffView>, cx: &mut VisualTestContext) {
+        let input = cx.debug_bounds("diff-composer-input").expect("the comment box is drawn");
+        let save = cx.debug_bounds("diff-composer-actions").expect("its buttons are drawn");
+        view.update_in(cx, |v, window, cx| {
+            let viewport = v.list.viewport_bounds();
+            assert!(input.top() >= viewport.top() + crate::settings::z(super::HEADER), "the box is below the sticky header: {input:?} in {viewport:?}");
+            assert!(save.bottom() <= viewport.bottom(), "the whole box shows: {save:?} in {viewport:?}");
+            assert!(v.typing(window, cx), "the box has the keyboard");
+        });
+    }
+
+    #[gpui::test]
+    fn the_sticky_headers_comment_button_brings_the_box_into_view_and_cancel_goes_back(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_far_down(cx, 2);
+        let before = reading(&view, cx);
+        assert_eq!(before, (Item::Row(0, 0, 199), px(5.0)));
+        click(cx, "diff-sticky-comment-0");
+        assert_box_ready(&view, cx);
+        assert!(view.update_in(cx, |v, window, cx| v.escape_typing(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(reading(&view, cx), before, "Esc goes back to the line");
+        act(&view, cx, "diff.note", json!({}));
+        assert_box_ready(&view, cx);
+        view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+        cx.run_until_parked();
+        assert_eq!(reading(&view, cx), before, "Cancel goes back to the line");
+    }
+
+    #[gpui::test]
+    fn saving_a_file_comment_goes_back_to_the_line(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_far_down(cx, 2);
+        let before = reading(&view, cx);
+        click(cx, "diff-sticky-comment-0");
+        type_into_composer(&view, cx, "split this file");
+        save_composer(&view, cx);
+        assert_eq!(spare.comments.lock().unwrap().len(), 1);
+        cx.read(|cx| assert!(view.read(cx).composer.is_none() && view.read(cx).items.contains(&Item::Draft(0, 0))));
+        assert_eq!(reading(&view, cx), before);
+    }
+
+    #[gpui::test]
+    fn a_scroll_of_the_persons_own_while_the_box_is_open_stays(cx: &mut TestAppContext) {
+        let (view, cx) = open_far_down_with_a_card(cx);
+        click(cx, "diff-sticky-comment-0");
+        scroll_over(cx, "diff-composer-input", point(px(0.0), px(-700.0)));
+        let there = reading(&view, cx);
+        view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+        cx.run_until_parked();
+        assert_eq!(reading(&view, cx), there, "a wheel");
+
+        scroll_to_row(&view, cx, 200);
+        act(&view, cx, "diff.note", json!({}));
+        act(&view, cx, "diff.next_file", json!({}));
+        let there = reading(&view, cx);
+        assert_eq!(there.0, Item::Header(1));
+        view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+        cx.run_until_parked();
+        assert_eq!(reading(&view, cx), there, "a step to another file");
+
+        act(&view, cx, "diff.walk", json!({}));
+        for step in ["hunk", "match", "comment", "drag"] {
+            scroll_to_row(&view, cx, 200);
+            let before = reading(&view, cx);
+            act(&view, cx, "diff.note", json!({ "path": "src/f0000.rs" }));
+            assert_box_ready(&view, cx);
+            view.update_in(cx, |v, window, cx| match step {
+                "hunk" => {
+                    v.step_hunk(1, cx);
+                    v.step_hunk(1, cx);
+                }
+                "match" => v.set_query("line 250".into(), cx),
+                "comment" => v.step_walk(1, cx),
+                _ => v.drag_start("src/f0000.rs", (Side::Additions, 5), window, cx),
+            });
+            cx.run_until_parked();
+            let there = reading(&view, cx);
+            assert_ne!(there, before, "{step}");
+            view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+            cx.run_until_parked();
+            assert_eq!(reading(&view, cx), there, "{step}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_box_that_replaces_another_still_returns_to_the_line(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_far_down(cx, 2);
+        let before = reading(&view, cx);
+        for end in ["cancel", "save"] {
+            click(cx, "diff-sticky-comment-0");
+            assert_box_ready(&view, cx);
+            act(&view, cx, "diff.comment", json!({ "path": "src/f0000.rs", "line": 10 }));
+            assert_box_ready(&view, cx);
+            if end == "save" {
+                type_into_composer(&view, cx, "rename this");
+                save_composer(&view, cx);
+            } else {
+                view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+                cx.run_until_parked();
+            }
+            assert_eq!(reading(&view, cx), before, "{end}");
+        }
+    }
+
+    /// The change list as it is once the agent adds a file that sorts before the others.
+    fn read_with_an_earlier_file(view: &Entity<DiffView>, cx: &mut VisualTestContext, files: usize) {
+        view.update(cx, |v, cx| {
+            let mut next = changed(files);
+            next.files.insert(0, ChangedFile { path: "src/a_new.rs".into(), status: "added".into(), ..ChangedFile::default() });
+            let read = v.read;
+            v.changes_read(read, Ok(next), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_earlier_file_that_joins_the_diff_leaves_the_person_at_their_line(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_far_down(cx, 2);
+        read_with_an_earlier_file(&view, cx, 2);
+        assert_eq!(reading(&view, cx), (Item::Row(1, 0, 199), px(5.0)), "with no box open");
+    }
+
+    #[gpui::test]
+    fn cancel_finds_the_line_after_an_earlier_file_joins_the_diff(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_far_down(cx, 2);
+        click(cx, "diff-sticky-comment-0");
+        assert_box_ready(&view, cx);
+        read_with_an_earlier_file(&view, cx, 2);
+        view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+        cx.run_until_parked();
+        assert_eq!(reading(&view, cx), (Item::Row(1, 0, 199), px(5.0)));
+    }
+
+    #[gpui::test]
+    fn a_read_between_the_frames_of_a_reveal_does_not_move_a_box_in_view(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_far_down(cx, 2);
+        let before = reading(&view, cx);
+        view.update_in(cx, |v, window, cx| {
+            v.act("diff.comment", &json!({ "path": "src/f0000.rs", "line": 205 }), window, cx).unwrap();
+            v.settle_box(cx);
+            v.rebuild(cx);
+        });
+        cx.run_until_parked();
+        assert_box_ready(&view, cx);
+        assert_eq!(reading(&view, cx), before);
+    }
+
+    #[gpui::test]
+    fn a_scripts_comment_that_fails_to_save_brings_its_box_into_view(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), rows: rows_to(300), comment_error: Some("the store is busy".into()), ..Fake::default() };
+        let (view, cx) = open(cx, fake);
+        scroll_to_row(&view, cx, 200);
+        let before = reading(&view, cx);
+        act(&view, cx, "diff.note", json!({ "text": "from a script" }));
+        cx.read(|cx| assert_eq!(view.read(cx).composer.as_ref().and_then(|c| c.error.as_deref()), Some("the store is busy")));
+        assert_box_ready(&view, cx);
+        view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+        cx.run_until_parked();
+        assert_eq!(reading(&view, cx), before);
+    }
+
+    #[gpui::test]
+    fn a_box_opened_during_a_walk_stays_clear_of_the_walks_bar(cx: &mut TestAppContext) {
+        let (view, cx) = open_far_down_with_a_card(cx);
+        act(&view, cx, "diff.walk", json!({}));
+        scroll_to_row(&view, cx, 200);
+        let line = last_row_in_view(&view, cx);
+        act(&view, cx, "diff.comment", json!({ "path": "src/f0000.rs", "line": line }));
+        assert_box_ready(&view, cx);
+        let bar = cx.debug_bounds("diff-walk-bar").expect("the walk's bar is drawn");
+        let save = cx.debug_bounds("diff-composer-actions").unwrap();
+        assert!(save.bottom() <= bar.top(), "{save:?} over {bar:?}");
+    }
+
+    #[gpui::test]
+    fn the_button_shows_the_open_box_again_and_keeps_its_draft(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_far_down(cx, 2);
+        click(cx, "diff-sticky-comment-0");
+        type_into_composer(&view, cx, "half a thought");
+        scroll_over(cx, "diff-composer-input", point(px(0.0), px(-2_000.0)));
+        let before = reading(&view, cx);
+        click(cx, "diff-sticky-comment-0");
+        assert_box_ready(&view, cx);
+        cx.read(|cx| assert_eq!(view.read(cx).composer.as_ref().unwrap().input.read(cx).value().to_string(), "half a thought"));
+        view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+        cx.run_until_parked();
+        assert_eq!(reading(&view, cx), before);
+    }
+
+    #[gpui::test]
+    fn a_box_in_view_opens_without_moving_the_stream(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_far_down(cx, 2);
+        view.update(cx, |v, cx| v.reveal(0, cx));
+        cx.run_until_parked();
+        let before = reading(&view, cx);
+        click(cx, "diff-sticky-comment-0");
+        assert_box_ready(&view, cx);
+        assert_eq!(reading(&view, cx), before);
+        scroll_to_row(&view, cx, 200);
+        let before = reading(&view, cx);
+        act(&view, cx, "diff.comment", json!({ "path": "src/f0000.rs", "line": 205 }));
+        assert_box_ready(&view, cx);
+        assert_eq!(reading(&view, cx), before);
+    }
+
+    #[gpui::test]
+    fn a_file_box_comes_into_view_split_folded_binary_and_unread(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_far_down(cx, 3);
+        act(&view, cx, "diff.split", json!({}));
+        let before = reading(&view, cx);
+        assert!(matches!(before.0, Item::Pair(..)));
+        click(cx, "diff-sticky-comment-0");
+        assert_box_ready(&view, cx);
+        view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+        cx.run_until_parked();
+        assert_eq!(reading(&view, cx), before, "split");
+
+        for state in ["folded", "binary", "unread"] {
+            view.update(cx, |v, cx| {
+                let path = "src/f0002.rs".to_owned();
+                match state {
+                    "folded" => _ = v.folded.insert(path),
+                    "binary" => v.loaded.get_mut(&path).unwrap().state = "binary".into(),
+                    _ => _ = v.loaded.remove(&path),
+                }
+                v.rebuild(cx);
+            });
+            cx.run_until_parked();
+            act(&view, cx, "diff.note", json!({ "path": "src/f0002.rs" }));
+            assert_box_ready(&view, cx);
+            cx.read(|cx| assert!(!view.read(cx).folded.contains("src/f0002.rs"), "{state}"));
+            view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+            cx.run_until_parked();
+            assert_eq!(reading(&view, cx), before, "{state}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_box_on_lines_comes_into_view_from_both_directions(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_far_down(cx, 2);
+        let before = reading(&view, cx);
+        for line in [10, 290] {
+            act(&view, cx, "diff.comment", json!({ "path": "src/f0000.rs", "line": line }));
+            assert_box_ready(&view, cx);
+            view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+            cx.run_until_parked();
+            assert_eq!(reading(&view, cx), before, "line {line}");
+        }
+        // The last row on screen has no room under it for the box.
+        let last = last_row_in_view(&view, cx);
+        act(&view, cx, "diff.comment", json!({ "path": "src/f0000.rs", "line": last }));
+        assert_box_ready(&view, cx);
+        view.update(cx, |v, cx| {
+            v.folded.insert("src/f0001.rs".into());
+            v.rebuild(cx);
+        });
+        act(&view, cx, "diff.comment", json!({ "path": "src/f0001.rs", "line": 150 }));
+        assert_box_ready(&view, cx);
+    }
+
+    #[gpui::test]
+    fn editing_a_draft_and_replying_under_a_tall_card_bring_the_box_into_view(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(40), reviews: Arc::new(Mutex::new(a_tall_card_far_down(30))), ..Fake::default() };
+        let (view, cx) = open(cx, fake);
+        view.update(cx, |v, cx| v.set_overview(false, cx));
+        cx.run_until_parked();
+        act(&view, cx, "diff.reply", json!({ "comment": "rc-1" }));
+        assert_box_ready(&view, cx);
+        view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+        cx.run_until_parked();
+
+        act(&view, cx, "diff.note", json!({ "path": "src/f0035.rs", "text": "rename this" }));
+        let id = cx.read(|cx| view.read(cx).drafts.iter().find(|c| c.text == "rename this").unwrap().id.clone());
+        let before = reading(&view, cx);
+        view.update_in(cx, |v, window, cx| v.edit_draft(&id, window, cx)).unwrap();
+        cx.run_until_parked();
+        assert_box_ready(&view, cx);
+        view.update_in(cx, |v, window, cx| v.close_composer(window, cx));
+        cx.run_until_parked();
+        assert_eq!(reading(&view, cx), before);
+    }
+
+    /// An agent's `diff.note` with `text` saves at once: the person reading the diff sees nothing move.
+    #[gpui::test]
+    fn a_comment_saved_from_a_script_does_not_move_the_stream(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_far_down(cx, 2);
+        let before = reading(&view, cx);
+        view.update_in(cx, |v, window, cx| v.act("diff.note", &json!({ "text": "from a script" }), window, cx)).unwrap();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(reading(&view, cx), before, "also while the save runs");
+        cx.run_until_parked();
+        assert_eq!(spare.comments.lock().unwrap().len(), 1);
+        assert_eq!(reading(&view, cx), before);
     }
 
     /// A binary file has no text diff and so no version; a folded one is not read. Both still take a file comment.
