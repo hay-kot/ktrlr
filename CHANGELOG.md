@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Improvements
+
+- The selected row in the sidebar, Drive, the Inbox, Tasks, diffs, Settings and the list of past conversations is now one pale row in a tint of your theme's `focus` colour: yellow in Hive, blue in Paper. The bar on its left and the coloured text are gone. In the session tree only the open tab's row is filled, and its session's row only when the tab's row is hidden. Themes can set the new `row_selected` and `row_cursor` colours. In Hive Light the small amber marks on rows, such as the unread dot and the in-progress icon, are darker so they show on it.
+
 ## [0.1.367] - 2026-12-30
 
 ### Sessions

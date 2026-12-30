@@ -340,6 +340,8 @@ impl AppWindow {
         if let Some(shown) = self.shown_empty_session() {
             for s in &mut sessions {
                 s.active = s.id == shown;
+                // The space behind it keeps its focused pane, which is not on screen.
+                s.terminals.iter_mut().for_each(|t| t.focused = false);
             }
         }
         sessions
@@ -1170,7 +1172,7 @@ impl AppWindow {
             Some(slot) => self.pin_reorder(el, slot, row, cx),
             None => el,
         };
-        el.when(cursor, ui::keyboard_focus).into_any_element()
+        el.when(cursor && !row.active, ui::keyboard_focus).into_any_element()
     }
 
     /// What a session or terminal row shares with its tab (ui-design skill,
@@ -1842,8 +1844,7 @@ impl AppWindow {
         tree_shape(el, row.depth.saturating_sub(1))
             .pl(z(tree::SESSIONS.indent(row.depth.saturating_sub(1)) + SESSION_LEAD))
             .text_color(if dim { c("muted") } else { c("foreground") })
-            .hover(|s| s.bg(c("row_step")))
-            .when(row.active, ui::quiet_selection)
+            .map(|d| if row.active { ui::quiet_selection(d) } else { d.hover(|s| s.bg(c("row_step"))) })
             .when_some(offline.clone(), |d, why| d.tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .child(self.row_label(row, false, place, cx))
             .when_some(row.machine.clone(), |d, machine| d.child(machine_label(machine)))
@@ -1936,10 +1937,7 @@ impl AppWindow {
     /// program's icon, a shell as `>_`, and the agent's status on the right.
     fn terminal_row(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let closes = self.has_menu(&row.id);
-        terminal_row_body(el, row, self.row_label(row, true, place, cx), closes)
-            .text_color(if row.active { c("foreground") } else { c("muted") })
-            .hover(|s| s.bg(c("row_step")))
-            .when(row.active, ui::quiet_selection)
+        terminal_row_body(el, row, self.row_label(row, true, place, cx), closes).text_color(c("muted")).map(|d| if row.active { ui::quiet_selection(d) } else { d.hover(|s| s.bg(c("row_step"))) })
     }
 
     /// A session on the rail: its first letter, ringed in its status color.
@@ -2179,7 +2177,8 @@ fn review_dot(row: &Row) -> Stateful<Div> {
         .flex_none()
         .size(z(8.0))
         .rounded_full()
-        .when(unseen, |d| d.bg(c("accent")).tooltip(|_, cx| cx.new(|_| Tip("New review".into())).into()))
+        // Not `accent`: Hive Light's amber dot fades into the yellow of a selected row.
+        .when(unseen, |d| d.bg(c("accent_text")).tooltip(|_, cx| cx.new(|_| Tip("New review".into())).into()))
 }
 
 fn glyph(data: &'static [u8], size: f32, color: Hsla) -> Svg {

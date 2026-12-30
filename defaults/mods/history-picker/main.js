@@ -7,6 +7,9 @@ const TEXT = shell().text;
 const RADIUS = shell().radius;
 const FADE = shell().fade;
 const ROW = 40;
+// The rows run to the popup's edges; the search box sits EDGE in from them.
+const EDGE = 5;
+const INSET = 14;
 const GROUP_HEIGHT = 28;
 const FOOTER = 26;
 const LIST_MAX = 480;
@@ -159,11 +162,11 @@ export default class HistoryPicker extends View {
 
   row(t, row, index, now, cx) {
     const parts = detailParts(row, props().folder);
-    return h_flex().id(`history-${row.id}`).relative().h(ROW).px(9).gap(10).rounded(RADIUS.control).items_center().flex_none()
+    return h_flex().id(`history-${row.id}`).h(ROW).px(INSET).gap(10).items_center().flex_none()
       .text_color(t.foreground)
-      .when(index === this.at, (el) => el.bg(t.selected)
-        .child(div().absolute().left(0).top(8).bottom(8).w(2).rounded(2).bg(t.accent)))
-      .when(index !== this.at, (el) => el.hover((s) => s.bg(t.hover)))
+      // ui::quiet_selection, as every list: one tint, and the pointer does not replace it.
+      .when(index === this.at, (el) => el.bg(t.row_selected))
+      .when(index !== this.at, (el) => el.hover((s) => s.bg(t.row_step)))
       .on_click((_e, cx) => this.pick(row, cx))
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(div().truncate().text_size(TEXT.body).line_height("16px").child(row.title || row.id))
@@ -179,14 +182,14 @@ export default class HistoryPicker extends View {
   // Rows of the shape a conversation takes, so the popup opens at its usual height and does not jump when they come.
   skeleton(t, i) {
     const bar = (w, h) => div().h(h).w(`${w}%`).rounded(RADIUS.sm).bg(t.chip);
-    return h_flex().id(`history-skeleton-${i}`).h(ROW).px(9).gap(10).items_center().flex_none().opacity(FADE.inactive)
+    return h_flex().id(`history-skeleton-${i}`).h(ROW).px(INSET).gap(10).items_center().flex_none().opacity(FADE.inactive)
       .child(v_flex().flex_1().min_w(0).gap(5).child(bar(SKELETON_WIDTHS[i % SKELETON_WIDTHS.length], 9)).child(bar(28, 7)))
       .child(div().h(7).w(30).rounded(RADIUS.sm).bg(t.chip));
   }
 
   loading(t) {
     return [
-      h_flex().id("history-loading").h(GROUP_HEIGHT).px(9).gap(6).items_center().flex_none().text_size(TEXT.detail).text_color(t.muted)
+      h_flex().id("history-loading").h(GROUP_HEIGHT).px(INSET).gap(6).items_center().flex_none().text_size(TEXT.detail).text_color(t.muted)
         .child(this.spinner(t, "history-loading-spinner")).child("Reading conversations…"),
       ...Array.from({ length: SKELETON_ROWS - 1 }, (_, i) => this.skeleton(t, i)),
     ];
@@ -194,7 +197,7 @@ export default class HistoryPicker extends View {
 
   // The first read failed: say so at a row's place, with the full error on hover and a way to ask again.
   failure(t) {
-    return h_flex().id("history-error").h(ROW).px(9).gap(8).items_center().flex_none().text_size(TEXT.body).text_color(t.dim)
+    return h_flex().id("history-error").h(ROW).px(INSET).gap(8).items_center().flex_none().text_size(TEXT.body).text_color(t.dim)
       .tooltip(this.failed)
       .child(svg(icon("alert")).size(12).flex_none().text_color(t.danger))
       .child(div().flex_1().min_w(0).truncate().child("Couldn't read the conversations"))
@@ -203,7 +206,7 @@ export default class HistoryPicker extends View {
   }
 
   heading(t, label) {
-    return div().id(`history-group-${label}`).h(GROUP_HEIGHT).px(9).pb(5).flex_none().flex().items_end()
+    return div().id(`history-group-${label}`).h(GROUP_HEIGHT).px(INSET).pb(5).flex_none().flex().items_end()
       .text_size(TEXT.detail).font_semibold().text_color(t.muted).child(label);
   }
 
@@ -213,7 +216,7 @@ export default class HistoryPicker extends View {
     const glyph = props().icon
       ? (props().tint ? svg(props().icon).size(14).text_color(t.foreground) : image(props().icon).size(14))
       : null;
-    return h_flex().id("history-header").h(28).px(9).gap(8).items_center().flex_none()
+    return h_flex().id("history-header").h(28).px(INSET).gap(8).items_center().flex_none()
       .when(Boolean(glyph), (el) => el.child(glyph))
       .child(div().text_size(TEXT.field).font_semibold().text_color(t.foreground).child(`${name ?? agent} conversations`))
       .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.body).text_color(t.dim).child(where)));
@@ -226,7 +229,7 @@ export default class HistoryPicker extends View {
   }
 
   footer(t, strip) {
-    return h_flex().id(strip ? "history-strip" : "history-footer").h(FOOTER).px(9).gap(12).items_center().flex_none().border_t_1().border_color(t.border)
+    return h_flex().id(strip ? "history-strip" : "history-footer").h(FOOTER).px(INSET).gap(12).items_center().flex_none().border_t_1().border_color(t.border)
       .text_size(TEXT.caption).text_color(t.dim)
       .when(Boolean(strip), (el) => el.tooltip(this.failed)
         .child(svg(icon("alert")).size(12).flex_none().text_color(t.danger))
@@ -244,7 +247,7 @@ export default class HistoryPicker extends View {
     const state = listState(this.list, this.failed);
     const note = emptyNote(this.list, this.query, what);
     const strip = this.failed ? (machine ? `Couldn't connect to ${machine}` : "Couldn't read the conversations") : null;
-    return v_flex().id("history-picker").w_full().max_h(LIST_MAX).min_h(0).bg(t.popover).p(5).gap(4).text_size(TEXT.field)
+    return v_flex().id("history-picker").w_full().max_h(LIST_MAX).min_h(0).bg(t.popover).py(EDGE).gap(4).text_size(TEXT.field)
       .on_key_down((e, cx) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
         if ((e.key !== "down" && e.key !== "up") || rows.length === 0) return;
@@ -254,7 +257,7 @@ export default class HistoryPicker extends View {
         cx.notify();
       })
       .child(this.header(t))
-      .child(h_flex().h(28).px(9).gap(8).items_center().rounded(RADIUS.control).border_1().border_color(t.field_border).bg(t.background).flex_none()
+      .child(h_flex().h(28).mx(EDGE).px(INSET - EDGE).gap(8).items_center().rounded(RADIUS.control).border_1().border_color(t.field_border).bg(t.background).flex_none()
         .child(svg(icon("search")).size(12).flex_none().text_color(t.dim))
         .child(Input.new(this.input).flex_1().text_color(t.foreground))
         .child(div().size(12).flex_none().when(this.pending && state === "ready", (el) => el.child(this.spinner(t, "history-searching")))))
@@ -262,9 +265,9 @@ export default class HistoryPicker extends View {
         .when(Boolean(this.failed && this.list), (el) => el.opacity(FADE.inactive))
         .when(state === "loading", (el) => el.children(this.loading(t)))
         .when(state === "failed", (el) => el.child(this.failure(t)))
-        .when(Boolean(note), (el) => el.child(div().id("history-empty").h(ROW).px(9).flex().items_center().text_size(TEXT.body).text_color(t.dim).child(note)))
+        .when(Boolean(note), (el) => el.child(div().id("history-empty").h(ROW).px(INSET).flex().items_center().text_size(TEXT.body).text_color(t.dim).child(note)))
         .children(groupRows(rows, now).flatMap((group) => [this.heading(t, group.label), ...group.rows.map(({ row, index }) => this.row(t, row, index, now, cx))]))
-        .when(Boolean(this.list?.truncated) && rows.length > 0, (el) => el.child(div().px(9).py(6).text_size(TEXT.caption).text_color(t.dim).child("Older ones: search to find them"))))
+        .when(Boolean(this.list?.truncated) && rows.length > 0, (el) => el.child(div().px(INSET).py(6).text_size(TEXT.caption).text_color(t.dim).child("Older ones: search to find them"))))
       .child(this.footer(t, strip));
   }
 }

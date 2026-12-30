@@ -2833,7 +2833,7 @@ fn settings_wsl_distinguishes_active_and_pending_distros(cx: &mut TestAppContext
 }
 
 /// hc-xl3hsx0u: Terminals rows share the Pinned rows' shape: square, full bleed, 4 px apart, the
-/// left focus bar for the shown one, and a long parent path never hides the name.
+/// selection tint for the shown one, and a long parent path never hides the name.
 #[gpui::test]
 fn sidebar_terminal_rows_match_the_pinned_rows(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
@@ -2857,9 +2857,10 @@ fn sidebar_terminal_rows_match_the_pinned_rows(cx: &mut TestAppContext) {
         }
         assert!(!row.contains(".rounded") && !row.contains(":tooltip"), "{id} is square with no tooltip: {row}");
     }
-    let bar = tree.lines().skip_while(|l| !l.contains("\"plain-p1\"")).nth(1).unwrap();
-    assert!(bar.contains(".absolute") && bar.contains(".w[Number(2.0)]"), "the shown row has the focus bar: {tree}");
-    assert!(!tree.lines().skip_while(|l| !l.contains("\"plain-p2\"")).nth(1).unwrap().contains(".w[Number(2.0)]"), "{tree}");
+    let tint = format!(".bg[Str(\"{}\")]", crate::settings::theme()["row_selected"]);
+    assert!(line("plain-p1").contains(&tint) && !line("plain-p1").contains(":hover"), "the shown row has the tint, also under the pointer: {tree}");
+    assert!(!line("plain-p2").contains(&tint), "{tree}");
+    assert!(!tree.contains(".w[Number(2.0)]"), "no bar: {tree}");
     let name = tree.lines().position(|l| l.trim() == "text \"api\"").unwrap();
     assert!(!tree.lines().nth(name - 1).unwrap().contains(".flex_1"), "the name keeps its width; the detail gives way: {tree}");
 }
@@ -2964,10 +2965,75 @@ fn sidebar_empty_hints_take_a_rows_place(cx: &mut TestAppContext) {
     }
 }
 
-/// t-q6qdtv72: Settings sits on the theme's own page colour, its section list on the bars' colour and its
-/// cards on the floating surface; the selected section is a quiet selection in `focus`, as every tree.
+/// t-whim4h90: the shown agent's row, and a shown helper's, keep the selection tint under the pointer.
 #[gpui::test]
-fn settings_uses_the_themes_surfaces_and_focus_for_what_is_selected(cx: &mut TestAppContext) {
+fn a_selected_agent_row_keeps_its_tint_under_the_pointer(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let program = json!({"key":"pi", "name":"Pi", "icon":null, "tint":true, "tile":"#334455", "color":"#aabbcc", "shell":false, "agent":true});
+    let agent = |address: &str, focused: bool| json!({"address":address,"pane":format!("p-{address}"),"space":"s1","space_name":"Local","tab":format!("tab-{address}"),"tab_index":1,"tab_name":address,"status":"working","app":"pi","program":program,"title":address,"seq":1,"focused":focused,"pinned":false});
+    let terminal = |address: &str, parent: Option<&str>| json!({"address":address,"name":address,"title":address,"argv":["pi"],"parent":parent,"labels":{},"state":"live","status":"blocked","report":{"app":"pi"},"program":program,"cwd":"/fixture/project"});
+    let mut values = fixture(true, json!({"part":"agents"}), updates("current", "current"));
+    values.insert("agents".into(), json!([agent("t1", true), agent("t2", false)]));
+    values.insert("terminals".into(), json!([terminal("t1", None), terminal("t2", None), terminal("t3", Some("t2")), terminal("t4", Some("t2"))]));
+    values.insert("focused".into(), json!({"agent": "t3"}));
+    let tree = describe_with_values(cx, &staged, "mods/sidebar", values, None).unwrap();
+    let tint = format!(".bg[Str(\"{}\")]", crate::settings::theme()["row_selected"]);
+    for (id, selected) in [("agent-t1", true), ("agent-t2", false), ("helper-t2-t3", true), ("helper-t2-t4", false)] {
+        let row = tree.lines().find(|l| l.contains(&format!(":id[Str(\"{id}\")]"))).unwrap_or_else(|| panic!("{id} missing: {tree}"));
+        assert_eq!((row.contains(&tint), row.contains(":hover")), (selected, !selected), "{id}: {row}");
+    }
+}
+
+/// t-whim4h90: a mod and the Settings frame that are already open draw their selected row in the new theme's tint, on dark and
+/// light themes of any hue. The app refreshes them after a change (`apply_look` in src/window.rs).
+#[gpui::test]
+fn an_open_mod_and_settings_take_a_new_themes_row_tint(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let pane = json!({"pane":"p1","terminal":"t1","tab":"tab-p1","title":"zsh","name":null,"display":"api","detail":null,"cwd":"/srv/api","program":{"key":"zsh","name":"zsh","icon":null,"tint":false,"shell":true,"agent":false},"focused":true,"zoomed":false});
+    let mut sidebar = fixture(true, json!({"part":"terminals"}), updates("current", "current"));
+    sidebar.insert("spaces".into(), json!([{"id":"terminals","index":1,"name":"~","folder":"","machine":null,"plain":true,"session":false,"branch":null,"active":true,"status":null,"tabs":[{"id":"tab-p1","index":1,"name":"shell","named":false,"active":true,"status":null,"panes":1,"zoomed":false}]}]));
+    sidebar.insert("panes".into(), json!([pane]));
+    let mut look = props();
+    look["section"] = json!("look");
+    let mut settings = fixture(true, look, updates("current", "current"));
+    settings.insert("unavailableLayoutOptions".into(), json!({}));
+    let original = crate::settings::get();
+    for (entry, id, mut values) in [("mods/sidebar", "plain-p1", sidebar), ("frame/settings", "st-s-look", settings)] {
+        values.remove("theme");
+        let host = module(values, Rc::default()).function("theme", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::theme()).unwrap())));
+        let policy = super::with_ui_module(Policy::new())
+            .with_storage_path(staged.0.join(format!("live-{id}.json")))
+            .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+            .with_host_module(host)
+            .unwrap();
+        let window = cx.add_window(|_, _| Empty);
+        window
+            .update(cx, |_, window, cx| {
+                let mut session = DescriptionSession::load(ShellRuntime::new_isolated().unwrap(), staged.0.join(entry), policy, window, cx).unwrap();
+                let mut seen = BTreeSet::new();
+                for name in ["hive", "hive-light", "ink", "paper"] {
+                    crate::settings::set(crate::settings::Settings { theme: name.into(), ..(*original).clone() });
+                    let tint = crate::settings::theme()["row_selected"].clone();
+                    let tree = session.describe(window, cx).unwrap();
+                    let row = tree.lines().find(|l| l.contains(&format!(":id[Str(\"{id}\")]"))).unwrap_or_else(|| panic!("{id} missing: {tree}"));
+                    assert!(row.contains(&format!(".bg[Str(\"{tint}\")]")), "{entry} in {name}: {row}");
+                    seen.insert(tint);
+                }
+                assert_eq!(seen.len(), 4, "each theme has its own tint: {seen:?}");
+            })
+            .unwrap();
+        window.update(cx, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+    }
+    crate::settings::set((*original).clone());
+}
+
+/// t-q6qdtv72: Settings sits on the theme's own page colour, its section list on the bars' colour and its
+/// cards on the floating surface; the selected section is a quiet selection, as every tree.
+#[gpui::test]
+fn settings_uses_the_themes_surfaces_and_the_tint_for_what_is_selected(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let mut p = props();
@@ -2981,9 +3047,11 @@ fn settings_uses_the_themes_surfaces_and_focus_for_what_is_selected(cx: &mut Tes
     assert!(has(&line("st-nav"), "bg", "chrome"), "the section list on the bars' colour: {}", line("st-nav"));
     assert!(tree.lines().any(|l| l.contains(&format!(".rounded[Number({:.1})]", crate::ui::setting::RADIUS)) && has(l, "bg", "popover")), "cards on the floating surface: {tree}");
     let look: Vec<&str> = tree.lines().skip_while(|l| !l.contains(":id[Str(\"st-s-look\")]")).take(4).collect();
-    assert!(has(look[0], "bg", "row_step"), "the selected section is a quiet selection, not a filled pill: {look:?}");
-    assert!(look.iter().any(|l| l.contains(".absolute") && has(l, "bg", "focus")), "it has the focus bar on its left edge: {look:?}");
-    assert!(look.iter().filter(|l| has(l, "text_color", "focus")).count() == 2, "its icon and title are focus: {look:?}");
+    assert!(has(look[0], "bg", "row_selected"), "the selected section is a quiet selection, not a filled pill: {look:?}");
+    assert!(!look[0].contains(":hover"), "the pointer does not replace the tint: {look:?}");
+    assert!(line("st-s-setup").contains(":hover"), "a row that is not selected shows the pointer: {tree}");
+    assert!(!look.iter().any(|l| l.contains(".absolute")), "it has no bar: {look:?}");
+    assert!(look.iter().filter(|l| has(l, "text_color", "foreground")).count() == 2, "its icon and title are the normal text colour: {look:?}");
 }
 
 #[gpui::test]

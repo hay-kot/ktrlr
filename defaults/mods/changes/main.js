@@ -267,9 +267,10 @@ export default class Changes extends View {
         .child(div().flex_1()).child(div().text_size(TEXT.caption).text_color(t.git_added).child(`+${add}`)).child(div().text_size(TEXT.caption).text_color(t.git_removed).child(`−${del}`)))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
       .child(div().flex_1().min_h(44).max_h(this.files.length * 28 + 12).relative().border_b(1).border_color(t.border)
-        .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6).children(this.files.map((f) => {
+        .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().py(6).children(this.files.map((f) => {
         const parts = f.path.split("/"), name = parts.pop();
-        return h_flex().id(`change-${f.path}`).h(28).flex_none().px(8).gap(8).items_center().rounded(RADIUS.control).cursor_pointer().when(this.open === f.path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.pick(f.path, cx))
+        return h_flex().id(`change-${f.path}`).h(28).flex_none().px(14).gap(8).items_center().cursor_pointer()
+          .when(this.open === f.path, (e) => e.bg(t.row_selected)).when(this.open !== f.path, (e) => e.hover((s) => s.bg(t.row_step))).on_click((_e, cx) => this.pick(f.path, cx))
           .child(div().w(14).text_size(TEXT.caption).text_color(changeInk(t, f.status)).child(f.status))
           .child(h_flex().flex_1().min_w(0).child(div().text_color(t.dim).truncate().child(parts.length ? parts.join("/") + "/" : "")).child(div().max_w(260).min_w(0).truncate().child(name)))
           .when(f.add > 0, (e) => e.child(div().text_size(TEXT.caption).text_color(t.git_added).child(`+${f.add}`))).when(f.del > 0, (e) => e.child(div().text_size(TEXT.caption).text_color(t.git_removed).child(`−${f.del}`)));

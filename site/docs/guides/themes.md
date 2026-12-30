@@ -125,7 +125,8 @@ ktrlr derives the panel colours from the palette. `colors` sets the ones you wan
 | `primary`, `primary_foreground` | The filled button of a dialog or form, and its label. They follow `accent` and `accent_foreground`. A label that would be hard to read turns near-black or white, unless you set it. |
 | `field_border` | The edge of a field or an outlined button without the keyboard. Quieter than `focus`. A theme that sets `ring`, its old name, gets that colour. |
 | `pane_bar` | The bars around a terminal: a session's tabs, a pane's header and the status line. It follows `background`. Set it when your terminal is dark and your panels are light. |
-| `focus` | The ring of the field or button that has the keyboard, and the bar on a selected row. It follows `accent`, a step stronger where the accent is too faint to see as a ring. |
+| `row_selected`, `row_cursor` | The selected row of the sidebar, a tree or a list, and the row the keyboard is at. Both are a tint of `focus`, so pick a `focus` you like, or set these with an alpha (`#rrggbbaa`) to keep a tree's lines visible. |
+| `focus` | The ring of the field or button that has the keyboard. It follows `accent`, a step stronger where the accent is too faint to see as a ring. |
 | `code`, `code_foreground` | Code blocks in Markdown. |
 | `working`, `blocked`, `done` | Agent status colours: it runs, it needs you, it finished. Buttons and focus never use them. Pick a `blocked` that stands apart from `accent` and `danger`. `done` follows `accent` unless you set it. |
 | `warning` | Cautions. Changed files (`git_modified`) and checks that still run (`ci_pending`) follow it. |
@@ -163,13 +164,15 @@ Every shipped theme holds these contrast floors, and they are a good aim for you
 | `raised` | Raised fills: quiet buttons, chips, code | a small step from `background` |
 | `hover` | A button or menu row under the pointer | a thin white or black |
 | `selected` | The picked row of a menu or list | a thin white or black, stronger than `hover` |
-| `row_step` | Selected and hovered rows in the sidebar and in lists | a thin white or black |
+| `row_step` | Rows under the pointer in the sidebar and in lists | a thin white or black |
+| `row_selected` | The selected row of the sidebar, a tree or a list | a tint of `focus`, stronger in a light theme |
+| `row_cursor` | The row the keyboard is at in a tree or list | a fainter tint of `focus` than `row_selected` |
 | `border` | Dividers and the edges of cards | a thin white or black |
 | `panel_border` | The rim of a dialog, a popup and Settings | `border` |
 | `input` | Behind the find field, small marks at rest, and fields in plugins | a thin white or black, stronger than `border` |
 | `field_border` | The edge of a field or an outlined button without the keyboard | `ring` if you set it, else the quietest gray with 3:1 |
 | `ring` | The track of a switch that is off | a strong gray between `background` and the panels' text |
-| `focus` | The ring of what has the keyboard, and the bar on a selected row | `accent`, stronger where that has less than 3.5:1 |
+| `focus` | The ring of what has the keyboard | `accent`, stronger where that has less than 3.5:1 |
 | `pane_focus` | The border of the focused pane | `accent` at 55% on `surface` |
 | `pane_bar` | The bars around a terminal: tabs, a pane's header, the status line | `background` |
 | `tab_selected` | The shown page tab or pane tab | `raised` |

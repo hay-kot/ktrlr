@@ -125,7 +125,7 @@ export class TerminalRows {
       const row = h_flex().id(`plain-${p.pane}`).h(ROW).flex_none().items_center().relative()
         .when(!rail, el => el.mt(ROW_GAP))
         .when(p.focused, el => quietSelection(el, t))
-        .hover(s => s.bg(t.row_step)).cursor_pointer()
+        .when(!p.focused, el => el.hover(s => s.bg(t.row_step))).cursor_pointer()
         .when(rail, el => el.rounded(RADIUS.control).tooltip([label(p), p.cwd, p.machine].filter(Boolean).join(" · ")))
         .on_hover(this.hover(p.pane))
         .on_mouse_down("left", (e, cx) => {
@@ -150,7 +150,7 @@ export class TerminalRows {
       if (rail) return row.justify_center().child(pic);
       // The name keeps its width and the detail gives way first, so a long parent path never hides the name.
       return row.pl(ROW_INSET).pr(ROW_RIGHT).gap(7).child(pic)
-        .child(div().min_w(0).truncate().text_color(p.focused ? t.focus : p.status === "idle" ? t.muted : t.foreground)
+        .child(div().min_w(0).truncate().text_color(!p.focused && p.status === "idle" ? t.muted : t.foreground)
           .child(editing ? this.rename.field(t) : label(p)))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(TEXT.caption).text_color(t.dim).child(p.detail ?? ""))
         // Under a one-machine scope every row is on that machine: the picker names it.

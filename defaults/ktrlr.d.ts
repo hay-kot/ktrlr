@@ -798,8 +798,8 @@ export function placement(): {
  *  badge_foreground (a filled count), chip and chip_foreground (a quiet label), primary and
  *  primary_foreground (a row's one filled action), secondary and secondary_foreground (its other
  *  buttons), field_border (the edge of a field or an outlined button at rest), code and code_foreground (Markdown code blocks), label (a section heading), focus
- *  (the ring of the field or control with the keyboard, the bar on the row the keys act on, and what
- *  is selected), info (a plain notice, from ansi4),
+ *  (the ring of the field or control with the keyboard), row_selected (the fill of a selected row, a
+ *  tint of focus) and row_cursor (the fainter fill of the row the keys act on), info (a plain notice, from ansi4),
  *  danger (errors and destructive actions, from ansi1), scrim (dims the page under a dialog) and
  *  shadow (a popover's drop shadow), tab_selected and tab_hover (a page or pane tab, selected or
  *  under the pointer), pane_bar (the bars around a terminal: a session's tabs, a pane's header, the status line). Use the role, not a base color, so mods and views match.

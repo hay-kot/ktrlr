@@ -40,14 +40,16 @@ pub const TOKENS: &[Token] = &[
     token("raised", "Raised fills: quiet buttons, chips, code", Derived("a small step from `background`")),
     token("hover", "A button or menu row under the pointer", Derived("a thin white or black")),
     token("selected", "The picked row of a menu or list", Derived("a thin white or black, stronger than `hover`")),
-    token("row_step", "Selected and hovered rows in the sidebar and in lists", Derived("a thin white or black")),
+    token("row_step", "Rows under the pointer in the sidebar and in lists", Derived("a thin white or black")),
+    token("row_selected", "The selected row of the sidebar, a tree or a list", Derived("a tint of `focus`, stronger in a light theme")),
+    token("row_cursor", "The row the keyboard is at in a tree or list", Derived("a fainter tint of `focus` than `row_selected`")),
     token("border", "Dividers and the edges of cards", Derived("a thin white or black")),
     // Over the scrim the rim must show where `border`, a divider inside a surface, is too faint.
     token("panel_border", "The rim of a dialog, a popup and Settings", Follows("border")),
     token("input", "Behind the find field, small marks at rest, and fields in plugins", Derived("a thin white or black, stronger than `border`")),
     token("field_border", "The edge of a field or an outlined button without the keyboard", Derived("`ring` if you set it, else the quietest gray with 3:1")),
     token("ring", "The track of a switch that is off", Derived("a strong gray between `background` and the panels' text")),
-    token("focus", "The ring of what has the keyboard, and the bar on a selected row", Derived("`accent`, stronger where that has less than 3.5:1")),
+    token("focus", "The ring of what has the keyboard", Derived("`accent`, stronger where that has less than 3.5:1")),
     token("pane_focus", "The border of the focused pane", Derived("`accent` at 55% on `surface`")),
     // The terminal's own page, so the bars and the terminal are one sheet. A theme with a dark terminal and dark panel text
     // (win98) needs its own.

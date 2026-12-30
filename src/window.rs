@@ -23128,6 +23128,93 @@ mod tests {
         assert!(!owners::owned_elsewhere("local/sj-o1", first_key), "a share that is over has no owner");
     }
 
+    /// t-whim4h90: the space behind the empty view keeps its focused pane, which must not fill a second row.
+    #[test]
+    fn the_empty_view_fills_only_its_sessions_row() {
+        in_own_process("empty_view_one_row");
+    }
+
+    #[gpui::test]
+    fn empty_view_one_row(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::{Action, NodeId};
+        use serde_json::json;
+        if !running_alone("empty_view_one_row") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[
+            {"id":"tree","type":"block","content":{"view":"sessions"}},
+            {"id":"main","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "machine": "local", "terminals": []}),
+            json!({"id": "s-2", "name": "web", "state": "active", "path": "/r/web", "repo": "a/web", "machine": "local", "terminals": [{"name": "shell", "role": "shell", "address": "t2"}]}),
+        ]);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-2", "", "/r/web", crate::model::Tab::new("b", "", "pb", "t2"));
+            this.model.active = Some("s-2".into());
+            this.session_tree_open(Some(Action::Open(NodeId::Session("s-1".into()))), window, cx);
+        });
+        cx.run_until_parked();
+        let selected = view.update(cx, |this, _| {
+            assert_eq!(this.shown_empty_session().as_deref(), Some("s-1"));
+            this.session_tree.rows(&this.tree_sessions()).into_iter().filter(|r| r.active).map(|r| r.id).collect::<Vec<_>>()
+        });
+        assert_eq!(selected, [NodeId::Session("s-1".into())]);
+    }
+
+    #[test]
+    fn a_selected_session_tree_row_keeps_its_tint_under_the_pointer() {
+        in_own_process("tree_selection_hover");
+    }
+
+    #[gpui::test]
+    fn tree_selection_hover(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tree_selection_hover") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.space_mut("s-1").unwrap().tabs.push(crate::model::Tab::new("b", "", "pb", "t2"));
+            this.model.active = Some("s-1".into());
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+        });
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app",
+            "terminals": [{"name": "one", "role": "shell", "address": "t1"}, {"name": "two", "role": "shell", "address": "t2"}]})]);
+        let fill = |cx: &mut gpui::VisualTestContext, token: &str, at: gpui::Point<gpui::Pixels>| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let (color, at): (gpui::Background, _) = (crate::settings::color(token).into(), at.scale(window.scale_factor()));
+                window.painted_quads().iter().any(|q| q.background == color && q.bounds.contains(&at))
+            })
+        };
+        fill(cx, "row_selected", Default::default());
+        let rows = view.update(cx, |this, _| this.session_tree.rows(&this.tree_sessions()));
+        // The session's row, folded or open, and a terminal's: each selected in its turn.
+        for fold in [false, true] {
+            if fold {
+                view.update(cx, |this, cx| {
+                    let session = rows.iter().find(|r| r.id == crate::sessions::tree::NodeId::Session("s-1".into())).unwrap();
+                    this.session_tree.toggle(session);
+                    cx.notify();
+                });
+            }
+            let shown = view.update(cx, |this, _| this.session_tree.rows(&this.tree_sessions()));
+            let selected = shown.iter().find(|r| r.active).unwrap_or_else(|| panic!("no selected row: {rows:?}"));
+            let selector: &'static str = Box::leak(format!("sessions-label-{}", selected.id.key()).into_boxed_str());
+            fill(cx, "row_selected", Default::default());
+            let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}")).center();
+            assert!(fill(cx, "row_selected", at), "{selector} has the tint");
+            cx.simulate_mouse_move(at, None, Default::default());
+            assert!(fill(cx, "row_selected", at) && !fill(cx, "row_step", at), "{selector} keeps it under the pointer");
+            cx.simulate_mouse_move(gpui::point(gpui::px(0.0), gpui::px(0.0)), None, Default::default());
+        }
+    }
+
     #[test]
     fn a_session_with_no_tabs_shows_an_empty_view_that_starts_terminals() {
         in_own_process("empty_session_view");

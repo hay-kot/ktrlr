@@ -98,7 +98,7 @@ const HIVE: Palette = Palette {
     colors: &[
         ("surface", "#111318"),
         ("canvas", "#111318"),
-        // Hive's amber for the text of the selected row.
+        // Hive's amber, which the tint of a selected row also comes from.
         ("focus", "#deaf49"),
         ("chrome", "#161922"),
         ("popover", "#1a1d28"),
@@ -465,6 +465,7 @@ fn three_colors_make_a_theme_that_holds_the_contrast_floors() {
             assert!(got >= least, "{background}: {token} {} has {got:.2}:1", t[token]);
         }
         assert!(contrast(parse_hex(&t["primary_foreground"]).unwrap(), parse_hex(accent).unwrap()) >= TEXT_CONTRAST, "{background}: the label of a button");
+        assert_eq!(row_tint_problems(background, &t), Vec::<String>::new());
         assert!(apart(&t["blocked"], &t["danger"]) >= 8.0, "{background}: needs you {} and Delete {}", t["blocked"], t["danger"]);
     }
 }
@@ -605,7 +606,7 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("canvas", hex(canvas)),
         ("chrome", hex(chrome)),
         ("popover", popover.clone()),
-        // Selected and hovered rows: a surface step barely off the well, whichever way the theme leans.
+        // Hovered rows: a surface step barely off the well, whichever way the theme leans.
         ("row_step", if light { "#00000012".into() } else { "#ffffff12".into() }),
         ("raised", raised),
         ("hover", hover),
@@ -715,6 +716,39 @@ fn toward(t: &Theme, from: u32, end: u32, least: f32) -> Option<String> {
     (0..=100).map(|step| hex(mix(from, end, step as f32 / 100.0))).find(|v| parse_hex(v).and_then(|c| least_contrast(t, c)).is_some_and(|c| c >= least))
 }
 
+/// A selected row's tint of `focus` and the keyboard cursor's, on a dark theme and on a light one (Hayden, t-whim4h90). A light page
+/// needs more of the colour for the same step.
+const ROW_SELECTED: (f32, f32) = (0.17, 0.27);
+/// The least contrast of a status mark on a selected row. Where the full tint takes a mark under it, the tint gets weaker, down to
+/// `ROW_SELECTED_LEAST` of its strength, and the theme keeps its own colour.
+const ROW_MARK_CONTRAST: f32 = 2.5;
+/// A weaker tint is hard to tell from the hover fill.
+const ROW_SELECTED_LEAST: f32 = 0.8;
+const ROW_MARKS: [&str; 14] = ["accent_text", "done", "blocked", "working", "danger", "warning", "info", "ci_pass", "ci_fail", "ci_pending", "git_added", "git_modified", "git_removed", "git_renamed"];
+const ROW_PAGES: [&str; 4] = ["section_body", "surface", "chrome", "popover"];
+/// On a dark theme a stronger cursor is as light as the hover fill, and with a pale `focus` the two look the same.
+const ROW_CURSOR: (f32, f32) = (0.06, 0.12);
+/// A light theme's row tint starts from `focus` made lighter, until it has at most this contrast with white. `focus` is dark there to
+/// show as a thin ring: a tint of dark amber reads brown, not yellow, and takes contrast from the row's text.
+const ROW_TINT_CONTRAST: f32 = 2.1;
+
+/// The strongest alpha, from `full` down, at which `tint` leaves every status mark readable. A theme whose marks are too faint for
+/// any of them keeps `full`.
+fn row_tint_alpha(t: &Theme, tint: gpui::Hsla, full: f32) -> u8 {
+    let byte = |alpha: f32| (alpha * 255.0).round() as u8;
+    let colors = |names: &[&str]| names.iter().filter_map(|name| parse_hex(t.get(*name)?)).collect::<Vec<_>>();
+    let (marks, pages) = (colors(&ROW_MARKS), colors(&ROW_PAGES));
+    let Some(surface) = t.get("surface").and_then(|v| parse_hex(v)) else { return byte(full) };
+    let reads = |alpha: u8| {
+        let tint = tint.alpha(f32::from(alpha) / 255.0);
+        pages.iter().all(|page| {
+            let row = surface.blend(*page).blend(tint);
+            marks.iter().all(|mark| contrast(row.blend(*mark), row) >= ROW_MARK_CONTRAST)
+        })
+    };
+    (byte(full * ROW_SELECTED_LEAST)..=byte(full)).rev().find(|alpha| reads(*alpha)).unwrap_or(byte(full))
+}
+
 /// The shared components' colors, each from a final base color unless the
 /// theme sets it, so every theme (and every user theme) gets them, and a view
 /// or a mod names the role instead of picking a base color of its own.
@@ -819,6 +853,24 @@ fn add_component_tokens(t: &mut Theme) {
     }
     if let Some(ink) = inline_ink.filter(|_| !t.contains_key("inline_code_foreground")) {
         t.insert("inline_code_foreground".into(), ink);
+    }
+    // Translucent, so a tree's guides and connectors show through and one token serves every surface a list sits on.
+    if let (Some(mut tint), Some(page)) = (t.get("focus").and_then(|v| parse_hex(v)), shade("surface", t)) {
+        // Not the terminal's `background`: win98 has a dark terminal in light panels.
+        let light = is_light(page);
+        if light {
+            while contrast(tint, gpui::white()) > ROW_TINT_CONTRAST {
+                tint.l += 0.01;
+            }
+        }
+        let strength = |(on_dark, on_light): (f32, f32)| if light { on_light } else { on_dark };
+        let selected = row_tint_alpha(t, tint, strength(ROW_SELECTED));
+        let cursor = (strength(ROW_CURSOR) * 255.0).round() as u8;
+        for (token, alpha) in [("row_selected", selected), ("row_cursor", cursor)] {
+            if !t.contains_key(token) {
+                t.insert(token.to_owned(), format!("{}{alpha:02x}", crate::ui::button::hex_of(tint)));
+            }
+        }
     }
     let popover_hover = t.get("popover").and_then(|p| rgba(p)).zip(t.get("hover").and_then(|h| rgba(h))).map(|((popover, _), (hover, alpha))| hex(mix(popover, hover, alpha)));
     if let Some(value) = popover_hover.filter(|_| !t.contains_key("popover_hover")) {
@@ -1776,6 +1828,103 @@ fn every_theme_holds_the_contrast_floors() {
         }
     }
     assert!(short.is_empty(), "{}", short.join("\n"));
+}
+
+/// What is wrong with a theme's row tints (t-whim4h90): on a selected row words, status marks and a tree's lines stay readable, and
+/// nobody can take the selection, the keyboard's row, the hover and a plain row for each other.
+#[cfg(test)]
+fn row_tint_problems(name: &str, t: &Theme) -> Vec<String> {
+    let distance = |a: Hsla, b: Hsla| {
+        let (a, b) = (a.to_rgb(), b.to_rgb());
+        ((a.r - b.r).powi(2) + (a.g - b.g).powi(2) + (a.b - b.b).powi(2)).sqrt() * 255.0
+    };
+    let color = |token: &str| parse_hex(&t[token]).unwrap();
+    let mut wrong = Vec::new();
+    for page in ROW_PAGES {
+        let ground = color("surface").blend(color(page));
+        let on = |token: &str| ground.blend(color(token));
+        let (selected, cursor, hover) = (on("row_selected"), on("row_cursor"), on("row_step"));
+        for (what, a, b, least) in [
+            ("selected and plain", selected, ground, 17.0),
+            ("selected and hover", selected, hover, 8.0),
+            ("selected and cursor", selected, cursor, 9.0),
+            ("cursor and hover", cursor, hover, 9.0),
+            ("cursor and plain", cursor, ground, 7.0),
+        ] {
+            let d = distance(a, b);
+            if d < least {
+                wrong.push(format!("{name} on {page}: {what} are {d:.1} apart, under {least}"));
+            }
+        }
+        // Solarized and Tokyo Night Day have about 4.5:1 for their text at rest, so there the tint may take only a little of it.
+        let at_rest = contrast(ground.blend(color("foreground")), ground);
+        let words = [("foreground", TEXT_CONTRAST.min(at_rest * 0.75)), ("muted", 3.2), ("dim", 2.1), ("guide", 1.07)];
+        for (token, least) in words.into_iter().chain(ROW_MARKS.map(|mark| (mark, 2.5))) {
+            let ratio = contrast(selected.blend(color(token)), selected);
+            if ratio < least {
+                wrong.push(format!("{name} on {page}: {token} has {ratio:.2}:1 on a selected row, under {least}:1"));
+            }
+        }
+    }
+    wrong
+}
+
+#[test]
+fn every_theme_draws_a_selected_row_apart_from_the_cursor_and_hover() {
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    let wrong: Vec<String> = presets.chain(shipped).flat_map(|(name, (p, o))| row_tint_problems(&name, &resolve(&p, &o))).collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// t-whim4h90: a selected line of a diff stays readable, its plain text and every syntax colour, on an unchanged, an added and a
+/// removed line. A colour that is fainter than its floor before the tint keeps most of what it has.
+#[test]
+fn every_theme_keeps_code_readable_on_a_selected_diff_line() {
+    use crate::markdown::highlight::SYNTAX_TOKENS;
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    let mut wrong = Vec::new();
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        let color = |token: &str| parse_hex(&t[token]).unwrap();
+        for line in ["surface", "diff_added_bg", "diff_removed_bg"] {
+            let ground = color("surface").blend(color(line));
+            let selected = ground.blend(color("row_selected"));
+            for (scope, token) in SYNTAX_TOKENS.iter().copied().chain([("text", "foreground")]) {
+                let floor = match scope {
+                    "text" => TEXT_CONTRAST,
+                    "comment" => 2.5,
+                    _ => 3.0,
+                };
+                let at_rest = contrast(ground.blend(color(token)), ground);
+                let ratio = contrast(selected.blend(color(token)), selected);
+                if ratio < floor.min(at_rest * 0.65) {
+                    wrong.push(format!("{name}: {token} on a selected {line} line has {ratio:.2}:1, {at_rest:.2}:1 at rest"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// t-whim4h90: the row tints come from the theme's `focus`, whatever its hue, and a theme or a person who sets them wins.
+#[test]
+fn row_tints_follow_the_focus_unless_a_theme_sets_them() {
+    let colors = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+    for base in [&GRAPHITE, &PAPER] {
+        for focus in ["#2f6fed", "#2f6fed80", "#c0392b", "#1f9d55"] {
+            let t = resolve(base, &colors(&[("focus", focus)]));
+            for token in ["row_selected", "row_cursor"] {
+                let (tint, from) = (parse_hex(&t[token]).unwrap(), parse_hex(focus).unwrap());
+                assert!((tint.h - from.h).abs() < 0.02 && tint.s > 0.3, "{focus}: {token} {} has another hue", t[token]);
+            }
+        }
+        let own = resolve(base, &colors(&[("row_selected", "#11223344"), ("row_cursor", "#55667788")]));
+        assert_eq!((own["row_selected"].as_str(), own["row_cursor"].as_str()), ("#11223344", "#55667788"));
+        let one = resolve(base, &colors(&[("row_selected", "#11223344")]));
+        assert_eq!(one["row_cursor"], resolve(base, &colors(&[]))["row_cursor"], "the other one is still worked out");
+    }
 }
 
 /// In a form the field with the keyboard has the strongest edge (t-ybmusves). Hive's own quiet edge at rest is part of its look.

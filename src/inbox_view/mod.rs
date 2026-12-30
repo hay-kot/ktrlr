@@ -1637,15 +1637,14 @@ impl InboxView {
         let content = self.content(item, if short { card::Size::Short } else { card::Size::Full }, window, cx);
         let id = item.id.clone();
         let row = div().id(SharedString::from(selector.clone())).debug_selector(move || selector.clone()).group(CARD).relative().w_full().cursor_pointer();
-        // Hayden (t-52v99iuv): a tall full card takes no fill under the pointer, and a short row only a faint one. A selected card keeps
-        // its own text colours: a question's answer would turn amber.
+        // Hayden (t-52v99iuv): a tall full card takes no fill under the pointer, and a short row only a faint one.
         let faint = {
             let mut step = c("row_step");
             step.a /= 2.0;
             step
         };
         let row = if selected {
-            ui::quiet_selection_edge(row)
+            ui::quiet_selection(row)
         } else if short {
             row.hover(move |s| s.bg(faint))
         } else {

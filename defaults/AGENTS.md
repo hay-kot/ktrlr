@@ -3366,8 +3366,9 @@ Rules:
 - Use `theme()` colors so the mod follows the user's theme. Name the role,
   not a base color: `primary`/`primary_foreground` for a row's one filled
   action, `secondary`/`secondary_foreground` for its other buttons, `focus`
-  for the ring of a focused control, the bar on the row the keys act on
-  and what is selected, `field_border` for the edge of a field or an
+  for the ring of a focused control, `row_selected` for the fill of a
+  selected row and `row_cursor` for the row the keys act on (both are tints
+  of `focus`; give a selected row no hover fill), `field_border` for the edge of a field or an
   outlined button without the keyboard, `accent_text` for a link or another
   word in the accent (`accent` itself is for fills and marks), `info` for a
   plain notice, `label` for a section heading, `pane_bar` for the bars around a terminal, `tab_selected`/`tab_hover`

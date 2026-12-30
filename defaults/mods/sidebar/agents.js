@@ -154,7 +154,7 @@ export class AgentList {
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
     return h_flex().id(`agent-${a.address}`).h(30).mt(ROW_GAP).pl(ROW_INSET).pr(ROW_RIGHT).gap(7).flex_none().items_center()
       .when(a.focused, el => quietSelection(el, t))
-      .hover(s => s.bg(t.row_step)).cursor_pointer()
+      .when(!a.focused, el => el.hover(s => s.bg(t.row_step))).cursor_pointer()
       .on_hover((over, cx) => {
         if (over) this.hovered = a.address;
         else if (this.hovered === a.address) this.hovered = null;
@@ -166,7 +166,7 @@ export class AgentList {
       .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
         .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
-        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color(a.focused ? t.focus : a.status === "idle" ? t.muted : t.foreground).child(title))
+        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color(!a.focused && a.status === "idle" ? t.muted : t.foreground).child(title))
         .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
       .when(Boolean(machine), el => el.child(div().text_size(TEXT.caption).text_color(t.dim).child(machine)))
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
@@ -196,7 +196,8 @@ export class AgentList {
   subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
     const pic = appIcon(k.program, ROW_ICON, t);
     return h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(ROW_INSET + 20).pr(ROW_RIGHT).flex_none().items_center()
-      .when(k.address === shown, el => quietSelection(el, t)).hover(s => s.bg(t.row_step)).cursor_pointer()
+      .when(k.address === shown, el => quietSelection(el, t))
+      .when(k.address !== shown, el => el.hover(s => s.bg(t.row_step))).cursor_pointer()
       .on_click(() => run(listed.has(k.address) ? "nav.go" : "terminal.peek", { terminal: k.address }))
       .children(lines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))

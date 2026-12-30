@@ -421,27 +421,18 @@ pub fn hidden_on_hover<E: InteractiveElement + Styled>(status: E, group: &'stati
     status.group_hover(group, |s| s.opacity(0.0))
 }
 
-/// The selected row of a tree (Hayden: Hive's look): a bar on its left edge
-/// and at most a faint tint, so the tree's guide lines stay visible under it.
+/// The selected row of a tree or list (Hayden, t-whim4h90): one pale tint of `focus` across the row, with the text in its normal
+/// colour. The tint is translucent, so the tree's guide lines stay visible on it. Give a row its hover fill only when it is not
+/// selected: a hover replaces the tint.
 pub fn quiet_selection(row: Stateful<Div>) -> Stateful<Div> {
-    left_bar(row, c("focus"), c("row_step")).text_color(c("focus"))
-}
-
-/// The quiet selection for a row whose content has colours of its own, such as an inbox card with a question: the bar and the
-/// tint, and the text keeps its colours (Hayden, t-52v99iuv).
-pub fn quiet_selection_edge(row: Stateful<Div>) -> Stateful<Div> {
-    left_bar(row, c("focus"), c("row_step"))
+    row.bg(c("row_selected")).text_color(c("foreground"))
 }
 
 /// The keyboard's place in a tree or list, shown only when the keyboard put
 /// it there (focus-visible): selection's shape, fainter, never a box that
 /// cuts through the guide lines.
 pub fn keyboard_focus(row: Stateful<Div>) -> Stateful<Div> {
-    left_bar(row, c("focus").opacity(0.55), c("hover"))
-}
-
-fn left_bar(row: Stateful<Div>, bar: Hsla, tint: Hsla) -> Stateful<Div> {
-    row.relative().bg(tint).child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(bar))
+    row.bg(c("row_cursor"))
 }
 
 /// Shows an element only while its row (`group`) is hovered. It keeps its

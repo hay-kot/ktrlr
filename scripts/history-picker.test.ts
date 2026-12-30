@@ -12,6 +12,9 @@ function element() {
       if (method === "on_click") (node as any).click = args[0];
       if (method === "tooltip") (node as any).tooltip = args[0];
       if (method === "opacity") (node as any).opacity = args[0];
+      if (method === "bg") (node as any).fill = args[0];
+      if (method === "hover") (node as any).hovers = true;
+      if (method === "absolute") (node as any).floats = true;
       if (method === "child") node.children.push(args[0]?.node ?? args[0]);
       if (method === "children") node.children.push(...args[0].map((child: any) => child?.node ?? child));
       if (method === "when" && args[0]) args[1](el);
@@ -31,7 +34,7 @@ async function picker(replies: Record<string, any>, { settle = true } = {}) {
   const runs: unknown[][] = [];
   const input = { on() {}, focus() {}, value: () => "" };
   const globals = {
-    View: class {}, shell: () => shellStub(), theme: () => ({}), relativeTime: (await loadUi()).relativeTime,
+    View: class {}, shell: () => shellStub(), theme: () => ({ row_selected: "tint" }), relativeTime: (await loadUi()).relativeTime,
     props: () => ({ overlay: "o1", session: "box/s-1", agent: "claude", name: "Claude", machine: "box", repo: "globex/billing", folder: "/w", icon: "c.svg", tint: true }),
     run: (name: string, args: unknown) => runs.push([name, args]),
     image: element,
@@ -232,4 +235,12 @@ test("the list is loading, failed or ready", async () => {
   expect(p.Picker.listState(null, "down")).toBe("failed");
   expect(p.Picker.listState(LIST, "down")).toBe("ready");
   expect(p.Picker.listState(LIST, null)).toBe("ready");
+});
+
+test("the row under the cursor has the selection tint, no bar, and keeps the tint under the pointer", async () => {
+  const { tree } = await picker({ "conversation.history": { ok: true, result: LIST } });
+  const [selected, other] = ["history-c-1", "history-c-2"].map((id) => find(tree(), id));
+  expect([selected.fill, selected.hovers]).toEqual(["tint", undefined]);
+  expect(selected.children.some((c: any) => c.floats)).toBe(false);
+  expect([other.fill, other.hovers]).toEqual([undefined, true]);
 });

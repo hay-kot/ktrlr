@@ -23,6 +23,6 @@ export const GROUP_HEIGHT = 30;
 export const emptyHint = (t, id, text) => div().id(id).mt(ROW_GAP).py(6).pl(ROW_INSET).pr(ROW_RIGHT)
   .text_size(TEXT.body).line_height("18px").text_color(t.dim).child(text);
 
-// `ui::quiet_selection`: a 2 px focus bar on the left edge, the row_step surface and focus text.
-export const quietSelection = (el, t) => el.relative().bg(t.row_step).text_color(t.focus)
-  .child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.focus));
+// `ui::quiet_selection` in src/ui/mod.rs: one tint across the row, the text in its normal colour. Give a row its hover
+// fill only when it is not selected, or the pointer would replace the tint.
+export const quietSelection = (el, t) => el.bg(t.row_selected).text_color(t.foreground);

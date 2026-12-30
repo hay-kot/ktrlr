@@ -274,7 +274,6 @@ export default class Approvals extends View {
       .child(answer.choice
         ? button("ap-yes", "Submit", "check", { primary: true, enabled: answer.answered }, (cx) => this.decide(a, "answer", cx))
         : button("ap-yes", "Approve", "check", { primary: true }, (cx) => this.decide(a, "approve", cx)));
-    // Quiet selection: the row the keys act on gets a left bar, always there, faded in.
     const body = v_flex().flex_1().min_w(0).px(14).py(12).gap(6)
       .child(h_flex().gap(8).items_start()
         .child(div().flex_1().min_w(0).text_size(13).font_medium().child(a.title))
@@ -290,8 +289,9 @@ export default class Approvals extends View {
       .when(Boolean(err), (el) => el.child(div().text_size(11.5).text_color(t.ansi1).child(err)));
     const current = this.current === a.id || (this.current == null && this.shown()[0]?.id === a.id);
     return h_flex().id(`ap-row-${a.id}`).items_stretch().border_b_1().border_color(t.border)
+      // The row the keys act on.
+      .when(current, (el) => el.bg(t.row_selected))
       .on_mouse_down("left", (_e, cx) => { this.current = a.id; cx.notify(); })
-      .child(div().w(2).flex_none().bg(t.focus).opacity(current ? 1 : 0))
       .child(body);
   }
 

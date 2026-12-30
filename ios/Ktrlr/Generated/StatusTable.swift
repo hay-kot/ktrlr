@@ -26,7 +26,7 @@ enum StatusTable {
     static let pr: [String: StatusEntry] = [
         "open": StatusEntry(word: "open", token: "working", label: "Open", tone: "success", rank: nil),
         "draft": StatusEntry(word: "draft", token: "dim", label: "Draft", tone: "neutral", rank: nil),
-        "merged": StatusEntry(word: "merged", token: "accent", label: "Merged", tone: "accent", rank: nil),
+        "merged": StatusEntry(word: "merged", token: "accent_text", label: "Merged", tone: "accent", rank: nil),
         "closed": StatusEntry(word: "closed", token: "danger", label: "Closed", tone: "danger", rank: nil),
     ]
     static let ci: [String: StatusEntry] = [
@@ -43,11 +43,11 @@ enum StatusTable {
     static let review: [String: StatusEntry] = [
         "approved": StatusEntry(word: "approved", token: "ci_pass", label: "Approved", tone: "success", rank: nil),
         "changes_requested": StatusEntry(word: "changes_requested", token: "danger", label: "Changes requested", tone: "danger", rank: nil),
-        "review_required": StatusEntry(word: "review_required", token: "accent", label: "Review required", tone: "accent", rank: nil),
+        "review_required": StatusEntry(word: "review_required", token: "accent_text", label: "Review required", tone: "accent", rank: nil),
         "draft": StatusEntry(word: "draft", token: "dim", label: "Draft", tone: "neutral", rank: nil),
         "commented": StatusEntry(word: "commented", token: "dim", label: "Commented", tone: "neutral", rank: nil),
         "dismissed": StatusEntry(word: "dismissed", token: "dim", label: "Dismissed", tone: "neutral", rank: nil),
-        "requested": StatusEntry(word: "requested", token: "accent", label: "Requested", tone: "outline", rank: nil),
+        "requested": StatusEntry(word: "requested", token: "accent_text", label: "Requested", tone: "outline", rank: nil),
     ]
     static let file: [String: StatusEntry] = [
         "A": StatusEntry(word: "A", token: "git_added", label: "Added", tone: nil, rank: nil),

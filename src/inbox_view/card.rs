@@ -67,7 +67,8 @@ fn mark_words(item: &Item) -> String {
 
 /// The mark of an unread card, at the end of its first line. A read card keeps its place, so the times line up.
 pub fn dot(unread: bool) -> Div {
-    div().flex_none().size(z(DOT)).rounded_full().when(unread, |d| d.debug_selector(|| "inbox-unread".into()).bg(c("accent")))
+    // Not `accent`: Hive Light's amber dot fades into the yellow of a selected card.
+    div().flex_none().size(z(DOT)).rounded_full().when(unread, |d| d.debug_selector(|| "inbox-unread".into()).bg(c("accent_text")))
 }
 
 /// A card's title in the list, with a release's version when the title does not name it. `lines` is the most it takes. It stays bold for

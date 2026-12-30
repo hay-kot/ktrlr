@@ -137,7 +137,7 @@ pub struct Row {
     pub count: usize,
     /// None: nothing to expand.
     pub expanded: Option<bool>,
-    /// The shown session, or the focused terminal.
+    /// The one row with the selection fill: the focused terminal, or the shown session while no row under it is that terminal's.
     pub active: bool,
     /// A terminal row that is its session's last: its connector ends here.
     pub last: bool,
@@ -650,7 +650,7 @@ impl TreeState {
             status: s.status(),
             count: s.terminals.len(),
             expanded: (!s.terminals.is_empty()).then_some(open),
-            active: s.active,
+            active: s.active && !(open && s.terminals.iter().any(|t| t.focused)),
             last: false,
             agent: false,
             icon: None,
@@ -710,9 +710,9 @@ impl TreeState {
         rows
     }
 
-    /// Where the cursor is among `rows`: its node, else the shown session.
+    /// Where the cursor is among `rows`: its node, else the selected row.
     pub fn cursor_at(&self, rows: &[Row]) -> Option<usize> {
-        self.cursor.as_ref().and_then(|c| rows.iter().position(|r| &r.id == c)).or_else(|| rows.iter().position(|r| r.active && matches!(r.id, NodeId::Session(_))))
+        self.cursor.as_ref().and_then(|c| rows.iter().position(|r| &r.id == c)).or_else(|| rows.iter().position(|r| r.active))
     }
 
     /// Moves the cursor or changes expand state; Enter opens. `rows` are the
@@ -1029,6 +1029,24 @@ mod tests {
             ["v Hive", "  hive", "v ktrlr [blocked]", "  v api [working]", "    p1 [working]", "    p2", "  v docs [blocked]", "    p3 [blocked]", "v Other folders", "  v notes", "    p4",]
         );
         assert!(rows[5].last && !rows[4].last, "p2 ends api's terminals, p1 does not");
+    }
+
+    /// t-whim4h90: one row has the selection fill, the open tab's, or its session's when the tab has no row on screen.
+    #[test]
+    fn only_the_open_tabs_row_is_selected_or_its_session_when_that_row_is_hidden() {
+        let mut list = sample();
+        list[0].terminals[1].focused = true;
+        let selected = |state: &TreeState, list: &[Session]| -> Vec<String> { state.rows(list).into_iter().filter(|r| r.active).map(|r| r.label).collect() };
+        let mut state = TreeState::default();
+        assert_eq!(selected(&state, &list), ["p2"]);
+        let rows = state.rows(&list);
+        assert_eq!(state.cursor_at(&rows), rows.iter().position(|r| r.label == "p2"), "the keyboard starts at the selected row");
+        let session = rows.iter().find(|r| r.label == "api").unwrap();
+        state.toggle(session);
+        assert_eq!(selected(&state, &list), ["api"], "folded");
+        state.toggle(session);
+        list[0].terminals.clear();
+        assert_eq!(selected(&state, &list), ["api"], "no tab rows");
     }
 
     #[test]

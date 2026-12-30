@@ -439,7 +439,7 @@ impl TasksView {
             .pl(z(ui::tree::FILES.indent(row.depth)))
             .child(fold)
             .child(status_button)
-            .when(epic, |d| d.child(ui::icon(Icon::Layers, 15.0, c("accent"))))
+            .when(epic, |d| d.child(ui::icon(Icon::Layers, 15.0, c("accent_text"))))
             .child(
                 div()
                     .flex_1()

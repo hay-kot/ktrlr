@@ -3449,7 +3449,7 @@ impl DiffView {
                         let viewed = self.is_viewed(&f.path);
                         // A viewed file shows the check in its icon's place, so nothing moves.
                         let mark = if viewed {
-                            ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("accent")).into_any_element()
+                            ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("accent_text")).into_any_element()
                         } else {
                             file_tree::row_icon(file_tree::for_file(f.path.rsplit('/').next().unwrap_or(&f.path))).into_any_element()
                         };
@@ -3684,29 +3684,27 @@ impl RowHook {
         gutter.cursor_pointer().on_mouse_down(MouseButton::Left, move |event, window, cx| down(event, window, cx))
     }
 
-    /// The quiet row tint under the pointer, so a person sees the line before pressing. It is a row's first child: the text,
-    /// the gutter's marks and the selection paint over it.
+    /// The quiet row tint under the pointer, so a person sees the line before pressing.
     fn hover_tint() -> Div {
         div().absolute().inset_0().group_hover(ROW_GROUP, |s| s.bg(c("row_step")))
     }
 
-    /// The tints under a row's text: a share thread's mark, which is opaque, then the hover tint over it.
+    /// The tints of a row, its first children: the text and the gutter's marks paint over them, and a changed line keeps its own
+    /// fill under them. A share thread's mark is opaque, so it comes first. Then the tint of `ui::quiet_selection`, or the hover's.
     fn under(&self) -> impl Iterator<Item = Div> {
         let thread = self.thread.map(|active| div().absolute().inset_0().bg(c(if active { "comment_mark_active" } else { "comment_mark" })));
-        thread.into_iter().chain([Self::hover_tint()])
+        let row = if self.selected { div().absolute().inset_0().bg(c("row_selected")) } else { Self::hover_tint() };
+        thread.into_iter().chain([row])
     }
 
-    /// The row extends a selection that is being dragged, and shows one it is part of: the quiet selection, a left bar and a faint step.
+    /// The row extends a selection that is being dragged.
     fn row(&self, row: Div) -> Div {
         let over = self.over.clone();
-        row.relative()
-            .group(ROW_GROUP)
-            .on_mouse_move(move |event, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    over(cx);
-                }
-            })
-            .when(self.selected, |d| d.child(div().absolute().inset_0().bg(c("row_step"))).child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(c("focus"))))
+        row.relative().group(ROW_GROUP).on_mouse_move(move |event, _, cx| {
+            if event.pressed_button == Some(MouseButton::Left) {
+                over(cx);
+            }
+        })
     }
 }
 
@@ -4388,6 +4386,41 @@ mod tests {
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("let a = 1;\nold_one\nold_two\nnew_one\n\tnew_two\ntail();"));
         cx.simulate_keystrokes("escape");
         cx.read(|cx| assert!(view.read(cx).text_selection.is_none(), "Escape drops it"));
+    }
+
+    /// t-whim4h90: the tint of a selected line paints under its code. The fill of a text selection belongs to the code, so it shows
+    /// where the code paints.
+    #[gpui::test]
+    fn the_tint_of_a_selected_line_paints_under_its_code(cx: &mut TestAppContext) {
+        let (view, cx) = open_code(cx);
+        for split in [false, true] {
+            if split {
+                act(&view, cx, "diff.split", json!({}));
+            }
+            let (gutter, row) = if split { ("diff-gutter-1-2", "diff-pair-2-2") } else { ("diff-gutter-0-2", "diff-row-0-2") };
+            let (from, to) = (code_start(cx, gutter), code_end(cx, row, false));
+            drag_text(cx, from, to);
+            view.update(cx, |v, cx| {
+                let path = v.changes.as_ref().unwrap().files[0].path.clone();
+                v.selection = Some(super::Selection { path, side: Side::Additions, anchor: 2, head: 2, dragging: false });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            // The file list's selected row has the same tint.
+            let at = cx.debug_bounds(gutter).unwrap().center().y;
+            let painted = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let (left, at) = (from.x.scale(window.scale_factor()), at.scale(window.scale_factor()));
+                window.painted_quads().into_iter().filter(|q| q.bounds.right() > left && q.bounds.top() < at && q.bounds.bottom() > at).collect::<Vec<_>>()
+            });
+            // In the order they are drawn: overlapping fills may share an `order`.
+            let place = |token: &str| {
+                let fill: gpui::Background = crate::settings::color(token).into();
+                painted.iter().rposition(|q| q.background == fill).unwrap_or_else(|| panic!("no {token} is painted, split: {split}"))
+            };
+            let (tint, code) = (place("row_selected"), place("selection"));
+            assert!(tint < code, "split: {split}, the tint at {tint}, the code at {code}");
+        }
     }
 
     #[gpui::test]

@@ -51,6 +51,7 @@ type Rendered = {
   items: (Rendered | string)[];
   id?: string;
   tip?: string;
+  fill?: string;
   disabled?: boolean;
   click?: (event: unknown, cx: unknown) => void;
 };
@@ -68,6 +69,7 @@ function recordElement() {
       if (method === "children") return (items: Rendered[]) => { node.items.push(...items); return proxy; };
       if (method === "when") return (yes: boolean, build: (el: Rendered) => void) => { if (yes) build(proxy); return proxy; };
       if (method === "disabled") return (off: boolean) => { node.disabled = off; return proxy; };
+      if (method === "bg") return (fill: string) => { node.fill = fill; return proxy; };
       if (method === "tooltip") return (tip: string) => { node.tip = tip; return proxy; };
       if (method === "on_click") return (action: Rendered["click"]) => { node.click = action; return proxy; };
       // A Switch reports its next value; for the tests a flip is a click.
@@ -2563,12 +2565,12 @@ test("the nav lists a page per plugin that is not built in, faded while it is of
 
     // A built-in plugin has no entry; its page keeps Plugins selected.
     view.section = "plugin:ktrlr";
-    nav = view.navList({}, false);
-    // A selected row carries the focus bar as one more child; a plugin's row also has its badges.
-    const selected = (id: string) => control(nav, id)!.items.length === (id.startsWith("st-s-plugin:") ? 4 : 3);
+    const theme = { row_selected: "tint" };
+    nav = view.navList(theme, false);
+    const selected = (id: string) => control(nav, id)!.fill === "tint";
     expect(selected("st-s-plugins")).toBe(true);
     view.section = "plugin:standup";
-    nav = view.navList({}, false);
+    nav = view.navList(theme, false);
     expect(selected("st-s-plugins")).toBe(false);
     expect(selected("st-s-plugin:standup")).toBe(true);
   } finally {

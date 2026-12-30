@@ -170,7 +170,7 @@ pub(crate) fn status_label(status: &str) -> &'static str {
 
 pub(crate) fn status_icon(status: &str, size: f32) -> Svg {
     match status {
-        "in_progress" => ui::icon(Icon::StatusInProgress, size, c("accent")),
+        "in_progress" => ui::icon(Icon::StatusInProgress, size, c("accent_text")),
         "done" => ui::icon(Icon::StatusDone, size, c("working")),
         "cancelled" => ui::icon(Icon::StatusCancelled, size, c("dim")),
         _ => ui::icon(Icon::StatusOpen, size, c("muted")),

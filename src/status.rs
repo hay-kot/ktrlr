@@ -186,7 +186,7 @@ impl PrState {
         match self {
             PrState::Open => "working",
             PrState::Draft => "dim",
-            PrState::Merged => "accent",
+            PrState::Merged => "accent_text",
             PrState::Closed => "danger",
         }
     }
@@ -402,7 +402,7 @@ impl Review {
         match self {
             Review::Approved => CiState::Passing.token(),
             Review::ChangesRequested => "danger",
-            Review::Required | Review::Requested => "accent",
+            Review::Required | Review::Requested => "accent_text",
             Review::Draft | Review::Commented | Review::Dismissed => "dim",
         }
     }

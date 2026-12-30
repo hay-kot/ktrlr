@@ -4123,14 +4123,14 @@ export default class Settings extends View {
       .py(7)
       .items_center()
       .cursor_pointer()
-      // ui::quiet_selection, as every tree: the focus bar, the row_step surface and focus text.
-      .when(on, (el) => el.bg(t.row_step).child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.focus)))
-      .hover((st) => st.bg(t.row_step))
+      // ui::quiet_selection, as every tree: one tint, and the pointer does not replace it.
+      .when(on, (el) => el.bg(t.row_selected))
+      .when(!on, (el) => el.hover((st) => st.bg(t.row_step)))
       .on_click((_e, cx) => this.open(id, cx))
       .when(Boolean(tip), (el) => el.tooltip(tip))
       // A plugin's entry has no icon; its name lines up with the page names above it.
-      .child(icon ? svg(I(icon)).size(15).flex_none().text_color(on ? t.focus : t.dim) : div().w(15).flex_none())
-      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.field).text_color(on ? t.focus : t.muted).child(label));
+      .child(icon ? svg(I(icon)).size(15).flex_none().text_color(on ? t.foreground : t.dim) : div().w(15).flex_none())
+      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.field).text_color(on ? t.foreground : t.muted).child(label));
   }
 
   // The filter over every page, in the sidebar's row style. It stays put; the page list scrolls under it.
@@ -4176,7 +4176,7 @@ export default class Settings extends View {
           // A plugin page with no entry of its own keeps Plugins selected.
           const on = s.id === this.section || (s.id === "plugins" && Boolean(page) && !listed);
           return this.navRow(t, s.id, on, s.title, s.icon)
-            .when(s.id === "updates" && (waiting || pulled), (el) => el.child(div().id("st-nav-updates-dot").w(7).h(7).rounded(RADIUS.sm).bg(pulled ? t[LEVEL.error.token] : t.accent)));
+            .when(s.id === "updates" && (waiting || pulled), (el) => el.child(div().id("st-nav-updates-dot").w(7).h(7).rounded(RADIUS.sm).bg(pulled ? t[LEVEL.error.token] : t.accent_text)));
         }))));
   }
 
