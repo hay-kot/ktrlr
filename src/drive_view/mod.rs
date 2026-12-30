@@ -462,7 +462,7 @@ impl DriveView {
         view
     }
 
-    fn load<T: Send + 'static>(
+    fn load<T: Send + Sync + 'static>(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
@@ -470,7 +470,7 @@ impl DriveView {
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let backend = self.backend.clone();
-        let fetch = cx.background_executor().spawn(async move { work(backend) });
+        let fetch = crate::daemon::spawn_calls(cx.background_executor(), move || work(backend));
         cx.spawn_in(window, async move |this, cx| {
             let result = fetch.await;
             this.update_in(cx, |this, window, cx| done(this, result, window, cx)).ok();
@@ -1727,13 +1727,12 @@ impl DriveView {
     fn watch_file(&mut self, cx: &mut Context<Self>) {
         let Some((machine, path)) = self.file.clone() else { return };
         let backend = self.backend.clone();
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(e) = backend.watch_file(&machine, &path) {
-                    tracing::debug!(%machine, %path, error = %e, "cannot watch the linked file");
-                }
-            })
-            .detach();
+        crate::daemon::spawn_calls(cx.background_executor(), move || {
+            if let Err(e) = backend.watch_file(&machine, &path) {
+                tracing::debug!(%machine, %path, error = %e, "cannot watch the linked file");
+            }
+        })
+        .detach();
     }
 
     fn show_html(&mut self, doc: &Document, window: &mut Window, cx: &mut Context<Self>) {

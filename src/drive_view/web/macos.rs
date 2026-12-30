@@ -87,11 +87,9 @@ pub fn create(backend: Arc<dyn Backend>, project: &str, path: &str, events: WebE
     cx.spawn(async move |cx| {
         while let Ok(Request { id, key, task, path }) = incoming.recv().await {
             let (backend, project, state) = (backend.clone(), project.clone(), state.clone());
-            let work = cx.background_executor().spawn(async move {
-                match path {
-                    Ok(path) => serve::respond(&*backend, &project, &path),
-                    Err(status) => serve::refusal(status),
-                }
+            let work = crate::daemon::spawn_calls(cx.background_executor(), move || match path {
+                Ok(path) => serve::respond(&*backend, &project, &path),
+                Err(status) => serve::refusal(status),
             });
             cx.spawn(async move |_| deliver(&state, id, key, &task, work.await)).detach();
         }

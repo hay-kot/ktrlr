@@ -238,7 +238,7 @@ impl DiffView {
         // Approve, because the other verdicts refuse a post with nothing new in it, and then the dry run would not say which comments are on the pull request already.
         let request = PublishRequest { comments: dialog.rows.iter().map(|r| r.id.clone()).collect(), event: PublishEvent::Approve, body: None, dry_run: true };
         let (source, session) = (self.source.clone(), self.session.clone());
-        let task = cx.background_executor().spawn(async move { source.publish(&session, request) });
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.publish(&session, request));
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, _, cx| {
@@ -331,7 +331,7 @@ impl DiffView {
         dialog.error = None;
         let request = PublishRequest { comments, event, body, dry_run: false };
         let (source, session) = (self.source.clone(), self.session.clone());
-        let task = cx.background_executor().spawn(async move { source.publish(&session, request) });
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.publish(&session, request));
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {

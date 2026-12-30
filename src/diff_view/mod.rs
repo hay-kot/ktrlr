@@ -161,6 +161,31 @@ struct NoteBox {
     _submit: Subscription,
 }
 
+/// Whether a read has no answer yet. Daemon news in the meantime is held until it has: a daemon that starts sends many
+/// events before it answers, and a read for each filled the queue of calls (t-olm826zd).
+#[derive(Default)]
+struct Reading {
+    running: bool,
+    news: bool,
+}
+
+impl Reading {
+    fn start(&mut self) {
+        *self = Reading { running: true, news: false };
+    }
+
+    /// Whether a read runs. The news that asks is then held for `end`.
+    fn holds_news(&mut self) -> bool {
+        self.news |= self.running;
+        self.running
+    }
+
+    /// Whether news came during the read.
+    fn end(&mut self) -> bool {
+        std::mem::take(self).news
+    }
+}
+
 pub struct DiffView {
     session: String,
     target: Target,
@@ -177,6 +202,7 @@ pub struct DiffView {
     error: Option<String>,
     /// Each read of `diff.changes` gets a number, and answers for an older one are dropped.
     read: u64,
+    reading: Reading,
     loaded: HashMap<String, FileDiff>,
     /// The `WINDOW`s of files asked for during this read.
     asked: HashSet<usize>,
@@ -228,6 +254,7 @@ pub struct DiffView {
     reviews_seen: u64,
     /// Each read of the reviews gets a number, and answers for an older one are dropped.
     review_read: u64,
+    reviews_reading: Reading,
     /// Why the last review call failed; shown until the next one works.
     review_error: Option<String>,
     /// The last read of the reviews failed: the next daemon news reads them again.
@@ -298,6 +325,7 @@ pub struct DiffView {
     refs: Vec<String>,
     /// The last read of the refs failed: the next daemon news reads them again.
     refs_failed: bool,
+    refs_reading: Reading,
     share: Option<ShareMode>,
     /// Files one read asks for (`DiffSource::window`).
     window: usize,
@@ -499,6 +527,7 @@ impl DiffView {
             had_files: false,
             error: None,
             read: 0,
+            reading: Reading::default(),
             loaded: HashMap::new(),
             asked: HashSet::new(),
             spans: HashMap::new(),
@@ -531,6 +560,7 @@ impl DiffView {
             reviews: None,
             reviews_seen: 0,
             review_read: 0,
+            reviews_reading: Reading::default(),
             review_error: None,
             reviews_failed: false,
             cards: Vec::new(),
@@ -570,6 +600,7 @@ impl DiffView {
             ref_picker,
             refs: Vec::new(),
             refs_failed: false,
+            refs_reading: Reading::default(),
             window: files_per_read,
             share,
             visible: 0..0,
@@ -680,15 +711,20 @@ impl DiffView {
         if self.session.is_empty() {
             return;
         }
+        self.refs_reading.start();
         let (source, session) = (self.source.clone(), self.session.clone());
-        let task = cx.background_executor().spawn(async move { source.branches(&session) });
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.branches(&session));
         cx.spawn(async move |this, cx| {
             // No refs only leaves the default branch to pick; the diff itself says what failed.
             let refs = task.await;
             this.update(cx, |this, cx| {
+                let news = this.refs_reading.end();
                 this.refs_failed = refs.is_err();
                 this.refs = refs.unwrap_or_default();
                 this.sync_pickers(cx);
+                if news && this.refs_failed {
+                    this.read_branches(cx);
+                }
             })
             .ok();
         })
@@ -772,16 +808,16 @@ impl DiffView {
     /// A pane restored with the window reads before the daemon is up: a failed read tries again on its next news, which
     /// the daemon's answer to the app's connect is.
     fn on_daemon_news(&mut self, cx: &mut Context<Self>) {
-        if self.source.news(&self.session) != self.seen || self.error.is_some() {
+        if !self.reading.holds_news() && (self.source.news(&self.session) != self.seen || self.error.is_some()) {
             self.refresh(cx);
         }
         if self.share.is_some() {
             return;
         }
-        if crate::daemon::review_changes(&self.session) != self.reviews_seen || self.reviews_failed {
+        if !self.reviews_reading.holds_news() && (crate::daemon::review_changes(&self.session) != self.reviews_seen || self.reviews_failed) {
             self.on_review_changed(cx);
         }
-        if self.refs_failed {
+        if !self.refs_reading.holds_news() && self.refs_failed {
             self.read_branches(cx);
         }
     }
@@ -798,9 +834,10 @@ impl DiffView {
         }
         self.seen = self.source.news(&self.session);
         self.read += 1;
+        self.reading.start();
         let read = self.read;
         let (source, session, target) = (self.source.clone(), self.session.clone(), self.target.clone());
-        let task = cx.background_executor().spawn(async move { source.changes(&session, &target) });
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.changes(&session, &target));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| this.changes_read(read, result, cx)).ok();
@@ -812,7 +849,7 @@ impl DiffView {
     /// A daemon without `review.state` (an older machine) leaves the pane with no marks: the diff reads on.
     fn read_viewed(&mut self, cx: &mut Context<Self>) {
         let (source, session) = (self.source.clone(), self.session.clone());
-        let task = cx.background_executor().spawn(async move { source.viewed(&session) });
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.viewed(&session));
         cx.spawn(async move |this, cx| {
             let Ok(marks) = task.await else { return };
             this.update(cx, |this, cx| {
@@ -860,7 +897,7 @@ impl DiffView {
             self.reveal(next, cx);
         }
         let (source, session) = (self.source.clone(), self.session.clone());
-        let task = cx.background_executor().spawn(async move { source.set_viewed(&session, &path, &version, on) });
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.set_viewed(&session, &path, &version, on));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -895,6 +932,10 @@ impl DiffView {
     fn changes_read(&mut self, read: u64, result: Result<Changes, String>, cx: &mut Context<Self>) {
         if read != self.read {
             return;
+        }
+        // The checkout changed while this read ran, so its answer may be old already, or the daemon came up after it failed.
+        if self.reading.end() && (self.source.news(&self.session) != self.seen || result.is_err()) {
+            self.refresh(cx);
         }
         let changes = match result {
             Ok(changes) => changes,
@@ -938,7 +979,9 @@ impl DiffView {
         for window in windows {
             self.read_window(window, cx);
         }
-        self.reveal_pending_path(cx);
+        if !self.reading.running {
+            self.reveal_pending_path(cx);
+        }
     }
 
     /// Shows the file `path` of the list, now or when the list arrives.
@@ -971,7 +1014,7 @@ impl DiffView {
         }
         let read = self.read;
         let (source, session, target) = (self.source.clone(), self.session.clone(), self.target.clone());
-        let task = cx.background_executor().spawn(async move {
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || {
             let result = source.files(&session, &target, &paths);
             (paths, result)
         });
@@ -1459,7 +1502,7 @@ impl DiffView {
         let last = gap == diff.hunks.len();
         let (read, source, session, target) = (self.read, self.source.clone(), self.session.clone(), self.target.clone());
         let styles = ktrlr_shell::SyntaxStyles(crate::markdown::highlight::syntax_colors());
-        let task = cx.background_executor().spawn(async move {
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || {
             source.context(&session, &target, &path, from, to).map(|rows| {
                 let spans = stream::highlight_rows(&path, &rows, &styles);
                 (rows, spans)
@@ -1613,13 +1656,15 @@ impl DiffView {
         }
         self.reviews_seen = crate::daemon::review_changes(&self.session);
         self.review_read += 1;
+        self.reviews_reading.start();
         let read = self.review_read;
         let (source, session) = (self.source.clone(), self.session.clone());
-        let task = cx.background_executor().spawn(async move { source.state(&session) });
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.state(&session));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 if read == this.review_read {
+                    let news = this.reviews_reading.end();
                     match result {
                         Ok(state) => {
                             this.reviews_failed = false;
@@ -1632,6 +1677,9 @@ impl DiffView {
                             }
                             this.reviews_failed = !e.session_gone;
                         }
+                    }
+                    if news && (crate::daemon::review_changes(&this.session) != this.reviews_seen || this.reviews_failed) {
+                        this.on_review_changed(cx);
                     }
                 }
             })
@@ -1651,7 +1699,7 @@ impl DiffView {
         self.rebuild(cx);
         if unseen {
             let (source, session) = (self.source.clone(), self.session.clone());
-            cx.background_executor().spawn(async move { source.seen(&session) }).detach();
+            crate::daemon::spawn_calls(cx.background_executor(), move || source.seen(&session)).detach();
         }
     }
 
@@ -1662,7 +1710,7 @@ impl DiffView {
         }
         cx.notify();
         let (source, session) = (self.source.clone(), self.session.clone());
-        let task = cx.background_executor().spawn(async move { source.clear_description(&session) });
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.clear_description(&session));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {
@@ -1692,7 +1740,7 @@ impl DiffView {
         }
         self.rebuild(cx);
         let (source, session) = (self.source.clone(), self.session.clone());
-        let task = cx.background_executor().spawn(async move { source.dismiss(&session, target) });
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.dismiss(&session, target));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {
@@ -1875,7 +1923,7 @@ impl DiffView {
         composer.busy = true;
         let saved = composer.input.entity_id();
         let (source, session) = (self.source.clone(), self.session.clone());
-        let task = cx.background_executor().spawn(async move { source.comment(&session, &target, write) });
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.comment(&session, &target, write));
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
@@ -1910,7 +1958,7 @@ impl DiffView {
 
     fn delete_draft(&mut self, id: String, cx: &mut Context<Self>) {
         let (source, session) = (self.source.clone(), self.session.clone());
-        let task = cx.background_executor().spawn(async move { source.uncomment(&session, &id) });
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.uncomment(&session, &id));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {
@@ -2239,7 +2287,7 @@ impl DiffView {
         self.sending = true;
         self.send_menu = false;
         let (source, session) = (self.source.clone(), self.session.clone());
-        let task = cx.background_executor().spawn(async move { source.send(&session, request) });
+        let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.send(&session, request));
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, _, cx| {
@@ -3918,6 +3966,7 @@ mod tests {
         /// review.state fails because the daemon no longer has the session.
         session_gone: Arc<Mutex<bool>>,
         state_reads: Arc<Mutex<u32>>,
+        branch_reads: Arc<Mutex<u32>>,
         dismissed: Arc<Mutex<Vec<Dismiss>>>,
         descriptions_cleared: Arc<Mutex<u32>>,
         seen_calls: Arc<Mutex<u32>>,
@@ -3999,6 +4048,7 @@ mod tests {
             Ok((from..=to.min(if self.file_end == 0 { 12 } else { self.file_end })).map(|n| Row { kind: RowKind::Context, old_line: n, new_line: n, text: format!("line {n}") }).collect())
         }
         fn branches(&self, _: &str) -> Result<Vec<String>, String> {
+            *self.branch_reads.lock().unwrap() += 1;
             if *self.no_daemon.lock().unwrap() {
                 return Err("no ktrl daemon answers".into());
             }
@@ -5023,6 +5073,65 @@ mod tests {
             assert_eq!((v.cards.len(), v.reviews_failed), (3, false), "the cards show once the daemon answers");
             assert_eq!((v.refs.clone(), v.refs_failed), (vec!["refs/remotes/origin/dev".to_owned()], false));
         });
+    }
+
+    /// t-olm826zd: a daemon that starts sends many events before it answers, and each one sent another read of all three.
+    #[gpui::test]
+    fn daemon_news_during_a_read_sends_no_second_one(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), ..Fake::default() };
+        *fake.no_daemon.lock().unwrap() = true;
+        let (targets, branch_reads, spare) = (fake.targets.clone(), fake.branch_reads.clone(), fake.spare());
+        let (view, cx) = open(cx, fake);
+        let reads = || (targets.lock().unwrap().len(), *branch_reads.lock().unwrap(), *spare.state_reads.lock().unwrap());
+        let (changes, branches, reviews) = reads();
+        *spare.no_daemon.lock().unwrap() = false;
+        view.update(cx, |v, cx| {
+            v.error = Some("the daemon closed the connection".into());
+            for _ in 0..20 {
+                v.on_daemon_news(cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(reads(), (changes + 1, branches + 1, reviews + 1));
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!((v.error.clone(), v.reviews_failed, v.refs_failed), (None, false, false));
+        });
+    }
+
+    /// The daemon's connect can be the last news for a while. When it comes during a read that then fails, the pane reads once more.
+    #[gpui::test]
+    fn news_during_a_read_that_fails_reads_again(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), ..Fake::default() };
+        *fake.no_daemon.lock().unwrap() = true;
+        let (branch_reads, spare) = (fake.branch_reads.clone(), fake.spare());
+        let (view, cx) = open(cx, fake);
+        let reads = || (*branch_reads.lock().unwrap(), *spare.state_reads.lock().unwrap());
+        let (branches, reviews) = reads();
+        view.update(cx, |v, cx| {
+            v.on_daemon_news(cx);
+            v.on_daemon_news(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(reads(), (branches + 2, reviews + 2), "the news held during the failed read, and none after it");
+    }
+
+    /// A change during a read is not lost: the pane reads once more when the answer is there.
+    #[gpui::test]
+    fn a_change_during_a_read_is_read_after_it(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), ..Fake::default() };
+        let (targets, spare) = (fake.targets.clone(), fake.spare());
+        let (view, cx) = open(cx, fake);
+        view.update(cx, |v, _| v.session = "gap-read/session/s-1".into());
+        let (changes, reviews) = (targets.lock().unwrap().len(), *spare.state_reads.lock().unwrap());
+        view.update(cx, |v, cx| {
+            for _ in 0..3 {
+                crate::daemon::count_gap_for_test("gap-read");
+                v.on_daemon_news(cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!((targets.lock().unwrap().len(), *spare.state_reads.lock().unwrap()), (changes + 2, reviews + 2));
     }
 
     /// A pane left open on a session the daemon removed reads its reviews once and stops: each daemon event would

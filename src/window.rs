@@ -7323,7 +7323,7 @@ impl AppWindow {
             let home = home.clone();
             cx.spawn(async move |this, cx| {
                 let asked = cwd.clone();
-                let (info, repo, retry) = cx.background_executor().spawn(async move { folder_info(&asked, &home, on.as_deref()) }).await;
+                let (info, repo, retry) = crate::daemon::spawn_calls(cx.background_executor(), move || folder_info(&asked, &home, on.as_deref())).await;
                 let _ = this.update(cx, |this, cx| {
                     let mut changed = false;
                     // Not one that moved on meanwhile: its own answer is coming.

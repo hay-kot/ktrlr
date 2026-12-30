@@ -247,7 +247,7 @@ impl TableView {
                 let Ok(order) = this.update(cx, |this, _| this.pending.clone().unwrap_or_else(|| this.order.clone())) else { return };
                 let ask = Ask { count: 0, order, ..first_ask() };
                 let (backend, project, path) = (backend.clone(), project.clone(), path.clone());
-                let reply = cx.background_executor().spawn(async move { backend.table(&project, &path, &ask) }).await;
+                let reply = crate::daemon::spawn_calls(cx.background_executor(), move || backend.table(&project, &path, &ask)).await;
                 let done = this.update(cx, |this, cx| this.took_facts(reply, cx)).unwrap_or(true);
                 if done {
                     return;
@@ -317,7 +317,7 @@ impl TableView {
         for key in self.pages.wanted(rows, columns, self.shown_rows) {
             let ask = Ask { from: key.0 * PAGE_ROWS, count: PAGE_ROWS as u32, column: (key.1 * BLOCK_COLUMNS) as u32, columns: BLOCK_COLUMNS as u32, cell_limit: None, order: self.order.clone() };
             let (backend, project, path, generation) = (self.backend.clone(), self.project.clone(), self.path.clone(), self.generation);
-            let fetch = cx.background_executor().spawn(async move { backend.table(&project, &path, &ask) });
+            let fetch = crate::daemon::spawn_calls(cx.background_executor(), move || backend.table(&project, &path, &ask));
             cx.spawn(async move |this, cx| {
                 let reply = fetch.await;
                 this.update(cx, |this, cx| {
@@ -795,7 +795,7 @@ impl TableView {
         self.whole = Some(Whole { at, file_row, text: None });
         let ask = Ask { from: at.row, count: 1, column: at.column as u32, columns: 1, cell_limit: Some(WHOLE_CELL), order: self.order.clone() };
         let (backend, project, path, generation) = (self.backend.clone(), self.project.clone(), self.path.clone(), self.generation);
-        let fetch = cx.background_executor().spawn(async move { backend.table(&project, &path, &ask) });
+        let fetch = crate::daemon::spawn_calls(cx.background_executor(), move || backend.table(&project, &path, &ask));
         cx.spawn(async move |this, cx| {
             let reply = fetch.await;
             this.update(cx, |this, cx| {
@@ -832,7 +832,7 @@ impl TableView {
         let single = rows.end - rows.start == 1 && columns.len() == 1;
         self.note = Some("Copying...".into());
         cx.notify();
-        let read = cx.background_executor().spawn(async move { copy_text(&*backend, &project, &path, &order, rows, columns, single) });
+        let read = crate::daemon::spawn_calls(cx.background_executor(), move || copy_text(&*backend, &project, &path, &order, rows, columns, single));
         cx.spawn(async move |this, cx| {
             let text = read.await;
             this.update(cx, |this, cx| {

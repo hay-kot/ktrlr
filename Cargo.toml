@@ -70,6 +70,9 @@ ktrlr-core-client = { path = "crates/core-client", features = ["test-support"] }
 syn = { version = "2", features = ["full", "visit"] }
 tempfile = "3"
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14" }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui_wgpu = { package = "gpui-pre-wgpu", path = "vendor/gpui-pre-wgpu", features = ["test-support"] }
 skrifa = "=0.44.0"

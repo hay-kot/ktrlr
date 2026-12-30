@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- The app no longer stands still for about 2 seconds shortly after it restarts for an update, when many diff and Drive tabs are open.
+
 ## [0.1.365] - 2026-12-29
 
 ### Sessions

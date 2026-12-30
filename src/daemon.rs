@@ -3279,6 +3279,13 @@ pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
     call_through(&CALLS, &crate::mods::daemon_paths(), method, params)
 }
 
+/// Runs `work`, which calls the daemon, on a thread of its own. A call blocks its thread while it waits for a connection.
+/// On the background executor's threads that stops every timer and background task once enough calls wait: macOS gives
+/// the process a fixed number of them, and a restored window with many Drive and diff panes asks for more (t-olm826zd).
+pub fn spawn_calls<T: Send + Sync + 'static>(executor: &gpui::BackgroundExecutor, work: impl FnOnce() -> T + Send + 'static) -> gpui::Task<T> {
+    executor.scheduler_executor().spawn_dedicated(|_| async move { work() })
+}
+
 fn call_through(pool: &Pool, paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
     crate::ui_watch::off_ui_thread(method);
     let held = ktrlr_proto::held_reply(method, &params).is_some();
@@ -3644,6 +3651,36 @@ mod tests {
         while got.lock().unwrap().iter().filter(|m| *m == method).count() < count {
             assert!(std::time::Instant::now() < deadline, "{method} never reached the daemon {count} times");
             std::thread::yield_now();
+        }
+    }
+
+    /// t-olm826zd: after an update the app stood still for 2 s, because calls that waited held every background thread.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn calls_that_wait_leave_the_background_executor_free() {
+        // More than macOS lets the executor have (`kern.wq_max_constrained_threads`: 64, or 5 a core).
+        let calls = std::thread::available_parallelism().map_or(64, |cores| cores.get() * 5).max(64) * 2;
+        let executor = gpui::BackgroundExecutor::new(Arc::new(gpui_apple::AppleDispatcher::new()));
+        let (release, held) = async_channel::bounded::<()>(1);
+        let waiting: Vec<_> = (0..calls)
+            .map(|_| {
+                let held = held.clone();
+                spawn_calls(&executor, move || held.recv_blocking().is_err())
+            })
+            .collect();
+        let (fired, timer) = std::sync::mpsc::channel();
+        let clock = executor.clone();
+        executor
+            .spawn(async move {
+                clock.timer(Duration::from_millis(1)).await;
+                fired.send(()).ok();
+            })
+            .detach();
+        let ran = timer.recv_timeout(Duration::from_secs(30));
+        drop(release);
+        assert!(ran.is_ok(), "no timer fires while {calls} calls wait");
+        for call in waiting {
+            assert!(gpui::block_on(call), "a call ends once it is let go");
         }
     }
 
