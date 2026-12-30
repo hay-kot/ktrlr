@@ -313,14 +313,14 @@ fn talk(inner: &Arc<Inner>, connection: u64, stream: &Stream, call: &Call) -> io
         };
         match outcome {
             Outcome::Reply(result) => {
-                let read = result.as_ref().ok().filter(|_| method == "ask.wait").and_then(|reply| crate::late_answers::read_by_its_agent(caller.as_ref(), reply));
+                let taken = result.as_ref().ok().filter(|_| matches!(method.as_str(), "ask.create" | "ask.wait")).and_then(|reply| crate::late_answers::take(inner, caller.as_ref(), reply));
                 let line = reply(id, result);
                 crate::meter::sent("reply", &method, &line);
-                write_line(&mut out, &line)?;
-                // Only once the reply went: the agent can have ended the `ktrl` that waited.
-                if let Some(ask) = read {
-                    crate::late_answers::note_read(inner, &ask);
+                let written = write_line(&mut out, &line);
+                if let Some(taken) = taken {
+                    crate::late_answers::note_taken(inner, &taken, written.is_ok());
                 }
+                written?;
             }
             Outcome::Stop => {
                 write_line(&mut out, &reply(id, Ok(json!({}))))?;

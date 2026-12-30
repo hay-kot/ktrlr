@@ -599,10 +599,10 @@ impl Harness {
         if let Ok(text) = std::fs::read_to_string(paths.data_home.join("terminal-ready")) {
             options.agent_patience.terminal_ready = Duration::from_millis(text.trim().parse().unwrap());
         }
-        // A test of late answers writes how long they wait for a reader and after an unanswered send (`quick_late_answers`).
+        // A test of late answers writes how long they wait for a reader, after an unanswered send and for an agent to wake up (`quick_late_answers`).
         if let Ok(text) = std::fs::read_to_string(paths.data_home.join("late-answers")) {
             let ms: Vec<Duration> = text.split(' ').map(|n| Duration::from_millis(n.parse().unwrap())).collect();
-            options.late_answer_patience = ktrlr_daemon::LateAnswerPatience { reader: ms[0], unanswered: ms[1] };
+            options.late_answer_patience = ktrlr_daemon::LateAnswerPatience { reader: ms[0], unanswered: ms[1], woken: ms[2] };
         }
         // A test that wants to run `workflow.migrate` itself drops this marker in `prepare`.
         options.migrate_workflows = !paths.data_home.join("manual-migration").exists();
@@ -29784,7 +29784,12 @@ fn an_ask_that_outlives_its_session_stays_over_an_agent_close_a_stop_a_delete_an
 }
 
 fn quick_late_answers(paths: &Paths) {
-    std::fs::write(paths.data_home.join("late-answers"), "50 300").unwrap();
+    std::fs::write(paths.data_home.join("late-answers"), "50 300 50").unwrap();
+}
+
+/// As `quick_late_answers`, with time for a reply to come before the message and for the agent to wake up with it.
+fn late_answers_that_wait_for_a_wake(paths: &Paths) {
+    std::fs::write(paths.data_home.join("late-answers"), "3000 300 60000").unwrap();
 }
 
 /// Starts a daemon with quick late answers and a session of each stub agent in the conversation view: claude, which wants a permission in
@@ -29807,6 +29812,17 @@ fn claude_and_pi_with_quick_late_answers() -> (Harness, String, String) {
 fn asked_and_answered(h: &Harness, session: &str, agent: &str, question: &str) -> String {
     let ask = ask_of(&mut conn_as_agent(h, session, None, Some(agent)), question, json!({}));
     assert_eq!((&ask["nonblocking"], &ask["answer_follows"]), (&json!(true), &json!(true)), "{ask}");
+    answered_by_the_person(h, &ask)
+}
+
+/// As `asked_and_answered`, for an ask whose agent waited, got `pending` and did not wait again.
+fn waited_and_answered(h: &Harness, session: &str, agent: &str, question: &str) -> String {
+    let ask = ask_of(&mut conn_as_agent(h, session, None, Some(agent)), question, json!({"wait": 0.001}));
+    assert_eq!((ask["status"].as_str(), ask.get("nonblocking"), &ask["answer_follows"]), (Some("pending"), None, &json!(true)), "{ask}");
+    answered_by_the_person(h, &ask)
+}
+
+fn answered_by_the_person(h: &Harness, ask: &Value) -> String {
     h.conn().call("ask.answer", json!({"id": ask["id"], "answer": ["Yes"], "note": "after lunch"})).unwrap();
     bare(ask["id"].as_str().unwrap()).to_owned()
 }
@@ -29981,7 +29997,7 @@ fn a_late_answer_waits_for_an_idle_terminal_with_no_draft_and_is_typed_once() {
     terminal_is(&h, &blocked.1, "blocked");
     terminal_is(&h, &drafting.1, "idle");
     terminal_is(&h, &free.1, "idle");
-    let held = [&blocked, &drafting].map(|(id, _)| asked_and_answered(&h, id, "claude", "Ship it?"));
+    let held = [asked_and_answered(&h, &blocked.0, "claude", "Ship it?"), waited_and_answered(&h, &drafting.0, "claude", "Ship it?")];
     let typed = asked_and_answered(&h, &free.0, "claude", "Ship it?");
     delivered(&h, &typed);
     assert_eq!(held.each_ref().map(|ask| delivery_of(&h, ask)), [Some("owed".to_owned()), Some("owed".to_owned())]);
@@ -30072,6 +30088,253 @@ fn a_reply_reaches_the_agent_that_asked() {
     h.conn().call("ask.reply", json!({"id": ask["id"], "text": "ask me tomorrow"})).unwrap();
     delivered(&h, bare(ask["id"].as_str().unwrap()));
     assert!(h.fake.core.lock().unwrap().sent[0].1.ends_with("Reply: ask me tomorrow"));
+}
+
+#[test]
+fn an_answer_or_reply_after_the_agent_stopped_waiting_reaches_it_once() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [(id, address)] = claude_terminals(&h, ["gave-up"]);
+    terminal_is(&h, &address, "done");
+    delivered(&h, &waited_and_answered(&h, &id, "claude", "Ship it?"));
+    let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), "And now?", json!({"wait": 0.001}));
+    h.conn().call("ask.reply", json!({"id": ask["id"], "text": "ask me tomorrow"})).unwrap();
+    delivered(&h, bare(ask["id"].as_str().unwrap()));
+    let sent: Vec<String> = h.fake.core.lock().unwrap().sent.iter().map(|(_, text)| text.clone()).collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[0].contains("Answer: Yes") && sent[1].ends_with("Reply: ask me tomorrow"), "{sent:?}");
+}
+
+/// Calls `method` as the session's claude on a thread of its own, which holds until the ask settles.
+fn held_by_claude(h: &Harness, session: &str, method: &'static str, params: Value) -> std::thread::JoinHandle<Value> {
+    let mut conn = conn_as_agent(h, session, None, Some("claude"));
+    std::thread::spawn(move || conn.call(method, params).unwrap())
+}
+
+fn the_pending_ask(h: &Harness, session: &str) -> Value {
+    let mut conn = h.conn();
+    test_support::wait_for_some("the ask to wait", || conn.call("ask.list", json!({"session": session})).unwrap()["asks"].get(0).cloned())
+}
+
+#[test]
+fn an_answer_the_agent_got_as_a_reply_in_its_turn_is_not_sent_too() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [(id, address)] = claude_terminals(&h, ["waits"]);
+    terminal_is(&h, &address, "working");
+    let is_read = |ask: &str| wait_until("the read to be noted", || delivery_of(&h, ask).as_deref() == Some("read"));
+
+    let create = held_by_claude(&h, &id, "ask.create", json!({"question": "Held by create?", "options": [{"label": "Yes"}, {"label": "No"}]}));
+    let by_create = answered_by_the_person(&h, &the_pending_ask(&h, &id));
+    assert_eq!(create.join().unwrap()["status"], "answered");
+    is_read(&by_create);
+
+    let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), "Held by wait?", json!({"wait": 0.001}));
+    let wait = held_by_claude(&h, &id, "ask.wait", json!({"id": ask["id"]}));
+    let by_wait = answered_by_the_person(&h, &ask);
+    assert_eq!(wait.join().unwrap()["status"], "answered");
+    is_read(&by_wait);
+
+    let between = waited_and_answered(&h, &id, "claude", "Between two waits?");
+    conn_as_agent(&h, &id, None, Some("claude")).call("ask.wait", json!({"id": between})).unwrap();
+    is_read(&between);
+
+    // The last answer goes out once the turn ends, so by then the others would have gone.
+    let last = asked_and_answered(&h, &id, "claude", "Last?");
+    terminal_is(&h, &address, "done");
+    delivered(&h, &last);
+    let core = h.fake.core.lock().unwrap();
+    assert_eq!(core.sent.len(), 1, "{:?}", core.sent);
+}
+
+/// The agent ended its turn and left a process that waits: nobody knows whether it reads that one's output.
+#[test]
+fn an_answer_that_only_a_process_left_behind_got_is_sent() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [(id, address)] = claude_terminals(&h, ["left-behind"]);
+    terminal_is(&h, &address, "done");
+    let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), "Ship it?", json!({"wait": 0.001}));
+    let wait = held_by_claude(&h, &id, "ask.wait", json!({"id": ask["id"]}));
+    let owed = answered_by_the_person(&h, &ask);
+    assert_eq!(wait.join().unwrap()["status"], "answered");
+    delivered(&h, &owed);
+    assert_eq!(typed_into(&h), [address]);
+}
+
+/// As claude does when a command it ran in the background ends: the output of that one is the agent's copy.
+#[test]
+fn an_answer_that_a_process_left_behind_woke_the_agent_with_is_not_sent_too() {
+    let h = Harness::start_seeded(|paths, _| late_answers_that_wait_for_a_wake(paths));
+    let [(id, address)] = claude_terminals(&h, ["woken"]);
+    terminal_is(&h, &address, "done");
+    let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), "Ship it?", json!({"wait": 0.001}));
+    let wait = held_by_claude(&h, &id, "ask.wait", json!({"id": ask["id"]}));
+    let taken = answered_by_the_person(&h, &ask);
+    assert_eq!(wait.join().unwrap()["status"], "answered");
+    terminal_is(&h, &address, "working");
+    wait_until("the wake to be noted", || delivery_of(&h, &taken).as_deref() == Some("read"));
+
+    // The last answer goes out once the turn ends, so by then the other would have gone.
+    let last = asked_and_answered(&h, &id, "claude", "Last?");
+    terminal_is(&h, &address, "done");
+    delivered(&h, &last);
+    assert_eq!(typed_into(&h).len(), 1);
+}
+
+/// The answer to another ask, and a message through `session.send`, make the agent work too. That is not the agent waking up with the answer.
+#[test]
+fn a_turn_that_ktrlr_starts_in_the_terminal_does_not_count_as_a_wake() {
+    for sends in [false, true] {
+        let h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("late-answers"), if sends { "50 300 60000" } else { "3000 300 5000" }).unwrap());
+        let [(id, address)] = claude_terminals(&h, ["not-woken"]);
+        terminal_is(&h, &address, "done");
+        let other = (!sends).then(|| waited_and_answered(&h, &id, "claude", "The other?"));
+        let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), "Ship it?", json!({"wait": 0.001}));
+        let wait = held_by_claude(&h, &id, "ask.wait", json!({"id": ask["id"]}));
+        let owed = answered_by_the_person(&h, &ask);
+        assert_eq!(wait.join().unwrap()["status"], "answered");
+        match other {
+            Some(other) => delivered(&h, &other),
+            None => drop(h.conn().call("session.send", json!({"session": id, "text": "go on"})).unwrap()),
+        }
+        terminal_is(&h, &address, "working");
+        terminal_is(&h, &address, "done");
+        delivered(&h, &owed);
+        assert_eq!(typed_into(&h).len(), 2);
+    }
+}
+
+/// The agents of a session share its id: a wake of one says nothing of the answer the other's process got.
+#[cfg(unix)]
+#[test]
+fn a_wake_of_one_agent_leaves_the_answer_of_the_other_agent_of_the_session_owed() {
+    let h = Harness::start_seeded(|paths, _| {
+        let pi = executable(&paths.config_home.join("bin/pi"), STUB_PI);
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": {"profiles": {"pi": {"command": pi.to_string_lossy()}}, "open_in": {"pi": "conversation"}}}).to_string()).unwrap();
+        std::fs::write(paths.data_home.join("late-answers"), "3000 300 5000").unwrap();
+    });
+    let [(id, address)] = claude_terminals(&h, ["two-agents"]);
+    terminal_is(&h, &address, "done");
+    let mut conn = h.conn();
+    conn.call("session.open", json!({"session": id, "terminal": "agent", "agent": "pi"})).unwrap();
+    test_support::wait_for_some("pi to be ready", || {
+        let view = conn.call("conversation.show", json!({"session": id, "agent": "pi"})).ok()?;
+        (view["status"] == "idle").then_some(())
+    });
+    let taken = ["claude", "pi"].map(|agent| {
+        let mut waiter = conn_as_agent(&h, &id, None, Some(agent));
+        let ask = ask_of(&mut waiter, &format!("For {agent}?"), json!({"wait": 0.001}));
+        let held = ask["id"].clone();
+        let wait = std::thread::spawn(move || waiter.call("ask.wait", json!({"id": held})).unwrap());
+        let answered = answered_by_the_person(&h, &ask);
+        assert_eq!(wait.join().unwrap()["status"], "answered");
+        answered
+    });
+    terminal_is(&h, &address, "working");
+    wait_until("claude's wake to be noted", || delivery_of(&h, &taken[0]).as_deref() == Some("read"));
+    delivered(&h, &taken[1]);
+    assert!(typed_into(&h).is_empty(), "claude got no message");
+}
+
+/// The time for a wake is in memory only, so the next daemon sends the answer.
+#[test]
+fn a_restart_while_the_agent_may_wake_up_sends_the_answer() {
+    let mut h = Harness::start_seeded(|paths, _| late_answers_that_wait_for_a_wake(paths));
+    let [(id, address)] = claude_terminals(&h, ["restarted"]);
+    terminal_is(&h, &address, "done");
+    let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), "Ship it?", json!({"wait": 0.001}));
+    let wait = held_by_claude(&h, &id, "ask.wait", json!({"id": ask["id"]}));
+    let owed = answered_by_the_person(&h, &ask);
+    assert_eq!(wait.join().unwrap()["status"], "answered");
+    h.restart();
+    terminal_is(&h, &address, "done");
+    delivered(&h, &owed);
+    assert_eq!(typed_into(&h), [address]);
+}
+
+/// Only a turn that is known to run says that the agent reads the reply.
+#[test]
+fn an_answer_taken_while_the_terminal_shows_an_error_is_sent() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [(id, address)] = claude_terminals(&h, ["error"]);
+    terminal_is(&h, &address, "error");
+    let owed = waited_and_answered(&h, &id, "claude", "Ship it?");
+    let mut agent = conn_as_agent(&h, &id, None, Some("claude"));
+    agent.call("ask.wait", json!({"id": owed})).unwrap();
+    // The daemon notes a read before it takes the connection's next call.
+    agent.call("ask.list", json!({})).unwrap();
+    terminal_is(&h, &address, "done");
+    delivered(&h, &owed);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_turn_the_agent_begins_by_itself_takes_the_answer_and_one_the_person_starts_does_not() {
+    for wakes in [true, false] {
+        let h = Harness::start_seeded(|paths, _| {
+            let watcher = r#"( while [ -e "$0" ] && [ ! -e "$0.wake" ]; do sleep 0.05; done; [ -e "$0.wake" ] && printf '%s\n' '{"type":"agent_start"}' '{"type":"agent_settled","aborted":false}' ) &
+while IFS="#;
+            let pi = executable(&paths.config_home.join("bin/pi"), &STUB_PI.replacen("while IFS=", watcher, 1));
+            let agents = json!({"profiles": {"pi": {"command": pi.to_string_lossy()}}, "open_in": {"pi": "conversation"}});
+            std::fs::write(paths.config_home.join("daemon.json"), json!({"agents": agents}).to_string()).unwrap();
+            std::fs::write(paths.data_home.join("late-answers"), if wakes { "3000 300 60000" } else { "3000 300 5000" }).unwrap();
+        });
+        let mut conn = h.conn();
+        let id = create_id(&mut conn, json!({"name": "wakes", "path": h.folder("wakes"), "agent": "pi"}));
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+        let mut agent = conn_as_agent(&h, &id, None, Some("pi"));
+        let ask = ask_of(&mut agent, "Ship it?", json!({"wait": 0.001}));
+        let held = ask["id"].clone();
+        let wait = std::thread::spawn(move || agent.call("ask.wait", json!({"id": held})).unwrap());
+        let taken = answered_by_the_person(&h, &ask);
+        assert_eq!(wait.join().unwrap()["status"], "answered");
+        if wakes {
+            std::fs::write(h.paths.config_home.join("bin/pi.wake"), "").unwrap();
+            wait_until("the wake to be noted", || delivery_of(&h, &taken).as_deref() == Some("read"));
+            assert!(late_answers_in(&conversation_until(&mut conn, &id, |v| v["status"] == "idle")).is_empty());
+        } else {
+            conn.call("conversation.send", json!({"session": id, "text": "something else"})).unwrap();
+            delivered(&h, &taken);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answer_whose_waiting_client_died_is_sent() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [(id, address)] = claude_terminals(&h, ["died"]);
+    terminal_is(&h, &address, "working");
+    let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), "Ship it?", json!({"wait": 0.001}));
+    let mut client = conn_as_agent(&h, &id, None, Some("claude"));
+    client.stream.write_all(format!("{}\n", ktrlr_proto::request(json!(99), "ask.wait", json!({"id": ask["id"]}))).as_bytes()).unwrap();
+    drop(client);
+    let owed = answered_by_the_person(&h, &ask);
+    terminal_is(&h, &address, "done");
+    delivered(&h, &owed);
+    assert_eq!(typed_into(&h), [address]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answer_the_agent_stopped_waiting_for_outlasts_a_permission_prompt_a_stop_and_a_restart() {
+    let (mut h, claude, pi) = claude_and_pi_with_quick_late_answers();
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": claude, "text": "make a file"})).unwrap();
+    conversation_until(&mut conn, &claude, |v| v["status"] == "blocked");
+    let owed = waited_and_answered(&h, &claude, "claude", "Ship it?");
+    // pi is free and its answer came last, so by now claude's would have gone.
+    delivered(&h, &waited_and_answered(&h, &pi, "pi", "And pi?"));
+    assert_eq!(delivery_of(&h, &owed).as_deref(), Some("owed"), "claude waits on a permission");
+
+    conn.call("session.stop", json!({"session": claude})).unwrap();
+    h.restart();
+    delivered(&h, &waited_and_answered(&h, &pi, "pi", "And after the restart?"));
+    assert_eq!(delivery_of(&h, &owed).as_deref(), Some("owed"), "the session is stopped");
+
+    let mut conn = h.conn();
+    conn.call("session.start", json!({"session": claude})).unwrap();
+    delivered(&h, &owed);
+    let view = conversation_until(&mut conn, &claude, |v| !late_answers_in(v).is_empty());
+    assert_eq!(late_answers_in(&view).len(), 1, "{view}");
 }
 
 #[test]
@@ -30369,9 +30632,20 @@ fn an_ask_that_ended_without_an_answer_tells_its_agent_nothing_and_a_deleted_ses
     let mut conn = h.conn();
     let id = create_id(&mut conn, json!({"name": "ends", "path": h.folder("ends"), "agent": "claude"}));
     let ask = |question: &str| bare(ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), question, json!({}))["id"].as_str().unwrap()).to_owned();
-    let cancelled = ask("Cancelled?");
-    conn.call("ask.cancel", json!({"id": cancelled})).unwrap();
-    assert_eq!(delivery_of(&h, &cancelled), None);
+    let waited = |question: &str| bare(ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), question, json!({"wait": 0.001}))["id"].as_str().unwrap()).to_owned();
+    for ended in [ask("Cancelled?"), waited("Cancelled?")] {
+        conn.call("ask.cancel", json!({"id": ended})).unwrap();
+        assert_eq!(delivery_of(&h, &ended), None);
+    }
+    for ended in [ask("Withdrawn?"), waited("Withdrawn?")] {
+        conn.call("ask.withdraw", json!({"id": ended})).unwrap();
+        assert_eq!(delivery_of(&h, &ended), None);
+    }
+    for ended in [ask("Expired?"), waited("Expired?")] {
+        rusqlite::Connection::open(h.paths.data_home.join("sessions.db")).unwrap().execute("UPDATE asks SET expires_at = 1 WHERE id = ?", [&ended]).unwrap();
+        conn.call("ask.answer", json!({"id": ended, "answer": ["Yes"]})).unwrap_err();
+        assert_eq!(delivery_of(&h, &ended), None);
+    }
 
     let answered = ask("Answered?");
     conn.call("session.stop", json!({"session": id})).unwrap();

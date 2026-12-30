@@ -2313,6 +2313,7 @@ pub fn session_handlers(router: &mut Router) {
             return Ok(out);
         }
         let (session, _, address, role) = target(inner, &input.session, terminal)?;
+        crate::terminals::note_typed(&mut inner.state(), &address);
         match &input.text {
             Some(text) => {
                 if input.agent.is_none() && input.terminal.is_none() {

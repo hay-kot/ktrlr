@@ -27,6 +27,10 @@ pub(crate) fn takes_late_answer(inner: &Arc<Inner>, session: &str, agent: &str) 
     !queued
 }
 
+pub(crate) fn is_in_turn(state: &State, session: &str, agent: &str) -> bool {
+    state.conversations.by_key.get(&ConvKey::new(session, agent)).is_some_and(Conversation::is_in_known_turn)
+}
+
 /// A late answer waits for `agent` from now on. The person who answers after they stopped a turn asks the agent to go on with the answer,
 /// but not with the prompts they held back.
 pub(crate) fn late_answer_came(state: &mut State, session: &str, agent: &str) {

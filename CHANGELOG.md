@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- When an agent asks you a question, stops waiting and ends its turn, your later answer or reply now reaches it as a message. Before, only an agent that asked with `--wait 0` got it.
+
 ## [0.1.366] - 2026-12-30
 
 ### Sessions

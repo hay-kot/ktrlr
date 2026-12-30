@@ -248,6 +248,7 @@ fn send(inner: &Arc<Inner>, caller: Option<&crate::Caller>, input: &ReviewSendIn
             if shown(&record).as_deref() == Some("blocked") {
                 return Err(undelivered(RpcError::new(ErrorKind::Conflict, format!("{name} is waiting on a prompt; nothing typed"))));
             }
+            crate::terminals::note_typed(&mut inner.state(), &address);
             send_text(inner.terminals.as_ref(), &address, &text, &SendText::default()).map_err(undelivered)?;
             (name, address)
         }

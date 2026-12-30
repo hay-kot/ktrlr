@@ -78,7 +78,7 @@ use crate::agent_sessions::{self, agent_name, publish, resolve, run_spec};
 use crate::text::clip_words;
 use crate::{Caller, Inner, Router, State, lock};
 use crate::{agent_address, agent_rows};
-pub(crate) use late_answer::{has_late_answer, has_readable_box, late_answer_came, send_late_answer, takes_late_answer};
+pub(crate) use late_answer::{has_late_answer, has_readable_box, is_in_turn, late_answer_came, send_late_answer, takes_late_answer};
 use leaving::Leaving;
 pub(crate) use starts::{Planned, Since, Starting};
 // The lines built here run in the login shell, as a profile's line does (`agent_sessions::command_argv`): PowerShell on
@@ -1075,6 +1075,11 @@ impl Conversation {
     /// Whether a turn runs. A question that no turn asked waits without one, so nothing would be cut off.
     fn turn_runs(&self) -> bool {
         in_turn(self.status) && !self.asks_outside_turn()
+    }
+
+    /// Whether a turn runs now. A replay shows the turns of before, and the agent can be idle by now.
+    fn is_in_known_turn(&self) -> bool {
+        self.turn_runs() && !self.replaying
     }
 
     /// The status once the turn is over: a question the agent still waits on stays open.
@@ -5487,6 +5492,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         turn_changes::settle(inner, &mut state, key);
     }
     if began_unsent {
+        crate::late_answers::began_by_itself(&mut state, &key.session, &key.agent);
         // The abort of an earlier Stop ends this run too, and a daemon that restarts before that end must find the mark.
         if !stopped {
             queue::set_stopped(&mut state, key, false);
@@ -6737,6 +6743,7 @@ mod tests {
         let mut conversation = Conversation { replaying: true, status: ConversationStatus::Blocked, turn_started_at: Some(1), ..Conversation::default() };
         let asking = item(ItemKind::Tool, false, Some(ToolCall { request: Some("102".into()), ..tool("Shell", json!({"command": "touch 2"}), ToolStatus::Asking).unwrap() }));
         conversation.transcript.entry("x-2", || Item { id: "x-2".into(), ..asking });
+        assert!(!conversation.is_in_known_turn(), "the turn can be over by now");
         let view = replay_view(&conversation);
         assert_eq!(view.status, ConversationStatus::Working, "a replayed approval does not block the turn yet");
         let call = view.items[0].tool.as_ref().expect("the call");

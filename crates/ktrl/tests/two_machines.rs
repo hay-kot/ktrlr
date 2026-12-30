@@ -8228,6 +8228,23 @@ fn two_machines_ask_wait() {
     assert_eq!((answered["status"].as_str(), answered["answers"][0]["picked"].clone()), (Some("answered"), json!(["Yes"])), "{answered}");
 }
 
+/// The hub's own wait is not the agent's: the machine of the agent still owes it the answer.
+#[test]
+fn an_answer_through_the_hub_is_owed_to_the_agent_that_stopped_waiting() {
+    let machines = Machines::new();
+    let path = common::any_folder();
+    machines.remote.seed_agent_session(SAME_ID, SAME_NAME, &path, "claude", State::Active, None);
+    machines.link(json!({}));
+    let made = machines.remote.json(&["ask", "create", "Ship it?", "--option", "Yes", "--option", "No", "--session", SAME_ID, "--agent", "claude", "--wait", "0.01"]);
+    assert_eq!((made["status"].as_str(), &made["answer_follows"]), (Some("pending"), &json!(true)), "{made}");
+    let id = made["id"].as_str().unwrap().strip_prefix("local/").unwrap();
+    let there = format!("{REMOTE}/{id}");
+    machines.local.json(&["ask", "answer", &there, "Yes"]);
+    assert_eq!(machines.local.json(&["ask", "wait", &there, "--wait", "10"])["status"], "answered");
+    let store = sessions::SessionStore::open(&machines.remote.path("data/sessions.db")).unwrap();
+    assert_eq!(store.ask(id).unwrap().unwrap().delivery, Some(sessions::asks::Delivery::Owed));
+}
+
 #[test]
 fn two_machines_ask_answer() {
     let f = Fixture::new(State::Active, State::Active);

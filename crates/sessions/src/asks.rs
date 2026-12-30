@@ -8,7 +8,7 @@ use crate::store::SessionStore;
 /// The `status` of an ask that still waits. Every other value is a settled one.
 pub const PENDING: &str = "pending";
 
-/// How far the answer to an ask is on its way to an agent that did not wait for it. An ask that owes its agent nothing has none.
+/// How far the answer to an ask is on its way to an agent that has not read it. An ask that owes its agent nothing has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
     /// The agent is to get it once it is free.

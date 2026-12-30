@@ -219,7 +219,8 @@ pub struct Ask {
     /// Its asker goes on without the answer. Set when it asks, and a later `ask.wait` does not change it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub nonblocking: bool,
-    /// ktrlr sends the answer to `agent` as a message. False for a `nonblocking` ask of anybody else, who reads it with `ask.wait`.
+    /// ktrlr sends the answer to `agent` as a message when the agent did not get it as the reply to its call. False for an ask of anybody
+    /// else, who reads it with `ask.wait`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub answer_follows: bool,
 }
@@ -231,7 +232,7 @@ pub fn late_answer_start(id: &str) -> String {
 }
 
 impl Ask {
-    /// The message that brings the answer to an agent that did not wait for it. None when the ask has no answer and no reply.
+    /// The message that brings the answer to an agent that has not read it. None when the ask has no answer and no reply.
     pub fn late_answer(&self) -> Option<String> {
         let start = late_answer_start(&self.id);
         // An agent can take an answer for an approval, so only the person's own is told as theirs.
@@ -493,7 +494,7 @@ impl Op for AskCreate {
                    Put several questions in one ask (questions). Never make one ask per question. \
                    `ktrl ask create --input -` reads JSON from stdin: `{\"questions\": [{\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\", \"recommended\": true}, {\"label\": \"No\"}]}]}`. \
                    Only status answered is an answer: answers has the picked labels and typed text per question, note any words beside them. \
-                   pending: call ask.wait with the id (ask_wait), do not ask again. \
+                   pending: ask.wait with the id (ask_wait) or end your turn; do not ask again. \
                    replied: the person's words are in note; ask again only if needed. \
                    cancelled, expired and withdrawn are never a yes. \
                    If you can go on, give wait 0. With answer_follows it comes as a message, do not poll. \

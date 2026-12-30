@@ -207,7 +207,7 @@ To have the person pick before you go on, ask with 2 to 8 options:
 ktrl ask create "How should tags be stored?" --option "Join table::easy to filter" --option "JSON column"
 ```
 
-`ktrl ask create` waits until the ask settles and prints it. The MCP tool `ask_create` waits 50 seconds, then answers `pending`. Call `ask_wait` with the id to keep waiting.
+`ktrl ask create` waits until the ask settles and prints it. The MCP tool `ask_create` waits 50 seconds, then answers `pending`. Call `ask_wait` with the id to keep waiting. If you end your turn instead, ktrlr sends you the answer as a message, as for `--wait 0` below.
 
 Read `status`. Only `answered` is an answer. `replied` means the person sent words back: read `note`, and ask again only if you still need an answer. `cancelled` (skipped, or your session stopped or your agent closed), `expired` (nobody answered in time) and `withdrawn` (taken back) are never a yes. `settled_by` says who answered, replied to, skipped or withdrew the ask, when known.
 

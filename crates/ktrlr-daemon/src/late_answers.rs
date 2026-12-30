@@ -1,4 +1,5 @@
-//! Late answers: the answer to an ask whose agent went on without it (`Ask::nonblocking`) goes to that agent as a message, once it is free.
+//! Late answers: the answer to an ask that its agent has not read, because it went on without it or stopped waiting, goes to that agent as a
+//! message, once it is free.
 //! The sessions database holds how far each one is (`sessions::asks::Delivery`), so a daemon that starts again goes on where the last one was.
 
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,8 @@ use crate::{Caller, Inner, State, agent_rows, agent_sessions, asks, conversation
 
 /// How often to look whether an agent is free, while an answer waits for one that runs.
 const POLL: Duration = Duration::from_secs(1);
+/// How often to look whether a process that got the answer woke its agent: a turn can be short.
+const WOKEN_POLL: Duration = Duration::from_millis(100);
 /// How long to wait with no answer that could go. A new end, a start of a session and a stop of the daemon wake the thread before.
 const REST: Duration = Duration::from_secs(60);
 /// The longest pause between two tries for an agent that did not take the answer: a draft can stand in its box for days.
@@ -32,11 +35,13 @@ pub struct LateAnswerPatience {
     /// From a send that got no answer, before looking whether the agent has it: core holds a send while a person's draft stands in the
     /// box, for its `draft_wait` of 60 s.
     pub unanswered: Duration,
+    /// From a reply that went to a process of the agent between its turns, for the agent to begin a turn with it.
+    pub woken: Duration,
 }
 
 impl Default for LateAnswerPatience {
     fn default() -> Self {
-        LateAnswerPatience { reader: Duration::from_secs(3), unanswered: Duration::from_secs(65) }
+        LateAnswerPatience { reader: Duration::from_secs(3), unanswered: Duration::from_secs(65), woken: Duration::from_secs(10) }
     }
 }
 
@@ -46,17 +51,88 @@ pub(crate) fn is_owed(ask: &Ask) -> bool {
     ask.answer_follows && ask.session.is_some() && ask.agent.is_some() && matches!(ask.status, AskStatus::Answered | AskStatus::Replied)
 }
 
-/// The id of the ask in `reply`, the reply of an `ask.wait`, when it gives the agent that asked its answer.
-pub(crate) fn read_by_its_agent(caller: Option<&Caller>, reply: &Value) -> Option<String> {
-    let caller = caller.filter(|caller| caller.foreign_machine.is_none())?;
-    let settled = reply["status"].as_str().is_some_and(|status| status != sessions::asks::PENDING);
-    let asked = reply["session"].as_str().map(asks::own_id) == Some(caller.id.as_str()) && caller.agent.is_some() && reply["agent"].as_str() == caller.agent.as_deref();
-    (settled && asked).then(|| reply["id"].as_str().map(|id| asks::own_id(id).to_owned())).flatten()
+/// An answer that a call of the agent that asked gets as its reply.
+pub(crate) struct Taken {
+    ask: String,
+    in_turn: bool,
 }
 
-/// The agent has the answer to ask `id` from its own `ask.wait`, so it is not sent.
-pub(crate) fn note_read(inner: &Inner, id: &str) {
-    move_on(&mut inner.state(), id, Delivery::Owed, Delivery::Read);
+/// An answer that a process of the agent got between its turns. The end of that process can wake the agent with the answer (claude does so for
+/// a background command), or the agent never looks at it. A turn that the agent begins by itself soon after tells which.
+pub(crate) struct TakenBetweenTurns {
+    agent: AgentKey,
+    at: Instant,
+}
+
+/// What `reply`, the reply of an `ask.create` or `ask.wait`, gives the agent that asked. Called before the reply goes, so that the turn it
+/// wakes the agent for comes after.
+pub(crate) fn take(inner: &Inner, caller: Option<&Caller>, reply: &Value) -> Option<Taken> {
+    let caller = caller.filter(|caller| caller.foreign_machine.is_none())?;
+    let agent = caller.agent.as_deref()?;
+    let settled = reply["status"].as_str().is_some_and(|status| status != sessions::asks::PENDING);
+    let asked = reply["session"].as_str().map(asks::own_id) == Some(caller.id.as_str()) && reply["agent"].as_str() == Some(agent);
+    if !settled || !asked {
+        return None;
+    }
+    let ask = asks::own_id(reply["id"].as_str()?).to_owned();
+    let mut state = inner.state();
+    let in_turn = is_in_turn(&state, &caller.id, agent);
+    if !in_turn {
+        state.asks.taken.entry(ask.clone()).or_insert_with(|| TakenBetweenTurns { agent: (caller.id.clone(), agent.to_owned()), at: Instant::now() });
+        state.asks.wake.notify();
+    }
+    Some(Taken { ask, in_turn })
+}
+
+/// Notes whether the reply with the answer went out. One that did not, since its client is gone, leaves the answer owed.
+pub(crate) fn note_taken(inner: &Inner, taken: &Taken, went: bool) {
+    let mut state = inner.state();
+    if went && taken.in_turn {
+        move_on(&mut state, &taken.ask, Delivery::Owed, Delivery::Read);
+    }
+    if !went && !taken.in_turn {
+        state.asks.taken.remove(&taken.ask);
+    }
+}
+
+/// The agent began a turn that no message started, so it has the answers its processes got just before.
+pub(crate) fn began_by_itself(state: &mut State, session: &str, agent: &str) {
+    let woke: Vec<String> = state.asks.taken.iter().filter(|(_, taken)| taken.agent.0 == session && taken.agent.1 == agent).map(|(ask, _)| ask.clone()).collect();
+    for ask in woke {
+        state.asks.taken.remove(&ask);
+        move_on(state, &ask, Delivery::Owed, Delivery::Read);
+    }
+}
+
+/// Lets go of the answers whose agent had its time to wake up, and looks whether an agent in a terminal did. Answers whether any
+/// answer still waits for that. A terminal does not tell a turn the agent began from one that a person's message started, but a turn after
+/// this daemon typed there counts for nothing.
+fn follow_taken(state: &mut State, woken: Duration) -> bool {
+    let in_view = |state: &State, (session, agent): &AgentKey| agent_rows::row(state, session, agent).is_ok_and(|row| agent_rows::in_conversation(&row));
+    let agents: HashSet<AgentKey> = state.asks.taken.values().map(|taken| taken.agent.clone()).collect();
+    state.typed_at.retain(|_, at| at.elapsed() < woken);
+    for key in agents {
+        if in_view(state, &key) {
+            continue;
+        }
+        let live = state.live.terminals.get(&key.0).map_or(&[][..], Vec::as_slice);
+        if agent_sessions::agent_terminal(live, &key.1).is_some_and(|t| state.typed_at.contains_key(&t.address)) {
+            state.asks.taken.retain(|_, taken| taken.agent != key);
+        } else if is_in_turn(state, &key.0, &key.1) {
+            began_by_itself(state, &key.0, &key.1);
+        }
+    }
+    state.asks.taken.retain(|_, taken| taken.at.elapsed() < woken);
+    !state.asks.taken.is_empty()
+}
+
+/// Whether the agent is known to be in a turn. An answer that goes to one that is not is sent again.
+fn is_in_turn(state: &State, session: &str, agent: &str) -> bool {
+    if agent_rows::row(state, session, agent).is_ok_and(|row| agent_rows::in_conversation(&row)) {
+        return conversation::is_in_turn(state, session, agent);
+    }
+    let live = state.live.terminals.get(session).map_or(&[][..], Vec::as_slice);
+    agent_sessions::agent_terminal(live, agent).and_then(|t| t.status.as_ref()).is_some_and(|status| matches!(status.state(), StatusState::Working | StatusState::Blocked))
 }
 
 /// Whether `message` is a late answer that is owed again now, because its agent stopped before it read it.
@@ -126,9 +202,11 @@ pub(crate) fn start(inner: &Arc<Inner>) {
 /// Starts a try for each agent that can take its next answer now. Answers how long to wait before the next look.
 fn look(inner: &Arc<Inner>, tries: &Arc<Mutex<Tries>>, started: Instant) -> Duration {
     let patience = inner.options.late_answer_patience;
+    let is_followed = follow_taken(&mut inner.state(), patience.woken);
     let undelivered = asks::undelivered(&inner.state());
     lock(tries).later.retain(|id, _| undelivered.iter().any(|(ask, _)| ask.id == *id));
-    let mut pause = REST;
+    let poll = if is_followed { WOKEN_POLL } else { POLL };
+    let mut pause = if is_followed { WOKEN_POLL } else { REST };
     let mut seen: HashSet<AgentKey> = HashSet::new();
     for (ask, delivery) in undelivered {
         let (Some(session), Some(agent)) = (ask.session.clone(), ask.agent.clone()) else { continue };
@@ -136,14 +214,16 @@ fn look(inner: &Arc<Inner>, tries: &Arc<Mutex<Tries>>, started: Instant) -> Dura
         if !runs(&inner.state(), &key.0, &key.1) || !seen.insert(key.clone()) {
             continue;
         }
-        pause = POLL;
+        pause = poll;
         let settled = ask.settled_at.map_or(0, |at| at.0);
         let since_end = Duration::from_nanos(u64::try_from(Timestamp::now().0.saturating_sub(settled)).unwrap_or(0));
         let unsure = delivery == Delivery::Sending;
         let is_early = since_end < patience.reader || started.elapsed() < if unsure { patience.unanswered } else { patience.reader };
+        // The turn of another answer would hide whether the agent woke up by itself.
+        let may_wake_up = inner.state().asks.taken.values().any(|taken| taken.agent == key);
         let mut held = lock(tries);
         let is_paused = held.later.get(&ask.id).is_some_and(|(at, _)| Instant::now() < *at);
-        if is_early || is_paused || held.busy.contains(&key) || !may_be_free(inner, &key) {
+        if is_early || may_wake_up || is_paused || held.busy.contains(&key) || !may_be_free(inner, &key) {
             continue;
         }
         held.busy.insert(key.clone());
@@ -253,6 +333,7 @@ fn to_terminal(inner: &Arc<Inner>, (session, agent): &AgentKey, ask: &Ask, text:
         Some(_) | None => {}
     }
     begin(inner, ask)?;
+    crate::terminals::note_typed(&mut inner.state(), &terminal.address);
     // Core checks the status again with the send. It has no condition for `done`, but types nothing for a blocked program either way.
     let only_if = status.filter(|status| status.state() == StatusState::Idle).map(|status| status.state.clone());
     inner.terminals.send(&terminal.address, text, &SendOptions { only_if, ..SendOptions::default() }).map(drop)

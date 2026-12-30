@@ -256,6 +256,7 @@ fn send_to_agent(inner: &Arc<Inner>, session: &str, text: &str) -> Result<(), Rp
         return Err(RpcError::new(ErrorKind::NotFound, "the session has no agent running"));
     }
     crate::terminals::refuse_shell_at(inner.terminals.as_ref(), &address, &session)?;
+    crate::terminals::note_typed(&mut inner.state(), &address);
     crate::terminals::send_text(inner.terminals.as_ref(), &address, text, &options).map(|_| ())
 }
 

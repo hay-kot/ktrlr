@@ -66,6 +66,8 @@ impl Wake {
 #[derive(Default)]
 pub(crate) struct Asks {
     pub(crate) wake: Arc<Wake>,
+    /// By ask: the answers that went to a process of an agent between its turns, which may wake the agent (`late_answers`).
+    pub(crate) taken: HashMap<String, crate::late_answers::TakenBetweenTurns>,
 }
 
 fn bytes_of(ask: &Ask) -> usize {
@@ -465,7 +467,7 @@ fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Re
         None => None,
     };
     let nonblocking = wait == Some(0.0);
-    let answer_follows = nonblocking && session.as_ref().zip(agent.as_ref()).is_some_and(|(session, agent)| is_from_its_agent(caller, session, agent, input.agent.as_deref()));
+    let answer_follows = session.as_ref().zip(agent.as_ref()).is_some_and(|(session, agent)| is_from_its_agent(caller, session, agent, input.agent.as_deref()));
     // Another session's ask can't come from this caller's terminal: that terminal is in the caller's own session.
     let terminal = session.as_ref().and_then(|session| asking_terminal(inner, caller, session, agent.as_ref(), &input));
     if input.outlives_session && session.is_none() {

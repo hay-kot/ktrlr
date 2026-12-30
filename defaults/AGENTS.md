@@ -4233,7 +4233,8 @@ unavailable (exit 5) with the reason and both paths.
   known). It is a record, not a permission. With `--wait`,
   or as the MCP tool `ask_create` (default 50 s, under codex's tool timeout), it
   answers `status` pending after that long: `ktrl ask wait <id> [--wait <s>]`
-  (or `ask_wait`) keeps waiting. `--expires` takes 60 to 604800 seconds; an ask
+  (or `ask_wait`) keeps waiting. If the agent ends its turn instead, the answer
+  comes as the message described below for `--wait 0`. `--expires` takes 60 to 604800 seconds; an ask
   with no session expires after 24 hours, one with a session never does unless
   you say so. `ktrl ask answer <id> <label>...` and
   `ktrl ask cancel <id>` settle one, from a script or another agent; an ask of
@@ -4259,7 +4260,9 @@ unavailable (exit 5) with the reason and both paths.
   for an ask about another session or from outside a session's agent: read it
   with `ktrl ask wait`. An agent in a terminal that reports no status gets no
   message either. An ask that ends any other way sends nothing, and neither
-  does an answer that the agent read first with `ktrl ask wait`. A field that
+  does an answer the agent got as the reply to its own call during a turn. A
+  process it left waiting after the turn counts only when its end wakes the
+  agent. A field that
   `ask.create` does not know is refused by name. `ktrl ask list [--session
   <id>] [--machine <m>] [--all]` lists the pending ones of
   every machine (`--all` adds those settled in the last 90 days, which is how

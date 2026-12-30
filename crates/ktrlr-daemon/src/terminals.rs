@@ -310,6 +310,11 @@ pub(crate) fn info(t: &Terminal) -> TerminalInfo {
     }
 }
 
+/// Notes that this daemon types into the terminal at `address`, before it does: the program may work because of that.
+pub(crate) fn note_typed(state: &mut crate::State, address: &str) {
+    state.typed_at.insert(address.to_owned(), Instant::now());
+}
+
 /// The options go to the core unchanged: it pastes, presses Enter, waits on a person's unsent draft and checks `if`.
 pub(crate) fn send_text(terminals: &dyn Terminals, address: &str, text: &str, options: &SendText) -> Result<SendResult, RpcError> {
     terminals.send(address, text, &SendOptions { force: options.force, only_if: options.only_if.clone(), wait: options.wait, timeout: options.timeout })
@@ -414,12 +419,14 @@ pub fn terminal_handlers(router: &mut Router) {
     });
 
     router.bind_free::<TerminalSend>(|inner, _, input| {
+        note_typed(&mut inner.state(), &input.terminal);
         let result = send_text_last(inner.terminals.as_ref(), &input.terminal, &input.text, &input.options)?;
         Ok(sent(&input.terminal, result.turn, result.status))
     });
 
     router.bind_free::<TerminalKeys>(|inner, _, input| {
         let keys: Vec<&str> = input.keys.iter().map(String::as_str).collect();
+        note_typed(&mut inner.state(), &input.terminal);
         let result = inner.terminals.keys(&input.terminal, &keys)?;
         Ok(sent(&input.terminal, result.turn, result.status))
     });

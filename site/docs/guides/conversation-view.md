@@ -315,6 +315,7 @@ A second click on the chip also folds the card. While the message box has text, 
 In the conversation, a dim row such as **Asked you: Remove the old menu too?** marks where the agent asked. When you answer or reply, ktrlr sends the question, your answer and your note to that agent as a message. The message shows as your answer, with the question under it.
 
 - The message waits until the agent is idle. It never goes into a permission prompt, a menu or over text you type.
+- An agent that stopped waiting for your answer and ended its turn gets the same message.
 - After Stop, the message goes before the prompts that wait in the queue.
 - An agent in a terminal that reports no status never gets the message. It can read the answer with `ktrl ask wait`.
 - If the session is stopped, the ask stays open. The agent gets the answer when the session starts again.

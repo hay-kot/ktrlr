@@ -1510,7 +1510,7 @@
             ]
           },
           "answer_follows": {
-            "description": "ktrlr sends the answer to `agent` as a message. False for a `nonblocking` ask of anybody else, who reads it with `ask.wait`.",
+            "description": "ktrlr sends the answer to `agent` as a message when the agent did not get it as the reply to its call. False for an ask of anybody\nelse, who reads it with `ask.wait`.",
             "type": "boolean"
           },
           "answers": {
@@ -1922,7 +1922,7 @@
             ]
           },
           "answer_follows": {
-            "description": "ktrlr sends the answer to `agent` as a message. False for a `nonblocking` ask of anybody else, who reads it with `ask.wait`.",
+            "description": "ktrlr sends the answer to `agent` as a message when the agent did not get it as the reply to its call. False for an ask of anybody\nelse, who reads it with `ask.wait`.",
             "type": "boolean"
           },
           "answers": {
@@ -2049,7 +2049,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Use it when the person must choose before you go on: a design choice, an approval, anything you would ask in text. Put several questions in one ask (questions). Never make one ask per question. `ktrl ask create --input -` reads JSON from stdin: `{\"questions\": [{\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\", \"recommended\": true}, {\"label\": \"No\"}]}]}`. Only status answered is an answer: answers has the picked labels and typed text per question, note any words beside them. pending: call ask.wait with the id (ask_wait), do not ask again. replied: the person's words are in note; ask again only if needed. cancelled, expired and withdrawn are never a yes. If you can go on, give wait 0. With answer_follows it comes as a message, do not poll. outlives_session: only for a request others act on after this session. ktrl ask create without --wait waits until the ask settles.",
+      "guidance": "Use it when the person must choose before you go on: a design choice, an approval, anything you would ask in text. Put several questions in one ask (questions). Never make one ask per question. `ktrl ask create --input -` reads JSON from stdin: `{\"questions\": [{\"question\": \"Add a migration?\", \"options\": [{\"label\": \"Yes\", \"recommended\": true}, {\"label\": \"No\"}]}]}`. Only status answered is an answer: answers has the picked labels and typed text per question, note any words beside them. pending: ask.wait with the id (ask_wait) or end your turn; do not ask again. replied: the person's words are in note; ask again only if needed. cancelled, expired and withdrawn are never a yes. If you can go on, give wait 0. With answer_follows it comes as a message, do not poll. outlives_session: only for a request others act on after this session. ktrl ask create without --wait waits until the ask settles.",
       "input_schema": {
         "$defs": {
           "AskLink": {
@@ -2454,7 +2454,7 @@
             ]
           },
           "answer_follows": {
-            "description": "ktrlr sends the answer to `agent` as a message. False for a `nonblocking` ask of anybody else, who reads it with `ask.wait`.",
+            "description": "ktrlr sends the answer to `agent` as a message when the agent did not get it as the reply to its call. False for an ask of anybody\nelse, who reads it with `ask.wait`.",
             "type": "boolean"
           },
           "answers": {
@@ -2629,7 +2629,7 @@
                 ]
               },
               "answer_follows": {
-                "description": "ktrlr sends the answer to `agent` as a message. False for a `nonblocking` ask of anybody else, who reads it with `ask.wait`.",
+                "description": "ktrlr sends the answer to `agent` as a message when the agent did not get it as the reply to its call. False for an ask of anybody\nelse, who reads it with `ask.wait`.",
                 "type": "boolean"
               },
               "answers": {
@@ -3249,7 +3249,7 @@
             ]
           },
           "answer_follows": {
-            "description": "ktrlr sends the answer to `agent` as a message. False for a `nonblocking` ask of anybody else, who reads it with `ask.wait`.",
+            "description": "ktrlr sends the answer to `agent` as a message when the agent did not get it as the reply to its call. False for an ask of anybody\nelse, who reads it with `ask.wait`.",
             "type": "boolean"
           },
           "answers": {
@@ -3609,7 +3609,7 @@
             ]
           },
           "answer_follows": {
-            "description": "ktrlr sends the answer to `agent` as a message. False for a `nonblocking` ask of anybody else, who reads it with `ask.wait`.",
+            "description": "ktrlr sends the answer to `agent` as a message when the agent did not get it as the reply to its call. False for an ask of anybody\nelse, who reads it with `ask.wait`.",
             "type": "boolean"
           },
           "answers": {
@@ -4021,7 +4021,7 @@
             ]
           },
           "answer_follows": {
-            "description": "ktrlr sends the answer to `agent` as a message. False for a `nonblocking` ask of anybody else, who reads it with `ask.wait`.",
+            "description": "ktrlr sends the answer to `agent` as a message when the agent did not get it as the reply to its call. False for an ask of anybody\nelse, who reads it with `ask.wait`.",
             "type": "boolean"
           },
           "answers": {

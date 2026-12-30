@@ -116,10 +116,11 @@ pub mod terminals;
 mod text;
 mod watch_roots;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ktrlr_kernel::Timestamp;
 use ktrlr_proto::{Paths, Topic};
@@ -404,6 +405,8 @@ pub struct State {
     /// `Config::user`, kept here for handlers that hold the state lock and not the config: the config watcher updates it.
     pub(crate) user: String,
     pub(crate) live: agent_sessions::LiveSessions,
+    /// When this daemon last typed into a terminal, by address (`terminals::note_typed`).
+    pub(crate) typed_at: HashMap<String, Instant>,
     /// When this daemon started: an agent closed before it is one an earlier daemon closed (`agent_rows::adopt_live`).
     pub(crate) started: ktrlr_kernel::Timestamp,
     /// The terminals this daemon asked core for.
@@ -446,6 +449,7 @@ impl State {
             memories: ::memories::MemoryStore::open_in_memory().expect("an in-memory database opens"),
             user: config::login_name(),
             live: Default::default(),
+            typed_at: HashMap::new(),
             started: ktrlr_kernel::Timestamp::now(),
             starts: Default::default(),
             conversations: Default::default(),
