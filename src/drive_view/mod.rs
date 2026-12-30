@@ -51,6 +51,7 @@ use crate::sharing::threads::{Source, Threads};
 use crate::ui::list_nav::{self, ByKeyboard, Nav, nav_key};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, MenuEntry, Select, SelectEvent, SelectItem, file_tree, row_window, sidebar_icons};
+pub use actions::path_text;
 use actions::{Action, Facts, Target};
 pub use data::{Backend, DaemonBackend, NoDaemon};
 use data::{Document, Entry, Kind, Moved, Project, Projects, ReadError, WriteError};

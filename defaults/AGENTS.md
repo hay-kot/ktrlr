@@ -1057,7 +1057,7 @@ The main ones:
   under the last row, or press `c` (`diff.comment`) for the row at the top of the view. Dragging over the code text selects text instead (within
   one side in the split layout), and Cmd+C (Ctrl+C off macOS) copies only that code, with no line numbers or +/- marks; Escape drops it. To comment on a whole
   file (binary, deleted and renamed files too), use the comment button on its header, its ⋮ menu (also on a
-  right-click on the header) or `shift-c` (`diff.note {path?, text?}`) for the file at the top; the thread shows
+  right-click on the header or on the file in the list; it also has Open in editor, Viewed, Copy file name, Copy relative path and Copy path, which puts `<machine>:` in front for another machine) or `shift-c` (`diff.note {path?, text?}`) for the file at the top; the thread shows
   above the file's first hunk. For the changes as a whole, use Send with a note. Cmd+Enter (Ctrl+Enter)
   saves a box and Escape cancels it; `diff.comment {path, line, end_line?, side?, text?}` does it from a script (`kind: "file"` for the whole file).
   An agent card has Reply (`diff.reply {comment?, text?}`), and your replies sit under it. Each draft comment has Edit and Delete

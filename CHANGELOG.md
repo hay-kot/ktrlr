@@ -4,6 +4,10 @@
 
 ### Sessions
 
+#### Improvements
+
+- The menu of a file in a diff now has **Copy file name**, **Copy relative path** (from the root of the repository) and **Copy path** (the absolute path, with the machine in front when it is another one). A right-click on a file in the changed-files list opens the same menu.
+
 #### Fixes
 
 - When you comment on a file in a diff while you are scrolled down in it, the comment box now comes into view, below the file's header and ready to type in. Before, it opened out of sight at the top of the file. Save or cancel takes you back to the line you were reading, unless you scrolled in the meantime. Comments on lines, replies and edits that open out of sight do the same. The comment button also shows a box you already started for that file, with your text in it.

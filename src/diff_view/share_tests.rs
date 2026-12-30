@@ -187,6 +187,11 @@ fn a_guest_reads_the_hosts_rows_by_id_and_a_drag_over_them_starts_a_share_thread
         assert!(!view.items.iter().any(|item| matches!(item, Item::Expand(..))), "a guest gets the hunks and no more lines");
     });
     assert!(cx.debug_bounds("share-threads").is_some(), "the share's threads sit beside the diff");
+    cx.read(|cx| {
+        let labels = format!("{:?}", view.read(cx).file_menu_entries(0));
+        assert!(labels.contains("Copy file name") && labels.contains("Copy relative path"), "{labels}");
+        assert!(!labels.contains("Copy path"), "a guest gets no path of the host's disk: {labels}");
+    });
     assert!(cx.debug_bounds("diff-send").is_none() && cx.debug_bounds("diff-file-menu-0").is_none() && cx.debug_bounds("diff-overview-row").is_none(), "no review controls");
     assert_eq!((tint(&view, cx, 1), tint(&view, cx, 2), tint(&view, cx, 3)), (None, Some(false), Some(false)), "the thread's rows, found by the host's id of the file, are tinted");
 

@@ -89,6 +89,16 @@ Tick **Viewed** on a file's header, or press <kbd>v</kbd>. The file folds and th
 
 By default, a pane beside the diff runs `$VISUAL` or `$EDITOR` on the session's machine. Set `editor` in `settings.json` to `"zed"` or `"code"` to use that editor, over ssh for a remote session.
 
+## Copy a file's name or path
+
+Open the **⋮** menu on a file's header, or right-click the header or the file in the changed-files list:
+
+- **Copy file name**: the name alone, like `mod.rs`.
+- **Copy relative path**: the path from the root of the repository, like `src/diff_view/mod.rs`.
+- **Copy path**: the absolute path, with `<machine>:` in front for another machine.
+
+A renamed file copies its new name. A deleted file copies the path it had.
+
 ## Comment on lines
 
 1. In the Branch comparison, drag over the line numbers of the rows you mean, on one side. Click one line number for a single row.

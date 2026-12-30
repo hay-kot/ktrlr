@@ -528,6 +528,10 @@ pub trait DiffSource: Send + Sync + 'static {
     fn send(&self, session: &str, request: SendRequest) -> Result<Sent, SendError>;
     /// What the session's agent and the other places a review can go to are doing now.
     fn send_targets(&self, session: &str) -> SendTargets;
+    /// Where the session's checkout is, as the session rows last said. None for a source that must not give it, as a share's guest.
+    fn checkout(&self, _session: &str) -> Option<Checkout> {
+        None
+    }
     /// The open GitHub pull request of the session's branch, as the session rows last said.
     fn pull(&self, session: &str) -> Option<SessionPull>;
     /// Posts comments to the pull request as one review, or with `dry_run` only checks them (`review.publish`).
@@ -735,6 +739,26 @@ impl SessionPull {
     }
 }
 
+/// A session's checkout: its folder on its machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkout {
+    pub machine: String,
+    pub root: String,
+}
+
+impl Checkout {
+    pub fn of(session: &str, rows: &std::collections::BTreeMap<String, Value>) -> Option<Checkout> {
+        let row = rows.get(session)?;
+        let root = row["path"].as_str().filter(|path| !path.trim().is_empty())?;
+        Some(Checkout { machine: row["machine"].as_str().unwrap_or(crate::daemon::LOCAL_MACHINE).to_owned(), root: root.to_owned() })
+    }
+
+    /// The absolute path of a file of the diff, in the form Drive's Copy path gives.
+    pub fn path_text(&self, path: &str) -> String {
+        crate::drive_view::path_text(&self.machine, self.machine == crate::daemon::LOCAL_MACHINE, &self.root, path)
+    }
+}
+
 /// `review.publish`'s answer, as far as the dialog reads it.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -886,6 +910,10 @@ impl DiffSource for DaemonSource {
 
     fn send_targets(&self, session: &str) -> SendTargets {
         crate::daemon::with_sessions(|s| SendTargets::of(session, &s.items))
+    }
+
+    fn checkout(&self, session: &str) -> Option<Checkout> {
+        crate::daemon::with_sessions(|s| Checkout::of(session, &s.items))
     }
 
     fn pull(&self, session: &str) -> Option<SessionPull> {
@@ -1095,6 +1123,24 @@ mod tests {
         let places: Vec<(&str, Option<&str>, Option<&str>)> = targets.others.iter().map(|t| (t.label.as_str(), t.to.as_deref(), t.agent.as_deref())).collect();
         assert_eq!(places, [("codex", None, Some("codex")), ("notes", Some("s-2"), None)], "another running agent (not a closed one) and the active chats of the same machine");
         assert_eq!(SendTargets::of("s-9", &rows), SendTargets::default());
+    }
+
+    #[test]
+    fn a_checkouts_path_names_another_machine_and_a_session_without_a_folder_has_none() {
+        let rows = [
+            ("s-1", json!({ "machine": "local", "path": "/r/app" })),
+            ("box/s-2", json!({ "machine": "box", "path": "/w/app" })),
+            ("win/s-3", json!({ "machine": "win", "path": "C:\\w\\app" })),
+            ("s-4", json!({ "machine": "local", "path": "" })),
+        ]
+        .into_iter()
+        .map(|(id, row)| (id.to_owned(), row))
+        .collect();
+        let text = |session: &str| Checkout::of(session, &rows).map(|c| c.path_text("src/a.rs"));
+        assert_eq!(text("s-1").as_deref(), Some("/r/app/src/a.rs"));
+        assert_eq!(text("box/s-2").as_deref(), Some("box:/w/app/src/a.rs"));
+        assert_eq!(text("win/s-3").as_deref(), Some("win:C:\\w\\app\\src\\a.rs"));
+        assert_eq!((text("s-4"), text("s-9")), (None, None));
     }
 
     #[test]

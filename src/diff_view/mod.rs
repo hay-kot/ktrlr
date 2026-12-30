@@ -177,10 +177,10 @@ impl Selection {
     }
 }
 
-/// A file header's menu: from its ⋮ button, or a right-click at the pointer.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A file's menu: from its header's ⋮ button, or a right-click on the header or its row in the changed-files list.
+#[derive(Clone, Debug, PartialEq)]
 struct FileMenu {
-    file: usize,
+    path: String,
     at: ui::MenuAt,
 }
 
@@ -1190,6 +1190,9 @@ impl DiffView {
         }
         if let Some(place) = place {
             self.list.scroll_to(place);
+        }
+        if self.menu_file().is_none() {
+            self.file_menu = None;
         }
         self.find_matches();
         self.keep_walk();
@@ -3174,16 +3177,16 @@ impl DiffView {
                     this.open_file_menu(f, at, cx);
                 }
             }))
-            .child(ui::icon_button((SharedString::from(format!("{key}-menu-icon")), f), Icon::MoreVertical, self.file_menu.is_some_and(|m| m.file == f)))
+            .child(ui::icon_button((SharedString::from(format!("{key}-menu-icon")), f), Icon::MoreVertical, self.menu_file() == Some(f)))
             .child(self.anchors.track(anchor));
         button
     }
 
     /// A key press while the Send or file menu is open, unless a field has the keyboard. Answers whether the menu took it.
     fn menu_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let entries = match self.file_menu {
+        let entries = match self.menu_file() {
             _ if self.typing(window, cx) => return false,
-            Some(open) => self.file_menu_entries(open.file),
+            Some(file) => self.file_menu_entries(file),
             None if self.send_menu => self.send_menu_entries(&self.source.send_targets(&self.session)),
             None => return false,
         };
@@ -3199,10 +3202,17 @@ impl DiffView {
     }
 
     fn open_file_menu(&mut self, f: usize, at: ui::MenuAt, cx: &mut Context<Self>) {
+        let Some(path) = self.path_of(f).map(str::to_owned) else { return };
         self.send_menu = false;
         self.menu_list = ui::MenuList::default();
-        self.file_menu = Some(FileMenu { file: f, at });
+        self.file_menu = Some(FileMenu { path, at });
         cx.notify();
+    }
+
+    /// Where the open file menu's file is in the change list now.
+    fn menu_file(&self) -> Option<usize> {
+        let menu = self.file_menu.as_ref()?;
+        self.files().iter().position(|f| f.path == menu.path)
     }
 
     fn comment_on_file(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -3223,16 +3233,43 @@ impl DiffView {
         } else {
             ui::MenuEntry::disabled("Viewed", Some(Icon::Check), "The file's diff is not read yet")
         };
-        vec![ui::MenuEntry::item("comment", "Comment on file", Some(Icon::Chat), false).hint("Shift+C"), edit, viewed]
+        let mut entries = vec![
+            ui::MenuEntry::item("comment", "Comment on file", Some(Icon::Chat), false).hint("Shift+C"),
+            edit,
+            viewed,
+            ui::MenuEntry::Separator,
+            ui::MenuEntry::item("copy-name", "Copy file name", Some(Icon::Copy), false),
+            ui::MenuEntry::item("copy-relative-path", "Copy relative path", Some(Icon::Copy), false),
+        ];
+        // Where the host keeps its checkout is not a guest's to see.
+        if !self.is_guest() {
+            entries.push(match self.source.checkout(&self.session) {
+                Some(_) => ui::MenuEntry::item("copy-path", "Copy path", Some(Icon::Copy), false),
+                None => ui::MenuEntry::disabled("Copy path", Some(Icon::Copy), "The session's folder is not known now"),
+            });
+        }
+        entries
+    }
+
+    fn copy(&self, text: String, title: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.emit(DiffEvent::Toast(json!({ "title": title, "body": "", "level": "info" })));
     }
 
     fn pick_file_menu(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = self.file_menu.take() else { return };
-        let Some(path) = self.path_of(menu.file).map(str::to_owned) else { return };
+        let file = self.menu_file();
+        let (Some(FileMenu { path, .. }), Some(file)) = (self.file_menu.take(), file) else { return };
         match id {
             "comment" => self.comment_on_file(&path, window, cx),
             "edit" => self.open_in_editor(&path, None, cx),
-            "viewed" => _ = self.toggle_viewed(menu.file, cx),
+            "viewed" => _ = self.toggle_viewed(file, cx),
+            "copy-name" => self.copy(path.rsplit('/').next().unwrap_or(&path).to_owned(), "Copied the file name", cx),
+            "copy-relative-path" => self.copy(path, "Copied the relative path", cx),
+            "copy-path" => {
+                if let Some(checkout) = self.source.checkout(&self.session).filter(|_| !self.is_guest()) {
+                    self.copy(checkout.path_text(&path), "Copied the path", cx);
+                }
+            }
             _ => {}
         }
         cx.notify();
@@ -3615,6 +3652,13 @@ impl DiffView {
                             .debug_selector(move || format!("diff-rail-{file}"))
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| this.reveal(file, cx)))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_file_menu(file, ui::MenuAt::Pointer(event.position), cx);
+                                }),
+                            )
                             .child(counts(f, 11.5))
                             .child(
                                 div()
@@ -3995,9 +4039,9 @@ impl Render for DiffView {
                 },
             )
         });
-        let file_menu = self.file_menu.map(|m| {
+        let file_menu = self.file_menu.as_ref().zip(self.menu_file()).map(|(menu, file)| {
             let view = cx.entity().downgrade();
-            ui::menu("diff-file-menu", m.at, &self.menu_list, self.file_menu_entries(m.file), cx.listener(|this, id: &SharedString, window, cx| this.pick_file_menu(id, window, cx)), move |_, cx| {
+            ui::menu("diff-file-menu", menu.at, &self.menu_list, self.file_menu_entries(file), cx.listener(|this, id: &SharedString, window, cx| this.pick_file_menu(id, window, cx)), move |_, cx| {
                 view.update(cx, |this, cx| {
                     this.file_menu = None;
                     cx.notify();
@@ -4090,8 +4134,8 @@ mod tests {
     use serde_json::json;
 
     use super::data::{
-        Base, ChangedFile, Changes, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, Hunk, PublishError, PublishEvent, PublishRequest, Published, PublishedOutside,
-        PublishedPull, ReviewState, Row, RowKind, SendError, SendRequest, SendTarget, SendTargets, Sent, SessionPull, Side, Target,
+        Base, ChangedFile, Changes, Checkout, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, Hunk, PublishError, PublishEvent, PublishRequest, Published,
+        PublishedOutside, PublishedPull, ReviewState, Row, RowKind, SendError, SendRequest, SendTarget, SendTargets, Sent, SessionPull, Side, Target,
     };
     use super::stream::{self, Item, Step};
     use super::text_select::Column;
@@ -4136,6 +4180,7 @@ mod tests {
         /// The session's agent waits on a prompt.
         blocked: bool,
         others: Vec<SendTarget>,
+        checkout: Option<Checkout>,
         /// The open GitHub pull request of the session's branch, as the session rows say.
         pull: Option<u64>,
         /// What `review.publish` answers.
@@ -4311,6 +4356,9 @@ mod tests {
         }
         fn send_targets(&self, _: &str) -> SendTargets {
             SendTargets { agent: None, blocked: self.blocked, others: self.others.clone() }
+        }
+        fn checkout(&self, _: &str) -> Option<Checkout> {
+            self.checkout.clone()
         }
         fn pull(&self, _: &str) -> Option<SessionPull> {
             self.pull.map(|number| SessionPull { number })
@@ -5891,6 +5939,58 @@ mod tests {
         assert_eq!(reading(&view, cx), before);
     }
 
+    fn copied(cx: &mut VisualTestContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    #[gpui::test]
+    fn the_file_menu_copies_the_name_and_both_paths_from_the_header_and_the_list(cx: &mut TestAppContext) {
+        let mut changes = changed(3);
+        changes.files[1] = ChangedFile { path: "src/new/mod.rs".into(), old_path: Some("src/old.rs".into()), status: "renamed".into(), ..ChangedFile::default() };
+        changes.files[2].status = "deleted".into();
+        let checkout = Some(Checkout { machine: "box".into(), root: "/w/app".into() });
+        let (view, cx) = open(cx, Fake { changes, checkout, ..Fake::default() });
+        let (seen, _keep) = toasts(&view, cx);
+        for (row, name, relative) in [("diff-rail-1", "mod.rs", "src/new/mod.rs"), ("diff-rail-2", "f0002.rs", "src/f0002.rs"), ("diff-sticky-1", "mod.rs", "src/new/mod.rs")] {
+            let at = cx.debug_bounds(row).unwrap_or_else(|| panic!("{row} is drawn")).center();
+            let absolute = format!("box:/w/app/{relative}");
+            for (id, text, said) in [("copy-name", name, "Copied the file name"), ("copy-relative-path", relative, "Copied the relative path"), ("copy-path", absolute.as_str(), "Copied the path")] {
+                cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+                view.update_in(cx, |v, window, cx| {
+                    let file = v.menu_file().expect("a right-click opens the menu");
+                    assert!(v.file_menu_entries(file).iter().any(|e| matches!(e, ui::MenuEntry::Item { id: entry, .. } if entry == id)), "{row}: {id}");
+                    v.pick_file_menu(id, window, cx);
+                });
+                assert_eq!(copied(cx).as_deref(), Some(text), "{row}");
+                assert_eq!(seen.lock().unwrap().last().unwrap()["title"], said);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn an_open_file_menu_stays_with_its_file_when_the_list_changes(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: changed(3), ..Fake::default() });
+        let menu_at = ui::MenuAt::Pointer(point(px(10.0), px(10.0)));
+        view.update(cx, |v, cx| v.open_file_menu(1, menu_at, cx));
+        read_with_an_earlier_file(&view, cx, 3);
+        view.update_in(cx, |v, window, cx| v.pick_file_menu("copy-relative-path", window, cx));
+        assert_eq!(copied(cx).as_deref(), Some("src/f0001.rs"));
+
+        view.update(cx, |v, cx| v.open_file_menu(3, menu_at, cx));
+        read_with_an_earlier_file(&view, cx, 2);
+        cx.read(|cx| assert!(view.read(cx).file_menu.is_none(), "the menu closes when its file leaves the diff"));
+    }
+
+    #[gpui::test]
+    fn copy_path_fades_while_the_sessions_folder_is_not_known(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: changed(1), ..Fake::default() });
+        cx.read(|cx| {
+            let entries = view.read(cx).file_menu_entries(0);
+            assert!(matches!(entries.last(), Some(ui::MenuEntry::Disabled { label, .. }) if label == "Copy path"), "{entries:?}");
+            assert!(entries.iter().any(|e| matches!(e, ui::MenuEntry::Item { label, .. } if label == "Copy relative path")));
+        });
+    }
+
     /// A binary file has no text diff and so no version; a folded one is not read. Both still take a file comment.
     #[gpui::test]
     fn right_click_on_a_header_opens_its_menu_and_a_file_without_a_text_diff_takes_a_comment(cx: &mut TestAppContext) {
@@ -5909,7 +6009,7 @@ mod tests {
         cx.simulate_mouse_down(header.center(), MouseButton::Right, Modifiers::none());
         cx.read(|cx| {
             let v = view.read(cx);
-            assert!(matches!(v.file_menu, Some(super::FileMenu { file: 1, at: ui::MenuAt::Pointer(_) })), "a right-click opens the menu at the pointer");
+            assert!(matches!(&v.file_menu, Some(super::FileMenu { path, at: ui::MenuAt::Pointer(_) }) if path == "src/f0001.rs"), "a right-click opens the menu at the pointer");
             assert!(v.folded.contains("src/f0001.rs"), "a right-click does not unfold");
             let entries = v.file_menu_entries(1);
             assert!(matches!(&entries[0], ui::MenuEntry::Item { id, .. } if id == "comment"), "{entries:?}");
@@ -5948,7 +6048,7 @@ mod tests {
         let (view, cx, _) = open_reviewed(cx, false);
         let button = cx.debug_bounds("diff-file-menu-0").expect("the header has a menu button");
         cx.simulate_click(button.center(), Modifiers::none());
-        cx.read(|cx| assert!(matches!(view.read(cx).file_menu, Some(super::FileMenu { file: 0, at: ui::MenuAt::Below(_) })), "the menu hangs from ⋮"));
+        cx.read(|cx| assert!(matches!(&view.read(cx).file_menu, Some(super::FileMenu { path, at: ui::MenuAt::Below(_) }) if path == "src/f0000.rs"), "the menu hangs from ⋮"));
         assert!(view.update_in(cx, |v, window, cx| v.escape_typing(window, cx)));
         cx.read(|cx| assert!(view.read(cx).file_menu.is_none()));
     }
