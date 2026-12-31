@@ -75,6 +75,10 @@ struct Fake {
     echo: Mutex<Sender<Vec<Change>>>,
     /// The daemon job (`DaemonOptions::before_job`) that panics while set: a poll's `<workflow>/<node>` or a schedule's `<workspace>/<schedule>`.
     panic_on: Mutex<Option<String>>,
+    /// While set, a Drive move takes longer than the watcher waits between two looks (`DaemonOptions::during_drive_move`).
+    slow_drive_moves: AtomicBool,
+    /// The next Drive move waits between its rename and its event until the sender is gone.
+    drive_move_hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// The replay record (`DaemonOptions::replay_hook`) at which the next replay waits, once.
     replay_hold: Mutex<Option<ReplayHold>>,
     /// The next agent start that launches waits here (`DaemonOptions::agent_start_hook`), once: `held` says it got there, and it goes on
@@ -258,6 +262,8 @@ impl Fake {
                 setup: Mutex::default(),
                 echo: Mutex::new(tx.clone()),
                 panic_on: Mutex::default(),
+                slow_drive_moves: AtomicBool::new(false),
+                drive_move_hold: Mutex::default(),
                 replay_hold: Mutex::default(),
                 start_hold: Mutex::default(),
                 change_hold: Mutex::new(None),
@@ -554,6 +560,17 @@ impl Harness {
             let hit = jobs.panic_on.lock().unwrap().as_deref() == Some(job);
             if hit {
                 panic!("a test made {job} panic");
+            }
+        }));
+        let moves = Arc::clone(fake);
+        options.during_drive_move = Some(Arc::new(move || {
+            let hold = moves.drive_move_hold.lock().unwrap().take();
+            if let Some(hold) = hold {
+                let _ = hold.recv();
+            }
+            if moves.slow_drive_moves.load(Ordering::SeqCst) {
+                // timing: the watcher looks every second; a look must fall due inside the move
+                std::thread::sleep(Duration::from_secs(3));
             }
         }));
         let replay = Arc::clone(fake);
@@ -5336,7 +5353,10 @@ fn drive_search_follows_edits_deletes_and_a_root_change_under_a_running_daemon()
 }
 
 fn drive_write_harness() -> (Harness, PathBuf) {
-    let h = Harness::start();
+    drive_write_harness_on(Harness::start())
+}
+
+fn drive_write_harness_on(h: Harness) -> (Harness, PathBuf) {
     let mut conn = h.conn();
     let mut sub = subscribe_after_startup(&h, json!(["drive"]));
     let root = h.dir.path().join("vault");
@@ -5645,6 +5665,67 @@ fn a_drive_write_sends_drive_changed_before_the_watcher_does_and_a_move_carries_
     conn.call("drive.mkdir", json!({"project": project, "path": "after"})).unwrap();
     let next = sub.event_matching(|kind, event| kind == "drive.changed" && event["paths"] == json!(["after"]));
     assert!(next.get("moves").is_none(), "a no-op move sent no moves event: {next}");
+}
+
+#[test]
+fn a_look_that_falls_due_during_a_drive_move_reports_nothing_before_it_and_the_tags_follow() {
+    let (h, _root) = drive_write_harness_on(Harness::start_without_file_events());
+    let mut conn = h.conn();
+    let project = "local/drive/hay-kot/ktrlr";
+    conn.call("tag.set", json!({"kind": "drive", "id": format!("{project}/plans/x.md"), "tags": ["ops"]})).unwrap();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["drive"]})).unwrap();
+
+    h.fake.slow_drive_moves.store(true, Ordering::SeqCst);
+    conn.call("drive.move", json!({"project": project, "path": "plans/x.md", "to": "moved/x.md"})).unwrap();
+
+    let listed = conn.call("drive.list", json!({"project": project})).unwrap();
+    let moved = listed["entries"].as_array().unwrap().iter().find(|e| e["path"] == "moved/x.md").unwrap();
+    assert_eq!(moved["tags"], json!(["ops"]), "{listed}");
+    let first = sub.event_matching(|kind, _| kind == "drive.changed");
+    assert_eq!(first["moves"], json!([{"from": "plans/x.md", "to": "moved/x.md"}]), "{first}");
+}
+
+#[test]
+fn a_drive_delete_of_the_folder_that_a_move_empties_keeps_the_tags_of_the_moved_document() {
+    let (h, root) = drive_write_harness_on(Harness::start_without_file_events());
+    let mut conn = h.conn();
+    let project = "local/drive/hay-kot/ktrlr";
+    conn.call("tag.set", json!({"kind": "drive", "id": format!("{project}/plans/x.md"), "tags": ["ops"]})).unwrap();
+
+    h.fake.slow_drive_moves.store(true, Ordering::SeqCst);
+    let mut mover = h.conn();
+    let moving = std::thread::spawn(move || mover.call("drive.move", json!({"project": project, "path": "plans/x.md", "to": "moved/x.md"})).unwrap());
+    wait_until("the document to move on disk", || root.join("hay-kot/ktrlr/moved/x.md").is_file());
+    conn.call("drive.delete", json!({"project": project, "path": "plans"})).unwrap();
+    moving.join().unwrap();
+
+    let listed = conn.call("drive.list", json!({"project": project})).unwrap();
+    let moved = listed["entries"].as_array().unwrap().iter().find(|e| e["path"] == "moved/x.md").unwrap();
+    assert_eq!(moved["tags"], json!(["ops"]), "{listed}");
+}
+
+#[test]
+fn a_drive_write_that_hangs_on_the_old_root_does_not_block_writes_to_the_new_one() {
+    let (h, first) = drive_write_harness();
+    let project = "local/drive/hay-kot/ktrlr";
+    let (release, held) = std::sync::mpsc::channel();
+    *h.fake.drive_move_hold.lock().unwrap() = Some(held);
+    let mut mover = h.conn();
+    let moving = std::thread::spawn(move || mover.call("drive.move", json!({"project": project, "path": "plans/x.md", "to": "moved/x.md"})).unwrap());
+    wait_until("the document to move on disk", || first.join("hay-kot/ktrlr/moved/x.md").is_file());
+
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["drive"]})).unwrap();
+    let second = h.dir.path().join("second");
+    drive_doc(&second, "hay-kot/ktrlr/a.md", "# A\n");
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": second.to_str().unwrap()}}).to_string()).unwrap();
+    sub.event_matching(|kind, event| kind == "drive.changed" && event["project"].is_null());
+    h.conn().call("drive.mkdir", json!({"project": project, "path": "made"})).unwrap();
+    assert!(second.join("hay-kot/ktrlr/made").is_dir());
+
+    drop(release);
+    moving.join().unwrap();
 }
 
 #[test]

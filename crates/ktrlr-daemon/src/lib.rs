@@ -311,6 +311,9 @@ pub struct DaemonOptions {
     /// (`<workspace>/<schedule>`), on the thread that runs it. Production: unset. Tests panic in it, to check that one job that fails
     /// leaves the others running and shows as its problem.
     pub before_job: Option<JobHook>,
+    /// Called by `drive.move` after the item moved on disk and before anything is told of it. Production: unset. Tests wait in it, to
+    /// check that the watcher does not report the half-done move.
+    pub during_drive_move: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Called on the conversation thread after each record a hosted agent's log brings is applied, and before the next one:
     /// the records of a replay (the log from before this daemon started) and the live ones. Production: unset. Tests block
     /// in it to look at the conversation between two records, or to force the order of a send and a line.
@@ -379,6 +382,7 @@ impl DaemonOptions {
             late_answer_patience: LateAnswerPatience::default(),
             migrate_workflows: std::env::var("KTRLR_WORKFLOW_MIGRATE").map_or(true, |mode| mode != "manual"),
             before_job: None,
+            during_drive_move: None,
             replay_hook: None,
             before_role_write: None,
             before_role_decide: None,

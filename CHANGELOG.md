@@ -10,6 +10,12 @@
 - A stopped session that is deleted just as something starts or opens it now stays deleted. Before, it could come back.
 - A slow start of herdr-core is no longer cut off and begun again by the next part of ktrlr that needs it. Before, on a computer where that start took longer than 15 seconds, a new session could fail again and again with `herdr-core did not respond`. Now the start goes on, and the next try finds it running.
 
+### Drive
+
+#### Fixes
+
+- A document or folder that you move or rename in Drive always keeps its tags. Before, it could lose them when Drive looked for changes at the same moment.
+
 ## [0.1.373] - 2026-12-31
 
 ### Chats

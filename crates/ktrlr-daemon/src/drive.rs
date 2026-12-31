@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak, mpsc};
 use std::time::Duration;
 
 use ktrlr_config_watch::{LOOK_WHEN_PROVEN, LookPace, Running, Stamp, stamp_of, start_in_turn};
@@ -48,11 +48,23 @@ pub(crate) struct DriveWatch {
     current: Mutex<Option<Watching>>,
     /// Makes watch setups run one after the other.
     setup: Mutex<()>,
+    /// Held by the watcher from the start of a look until its changes are announced, and by an op write from its first change on disk
+    /// until its own event. A look in the middle of a move would report the old path as gone with no word of the move, and that drops
+    /// the item's tags. So would the event of another write, such as the delete of the folder the move emptied, or one for the whole
+    /// Drive. Taken before the state lock, never under it. Each root has its own: a look that hangs on a dead mount must not stop
+    /// writes to the root that replaces it.
+    order: Mutex<Arc<Mutex<()>>>,
     /// The watcher's latest scan, which `drive.projects` and `drive.resolve` read instead of walking the tree.
     scanned: Mutex<Option<Scanned>>,
     /// How many op writes finished. A scan holds the count read before it began, so a write that finished after that makes it
     /// stale, with no window where a scan that missed a write counts as fresh.
     writes: AtomicU64,
+}
+
+impl DriveWatch {
+    fn order(&self) -> Arc<Mutex<()>> {
+        Arc::clone(&lock(&self.order))
+    }
 }
 
 struct Scanned {
@@ -192,7 +204,9 @@ fn settle(inner: &Arc<Inner>) {
         }
         // Before the watch, so its first scan holds them.
         let made = make_projects(inner);
-        let watch = start(&root, Arc::downgrade(inner), inner.options.file_events);
+        let order = Arc::new(Mutex::new(()));
+        *lock(&inner.drive_watch.order) = Arc::clone(&order);
+        let watch = start(&root, order, Arc::downgrade(inner), inner.options.file_events);
         let failed = watch.is_none();
         let before = lock(&inner.drive_watch.current).replace(Watching { root: root.clone(), watch });
         let moved = before.as_ref().is_none_or(|w| w.root != root);
@@ -261,7 +275,7 @@ pub(crate) fn ensure_projects_soon(inner: &Arc<Inner>) {
     }
 }
 
-fn start(root: &Path, inner: Weak<Inner>, file_events: bool) -> Option<RootWatch> {
+fn start(root: &Path, order: Arc<Mutex<()>>, inner: Weak<Inner>, file_events: bool) -> Option<RootWatch> {
     // The default root is made when its parent exists, so a first document written there is seen.
     if !root.exists() && root.parent().is_some_and(Path::exists) {
         let _ = std::fs::create_dir(root);
@@ -278,7 +292,7 @@ fn start(root: &Path, inner: Weak<Inner>, file_events: bool) -> Option<RootWatch
     let wanted = running.wanted();
     let spawned = std::thread::Builder::new().name("drive-watch".into()).spawn(move || {
         let _running = running;
-        follow(&followed, seen, tree, &received, &inner);
+        follow(&followed, &order, seen, tree, &received, &inner);
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "cannot start the drive watcher");
@@ -328,7 +342,7 @@ fn file_watch(root: &Path, signals: mpsc::Sender<Signal>) -> Option<TreeWatch> {
     }
 }
 
-fn follow(root: &Path, seen: Arc<BTreeMap<PathBuf, Stamp>>, tree: TreeScan, signals: &mpsc::Receiver<Signal>, inner: &Weak<Inner>) {
+fn follow(root: &Path, order: &Mutex<()>, seen: Arc<BTreeMap<PathBuf, Stamp>>, tree: TreeScan, signals: &mpsc::Receiver<Signal>, inner: &Weak<Inner>) {
     // Events carry resolved paths, so a root behind a symlink (/tmp on macOS) is matched by both spellings.
     let roots: Vec<PathBuf> = [Some(root.to_owned()), dunce::canonicalize(root).ok()].into_iter().flatten().collect();
     let mut scans = Scans::new(root, seen, tree);
@@ -355,6 +369,7 @@ fn follow(root: &Path, seen: Arc<BTreeMap<PathBuf, Stamp>>, tree: TreeScan, sign
                 }
             }
         }
+        let _in_order = lock(order);
         let changed = scans.next(event, inner);
         if changed.is_empty() {
             continue;
@@ -656,11 +671,13 @@ fn changes(roots: &[PathBuf], paths: &[PathBuf]) -> BTreeMap<Option<String>, Vec
 }
 
 fn publish(inner: &Inner, project: Option<String>, paths: Vec<String>) {
-    publish_with(inner, project, paths, &[]);
+    let order = inner.drive_watch.order();
+    publish_with(inner, &lock(&order), project, paths, &[]);
 }
 
 /// `moves` is added only for a move: a client cannot tell a rename from a delete and a create by the paths alone.
-fn publish_with(inner: &Inner, project: Option<String>, paths: Vec<String>, moves: &[(String, String)]) {
+/// `_in_order` is the guard of `DriveWatch::order`.
+fn publish_with(inner: &Inner, _in_order: &MutexGuard<'_, ()>, project: Option<String>, paths: Vec<String>, moves: &[(String, String)]) {
     // The write is done, and the watcher's last scan may predate it.
     inner.drive_watch.writes.fetch_add(1, Ordering::AcqRel);
     announce(inner, project, paths, moves);
@@ -1092,35 +1109,46 @@ pub fn drive_handlers(router: &mut Router) {
         let project = local_project(&input.project)?;
         let bytes = BASE64.decode(input.data.trim()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("data is not base64: {e}")))?;
         let path = input.path.trim().trim_matches('/').to_owned();
+        let order = inner.drive_watch.order();
+        let in_order = lock(&order);
         let kind = root(inner).put(project, &path, &bytes).map_err(error_at(project, &path))?;
-        publish_with(inner, Some(project_id(project)), vec![path.clone()], &[]);
+        publish_with(inner, &in_order, Some(project_id(project)), vec![path.clone()], &[]);
         Ok(DriveUploadOut { project: input.project, path, kind: entry_kind(kind), size: bytes.len() as u64 })
     });
 
     router.bind_free::<DriveMkdir>(|inner, _, input| {
         let project = local_project(&input.project)?;
+        let order = inner.drive_watch.order();
+        let in_order = lock(&order);
         let created = root(inner).mkdir(project, &input.path).map_err(error_at(project, &input.path))?;
-        publish_with(inner, Some(project_id(project)), created.clone(), &[]);
+        publish_with(inner, &in_order, Some(project_id(project)), created.clone(), &[]);
         Ok(DriveMkdirOut { project: input.project, path: input.path, created })
     });
 
     router.bind_free::<DriveMove>(|inner, _, input| {
         let project = local_project(&input.project)?;
+        let order = inner.drive_watch.order();
+        let in_order = lock(&order);
         let moved = root(inner).move_to(project, &input.path, &input.to, input.rename).map_err(error_at(project, &input.path))?;
         if moved.moved {
+            if let Some(hook) = &inner.options.during_drive_move {
+                hook();
+            }
             crate::drive_comments::follow_move(inner, project, &moved.from, &moved.to);
-            publish_with(inner, Some(project_id(project)), vec![moved.from.clone(), moved.to.clone()], &[(moved.from.clone(), moved.to.clone())]);
+            publish_with(inner, &in_order, Some(project_id(project)), vec![moved.from.clone(), moved.to.clone()], &[(moved.from.clone(), moved.to.clone())]);
         }
         Ok(DriveMoveOut { project: input.project, from: moved.from, to: moved.to, kind: entry_kind(moved.kind), moved: moved.moved })
     });
 
     router.bind_free::<DriveDelete>(|inner, _, input| {
         let project = local_project(&input.project)?;
+        let order = inner.drive_watch.order();
+        let in_order = lock(&order);
         let deleted = root(inner).delete(project, &input.path).map_err(error_at(project, &input.path))?;
         if matches!(deleted.kind, ktrlr_drive::EntryKind::Markdown | ktrlr_drive::EntryKind::Image) {
             crate::drive_comments::follow_delete(inner, project, &deleted.path);
         }
-        publish_with(inner, Some(project_id(project)), vec![deleted.path.clone()], &[]);
+        publish_with(inner, &in_order, Some(project_id(project)), vec![deleted.path.clone()], &[]);
         Ok(DriveDeleteOut { project: input.project, path: deleted.path, kind: entry_kind(deleted.kind) })
     });
 
