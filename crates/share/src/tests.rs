@@ -95,7 +95,7 @@ async fn join(guest: &ShareEndpoint, host: &PeerAddr, expect_rows: usize) -> Vec
     let back = HostMsg::from_frame(link.recv().await.unwrap()).unwrap();
     assert!(matches!(back, Some(HostMsg::Proposal { proposal }) if proposal.state == ProposalState::Waiting && proposal.text.starts_with('!')));
     link.send(&GuestMsg::Leave).await.unwrap();
-    assert_eq!(link.recv::<serde_json::Value>().await, Err(LinkError::Closed), "the host closes after a Leave");
+    assert!(matches!(link.recv::<serde_json::Value>().await, Err(LinkError::Closed(_))), "the host closes after a Leave");
     rows
 }
 
@@ -216,7 +216,7 @@ async fn a_frame_over_the_limit_ends_the_read_side() {
     let (host, first, second, third) = server.await.unwrap();
     assert_eq!(first, GuestMsg::Leave);
     assert_eq!(second, Err(LinkError::FrameTooLarge(crate::MAX_FRAME + 1)));
-    assert_eq!(third, Err(LinkError::Closed), "the bytes after a bad length are not read as frames");
+    assert!(matches!(third, Err(LinkError::Closed(_))), "the bytes after a bad length are not read as frames: {third:?}");
     host.close().await;
 }
 
@@ -297,7 +297,7 @@ async fn an_allowed_peer_cannot_hold_more_than_a_few_connections() {
     }
     // The host closes the connection when its handshake ends: before the dial returns, or later, and then the read fails.
     match guest.dial(&host_addr).await {
-        Err(e) => assert_eq!(e, LinkError::Closed),
+        Err(e) => assert!(matches!(e, LinkError::Closed(_)), "{e:?}"),
         Ok(mut extra) => {
             let _ = extra.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await;
             let read = tokio::time::timeout(std::time::Duration::from_secs(60), extra.recv::<serde_json::Value>()).await; // timing: a hang must fail the test, not stall the run
@@ -305,6 +305,26 @@ async fn an_allowed_peer_cannot_hold_more_than_a_few_connections() {
         }
     }
 
+    host.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_and_a_send_on_a_closed_link_say_why_it_closed() {
+    let host = loopback().await;
+    let guest = loopback().await;
+    host.allow(guest.id());
+    guest.allow(host.id());
+    let mut dialed = guest.dial(&host.addr().await.unwrap()).await.unwrap();
+    dialed.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await.unwrap();
+    let accepted = host.accept().await.unwrap();
+    accepted.close("the share is over\u{1b}[2J");
+    let read = dialed.recv::<serde_json::Value>().await.unwrap_err();
+    let sent = dialed.send(&GuestMsg::Leave).await.unwrap_err();
+    for error in [read, sent] {
+        assert!(matches!(&error, LinkError::Closed(why) if why.contains("the share is over")), "{error:?}");
+        assert_eq!(error.to_string(), "the connection closed", "a person never sees what the peer wrote");
+        assert!(!format!("{error:?}").contains('\u{1b}'), "a log line shows it escaped");
+    }
     host.close().await;
 }
 
@@ -329,7 +349,7 @@ async fn a_link_the_host_drops_gives_its_slot_back() {
         loop {
             let mut next = match guest.dial(&host_addr).await {
                 Ok(next) => next,
-                Err(LinkError::Closed) => continue,
+                Err(LinkError::Closed(_)) => continue,
                 Err(e) => panic!("{e:?}"),
             };
             let _ = next.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: None }).await;

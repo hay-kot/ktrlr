@@ -178,7 +178,7 @@ impl Engine {
         }
         let endpoint = Arc::new(ShareEndpoint::bind(config).await?);
         let allowlist = Arc::new(Allowlist::new(&endpoint));
-        let guard = self.guard().ok_or(LinkError::Closed)?;
+        let guard = self.guard().ok_or_else(|| LinkError::Closed("sharing is stopping".into()))?;
         *lock(&self.accepting) = Some(self.runtime.spawn(gateway::accept_loop(endpoint.clone(), self.reports.clone(), guard)));
         *lock(&self.endpoint) = Some(endpoint.clone());
         *lock(&self.allowlist) = Some(allowlist.clone());

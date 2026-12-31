@@ -1821,13 +1821,22 @@ fn read_frame(bytes: &[u8]) -> Result<Option<HostMsg>, serde_json::Error> {
     HostMsg::from_frame(serde_json::from_slice(bytes)?)
 }
 
+/// Logs why a frame did not go out: the link is dropped then, and its reader, which would have named the reason, with it.
+fn went_out(sent: Result<Result<(), LinkError>, tokio::time::error::Elapsed>) -> bool {
+    match sent {
+        Ok(Ok(())) => return true,
+        Ok(Err(error)) => tracing::info!(?error, "a send to the host failed"),
+        Err(_) => tracing::info!("a send to the host took too long"),
+    }
+    false
+}
+
 /// One link: the hello, then the host's frames until it closes or the share ends. The frames are read on a task of their own, since
 /// a read cut off by another branch would lose the bytes it had taken.
 async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Over {
     let timing = session.timing;
     let (handle, mut writer, mut reader) = link.split();
-    let sent = timeout(timing.send_wait, writer.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: progress.share.clone() })).await;
-    if !matches!(sent, Ok(Ok(()))) {
+    if !went_out(timeout(timing.send_wait, writer.send(&GuestMsg::Hello { version: PROTOCOL_VERSION, share: progress.share.clone() })).await) {
         handle.close("no hello");
         return Over::Lost;
     }
@@ -1868,7 +1877,11 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
                 frames.recv().await
             } => {
                 let body = match frame {
-                    None | Some(Err(LinkError::Closed)) => break Over::Lost,
+                    None => break Over::Lost,
+                    Some(Err(LinkError::Closed(why))) => {
+                        tracing::info!(?why, "the link to the host closed");
+                        break Over::Lost;
+                    }
                     Some(Err(_)) => break Over::Event(unreadable()),
                     Some(Ok(body)) => body,
                 };
@@ -1896,7 +1909,7 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
             command = session.commands.recv() => {
                 if let Some(Command::Send(message)) = command {
                     let Some(message) = asks.take(message) else { continue };
-                    if !matches!(timeout(timing.send_wait, writer.send(&message)).await, Ok(Ok(()))) {
+                    if !went_out(timeout(timing.send_wait, writer.send(&message)).await) {
                         undelivered(session, message).await;
                         break Over::Lost;
                     }
@@ -1909,7 +1922,7 @@ async fn over(session: &mut Session, link: Link, progress: &mut Progress) -> Ove
             }
             ask = asks.next() => {
                 // What is open is asked for again on the next link.
-                if !matches!(timeout(timing.send_wait, writer.send(&ask)).await, Ok(Ok(()))) {
+                if !went_out(timeout(timing.send_wait, writer.send(&ask)).await) {
                     break Over::Lost;
                 }
             }

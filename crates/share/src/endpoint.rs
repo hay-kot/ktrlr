@@ -309,7 +309,7 @@ impl ShareEndpoint {
     /// The next connection from an allowed peer whose stream is open. Each handshake runs on its own, so a slow or
     /// silent dialer holds up nobody else; connections that fail or that the allow list refuses never show here.
     pub async fn accept(&self) -> Result<Link, LinkError> {
-        self.accepted.lock().await.recv().await.ok_or(LinkError::Closed)
+        self.accepted.lock().await.recv().await.ok_or_else(|| LinkError::Closed("the endpoint takes no more links".into()))
     }
 
     /// Dials a peer from a pairing. The peer must have been allowed too.
@@ -464,7 +464,7 @@ async fn accept_loop(endpoint: Endpoint, allowed: AllowList, accepted: mpsc::Sen
                 let conn = accepting.await.map_err(|e| LinkError::Connect(e.to_string()))?;
                 let Some(slot) = links.take(conn.remote_id()) else {
                     conn.close(VarInt::from_u32(TOO_MANY), b"too many connections");
-                    return Err(LinkError::Closed);
+                    return Err(LinkError::Closed("too many connections".into()));
                 };
                 let link = Link::accepted(conn.clone()).await?;
                 Ok((link, conn.weak_handle(), slot))
@@ -482,7 +482,7 @@ async fn accept_loop(endpoint: Endpoint, allowed: AllowList, accepted: mpsc::Sen
                     });
                     let _ = accepted.send(link).await;
                 }
-                Ok(Err(e)) => tracing::debug!(error = %e, "a share connection failed before its stream opened"),
+                Ok(Err(e)) => tracing::debug!(error = ?e, "a share connection failed before its stream opened"),
                 Err(_) => tracing::debug!("a share connection did not finish its handshake and open a stream in time"),
             }
         });

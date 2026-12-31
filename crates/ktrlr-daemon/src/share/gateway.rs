@@ -909,7 +909,10 @@ async fn read_loop(mut reader: LinkReader, handle: LinkHandle, reports: Reports,
                     }
                 }
             }
-            Err(error) => matches!(error, LinkError::Decode(_) | LinkError::FrameTooLarge(_)),
+            Err(error) => {
+                tracing::info!(share = %share, guest, ?error, "a guest's link ended");
+                matches!(error, LinkError::Decode(_) | LinkError::FrameTooLarge(_))
+            }
         };
         report_in_order(&reports, Report::LinkEnded { share, guest, broke }).await;
         if broke {
