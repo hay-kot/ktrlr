@@ -1147,6 +1147,8 @@ pub struct AppWindow {
     guest_seen: GuestLook,
     /// The join-request toasts that are open, by overlay id: each closes when its guest is answered anywhere.
     share_toasts: Vec<(String, String, u8)>,
+    /// The question toasts that are open: overlay id and history row. Each closes when its row is read.
+    ask_toasts: Vec<(String, i64)>,
     /// The daemon.json error toasts this window opened, by overlay id: they close once the file reads well again.
     config_error_toasts: Vec<String>,
     /// The checkout settings of a repository group (`repo.checkout_settings`) with the subscription that closes them.
@@ -1482,6 +1484,7 @@ impl AppWindow {
             left_joined: Default::default(),
             guest_seen: GuestLook::default(),
             share_toasts: Vec::new(),
+            ask_toasts: Vec::new(),
             config_error_toasts: Vec::new(),
             repo_checkout: None,
             action_dialog: None,
@@ -1651,6 +1654,7 @@ impl AppWindow {
                         this.sync_share_spaces(window, cx);
                         this.open_drive_shows(window, cx);
                         this.deliver_notifications(window, cx);
+                        this.close_read_ask_toasts(window, cx);
                         this.prompt_machine_updates(window, cx);
                         cx.notify();
                     })
@@ -7099,7 +7103,28 @@ impl AppWindow {
         // The question is in the list, and its toast would cover the cards.
         let listed = row["source"] == "ask" && self.needs_you_shown();
         if delivery.toast && !listed {
-            self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+            let id = mods::new_overlay_id();
+            self.open_overlay(id.clone(), json!({ "kind": "toast", "notification": notification }), window, cx);
+            if row["source"] == "ask"
+                && let Some(row) = row["id"].as_i64()
+            {
+                self.ask_toasts.push((id, row));
+            }
+        }
+    }
+
+    /// Ends the toast of a question whose history row is read. The daemon marks the row read however the question ends (an answer, a
+    /// withdrawal, its time running out) and on whichever machine, so this needs no look at the asks themselves.
+    fn close_read_ask_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ask_toasts.is_empty() {
+            return;
+        }
+        self.ask_toasts.retain(|(id, _)| self.overlays.iter().any(|o| o.id == *id));
+        let unread: HashSet<i64> = crate::daemon::with_unread_notifications(|rows| rows.iter().filter_map(|row| row["id"].as_i64()).collect());
+        let (open, read): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ask_toasts).into_iter().partition(|(_, row)| unread.contains(row));
+        self.ask_toasts = open;
+        for (id, _) in read {
+            self.close_overlay(&id, window, cx);
         }
     }
 
@@ -21204,6 +21229,50 @@ mod tests {
             this.close_overlay(crate::needs_you::OVERLAY, window, cx);
             assert_eq!(raise(this, window, cx, 4, "ask"), 1, "it is closed again");
         });
+    }
+
+    #[test]
+    fn a_question_answered_on_its_card_takes_its_toast_away() {
+        in_own_process_with("answered_question_toast", &[("KTRLR_APP_NO_SOUND", "1")]);
+    }
+
+    /// t-cgkyeycf: the toast stayed up for its full 16 seconds after the answer. The test never moves the clock, so only the answer can
+    /// close it.
+    #[gpui::test]
+    fn answered_question_toast(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("answered_question_toast") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"panes":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let row = |id: i64, machine: &str, source: &str| json!({ "id": id, "machine": machine, "at": crate::ui::time::stamp(super::unix_now_ms()), "event": "raised", "level": "needs", "title": format!("row {id}"), "body": "Ship it?", "source": source });
+        let rows = [row(1, "local", "ask"), row(2, "box", "ask"), row(3, "local", "backup")];
+        let ask_changed = |seq: u64, machine: &str, status: &str| {
+            crate::daemon::apply_event_for_test(json!({ "seq": seq, "machine": machine, "type": "ask.changed", "data": { "id": format!("{machine}/ask-1"), "machine": machine, "status": status } }));
+        };
+        let toasts = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast && o.leaving.is_none()).count())
+        };
+        view.update(cx, |this, _| this.window_active = true);
+        let before = toasts(cx);
+
+        crate::daemon::set_unread_notifications_for_test(rows.to_vec());
+        rows.iter().cloned().for_each(crate::daemon::push_notification_for_test);
+        ask_changed(2, "local", "pending");
+        assert_eq!(toasts(cx), before + 3, "every row that needs the person shows");
+        let toast_of = |cx: &mut gpui::VisualTestContext, row: i64| view.update(cx, |this, _| this.ask_toasts.iter().any(|(_, r)| *r == row));
+        assert!(toast_of(cx, 1) && toast_of(cx, 2) && !toast_of(cx, 3));
+
+        crate::daemon::set_unread_notifications_for_test(rows[1..].to_vec());
+        ask_changed(3, "local", "answered");
+        assert_eq!(toasts(cx), before + 2, "the answered question's toast goes at once");
+        assert!(!toast_of(cx, 1) && toast_of(cx, 2), "the question of the other machine still waits");
+
+        crate::daemon::set_unread_notifications_for_test(Vec::new());
+        ask_changed(3, "box", "answered");
+        assert_eq!(toasts(cx), before + 1, "an answer on another machine does the same, and a toast that asks nothing keeps its time");
     }
 
     /// hc-8pn9wuyc slice 3: a mod declares a view kind in mod.json; it joins

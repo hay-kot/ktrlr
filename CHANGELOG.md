@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Notifications
+
+#### Fixes
+
+- The toast of a question now goes as soon as the question is settled, wherever you answered it: on its card, in Needs you, in a terminal or on another machine. Before, it stayed up for its full 16 seconds.
+
 ## [0.1.371] - 2026-12-31
 
 ### Sessions

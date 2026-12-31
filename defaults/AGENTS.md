@@ -1776,7 +1776,8 @@ What's about the user, never a look:
   `limit` toasts show at once; a new one pushes the oldest off, and it stays unread
   in the bell's list. A toast leaves after `seconds` (twice that for one
   that needs you, a warning or an error; a `sticky` one stays), and a pointer on it stops
-  its clock. A row older than `stale_seconds` when it reaches the app (after a reconnect,
+  its clock. A question's toast goes once its row is read, which an answer from any place
+  or machine does. A row older than `stale_seconds` when it reaches the app (after a reconnect,
   or from another machine) makes no toast, sound or desktop notification. Every row stays
   in the list, unread until read, whether it toasted or not.
   One notification per agent: a repeat replaces it, and it goes away once the agent is

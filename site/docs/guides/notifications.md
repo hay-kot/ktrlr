@@ -27,6 +27,7 @@ A toast is the one-line pop-up in the window's bottom-right corner. Its mark say
 - A toast fades out when it goes, and the toasts above it slide down into its place. Close one with its **x** while the pointer is on the list and its place stays empty until the pointer leaves, so the next **x** does not slide under the pointer.
 - A toast that needs you has a terminal button that goes to the agent.
 - A question shows no toast while [Needs you](conversation-view.md#answer-every-open-question-in-one-place) is open, because the list there has it.
+- A question's toast goes as soon as the question is answered or read, here or on another machine.
 - At most 3 show at once. A newer one pushes the oldest off; it stays unread in the bell's list.
 - A toast leaves after 8 seconds, or 16 if it needs you or something failed. While the pointer or keyboard is on the list, every toast's clock stops.
 - A notification older than 60 seconds when it reaches the app goes to the history with no toast, sound or desktop notification.

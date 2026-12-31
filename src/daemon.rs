@@ -1439,6 +1439,21 @@ impl Shared {
         self.machines.items.get(name).is_none_or(|row| row["link"] != data["link"])
     }
 
+    /// Takes one read of the history: the rows that are news (oldest first), the unread count, and the unread rows (newest first), None
+    /// when that read failed. The news then joins the rows known before: a question's toast closes once its row is not among them.
+    fn apply_notifications(&mut self, fresh: Vec<Value>, unread: u64, unread_rows: Option<Vec<Value>>) {
+        match unread_rows {
+            Some(rows) => self.unread_notifications = rows,
+            None => {
+                let known: HashSet<i64> = self.unread_notifications.iter().filter_map(|row| row["id"].as_i64()).collect();
+                let news = fresh.iter().rev().filter(|row| row["read_at"].is_null() && row["id"].as_i64().is_some_and(|id| !known.contains(&id))).cloned();
+                self.unread_notifications.splice(0..0, news);
+            }
+        }
+        self.notification_news.extend(fresh);
+        self.notification_state = NotificationState { unread, changed: self.notification_state.changed + 1 };
+    }
+
     /// Only a change to a new error is news: a reconnect that sends the same error again shows no second toast.
     fn note_config_error(&mut self, error: Option<&str>) {
         if self.config_error.as_deref() == error {
@@ -2622,13 +2637,7 @@ fn notification_loop() {
                 }
             }
         };
-        change(|s| {
-            s.notification_news.extend(fresh);
-            s.notification_state = NotificationState { unread, changed: s.notification_state.changed + 1 };
-            if let Some(rows) = unread_rows {
-                s.unread_notifications = rows;
-            }
-        });
+        change(|s| s.apply_notifications(fresh, unread, unread_rows));
     }
 }
 
@@ -4782,6 +4791,19 @@ mod tests {
 
         runs.merge_lines("r-new", vec![json!({"id": 1, "text": "y"})]);
         assert_eq!(runs.lines["r-new"].bytes, line_bytes(&json!({"text": "y"})), "a line that comes again counts once");
+    }
+
+    #[test]
+    fn a_new_row_counts_as_unread_when_the_read_of_the_unread_rows_fails() {
+        let mut s = Shared::new();
+        let ids = |s: &Shared| s.unread_notifications.iter().filter_map(|row| row["id"].as_i64()).collect::<Vec<_>>();
+        s.apply_notifications(vec![json!({"id": 1})], 1, Some(vec![json!({"id": 1})]));
+        s.apply_notifications(vec![json!({"id": 2}), json!({"id": 3, "read_at": "2026-12-31T00:00:00Z"}), json!({"id": 4})], 3, None);
+        assert_eq!(ids(&s), [4, 2, 1], "newest first, without the one that is read already");
+        s.apply_notifications(vec![json!({"id": 4}), json!({"id": 5})], 4, None);
+        assert_eq!(ids(&s), [5, 4, 2, 1], "a row the unread read had already is not counted twice");
+        s.apply_notifications(Vec::new(), 1, Some(vec![json!({"id": 2})]));
+        assert_eq!(ids(&s), [2]);
     }
 
     #[test]
