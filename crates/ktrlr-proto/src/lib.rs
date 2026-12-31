@@ -362,7 +362,8 @@ pub enum Topic {
     Machines,
     /// Pins: a `pins` event carries the whole list each time it changes.
     Pins,
-    /// Agent workspaces: `workspace.changed {machine, ids, workspaces}` after the root or an external folder changes on disk.
+    /// Agent workspaces: `workspace.changed {machine, ids, workspaces}` after the root or an external folder changes on disk, or a
+    /// workspace's chats, its tags, or its schedules' tags or switches change.
     Workspaces,
     /// Drive: `drive.changed {machine, project, paths}` after documents change on disk. `project` is null when the project
     /// list itself can have changed, and `paths` is `["*"]` when the whole project (or root) should be read again.

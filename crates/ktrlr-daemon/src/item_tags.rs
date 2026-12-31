@@ -126,7 +126,7 @@ fn change(inner: &Arc<Inner>, caller: Option<&Caller>, kind: TagKind, id: &str, 
             };
             let tags = write(&mut state, (LOCAL_MACHINE, item_kind, &target), change)?;
             state.hub.publish(Topic::Tags, "tag.changed", row(wire, &shown, &tags));
-            crate::agent_workspaces::publish_changed(&mut state, &workspace.key);
+            crate::agent_workspaces::publish_changed(inner, &mut state, std::slice::from_ref(&workspace.key));
             Ok(TagsOut { kind, id: shown, tags })
         }
         TagKind::Run => {

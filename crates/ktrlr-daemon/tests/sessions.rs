@@ -4636,6 +4636,53 @@ fn workspace_list_carries_each_schedules_switch_and_why_it_is_off() {
     assert_eq!((daily["on"].as_bool(), daily["stopped"].as_str()), (Some(false), Some("it is switched off on this machine")), "{daily}");
 }
 
+/// A client that draws from the events alone (the sidebar) must not lose the switch when something else about the workspace changes.
+#[test]
+fn every_workspace_event_carries_each_schedules_switch() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    wait_until("the workspace to list", || workspace_ids(&mut conn) == [HOME]);
+    let mut sub = h.conn();
+    let reply = sub.call("events.subscribe", json!({"topics": ["workspaces"]})).unwrap();
+    assert_eq!(reply["snapshot"]["workspaces"][0]["schedules"][0]["on"], true, "{reply}");
+
+    let job = "schedule:personal:home#daily";
+    conn.call("plugin_job.set", json!({"job": job, "on": false})).unwrap();
+    let daily = |data: &Value| data["workspaces"][0]["schedules"][0].clone();
+    let changed = sub.event_matching(|kind, data| kind == "workspace.changed" && daily(data)["on"] == false);
+    assert_eq!(daily(&changed)["stopped"], "it is switched off on this machine", "{changed}");
+
+    conn.call("tag.set", json!({"kind": "workspace", "id": HOME, "tags": ["ops"]})).unwrap();
+    let tagged = sub.event_matching(|kind, data| kind == "workspace.changed" && data["workspaces"][0]["tags"] == json!(["ops"]));
+    assert_eq!(daily(&tagged)["on"], false, "a tag keeps the switch in the row: {tagged}");
+}
+
+/// The reload that lists the plugin's workspaces again carries their switches, so a second event would say nothing new.
+#[test]
+fn switching_a_plugin_on_sends_its_workspaces_once() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    wait_until("the workspace to list", || workspace_ids(&mut conn) == [HOME]);
+    conn.call("plugin.disable", json!({"plugin": "personal"})).unwrap();
+    let mut sub = h.conn();
+    let reply = sub.call("events.subscribe", json!({"topics": ["workspaces"]})).unwrap();
+    assert_eq!(reply["snapshot"]["workspaces"], json!([]), "{reply}");
+
+    conn.call("plugin.enable", json!({"plugin": "personal"})).unwrap();
+    // The tag's event marks the end of what the switch sent.
+    conn.call("tag.set", json!({"kind": "workspace", "id": HOME, "tags": ["ops"]})).unwrap();
+    let mut sent = Vec::new();
+    sub.event_matching(|kind, data| {
+        let row = &data["workspaces"][0];
+        let tagged = kind == "workspace.changed" && row["tags"] == json!(["ops"]);
+        if kind == "workspace.changed" && !tagged {
+            sent.push(row["schedules"][0]["on"].clone());
+        }
+        tagged
+    });
+    assert_eq!(sent, [json!(true)]);
+}
+
 fn workspace_schedules(conn: &mut Conn) -> Vec<Value> {
     let listed = conn.call("workspace.list", json!({})).unwrap();
     listed["workspaces"].as_array().unwrap().iter().flat_map(|w| w["schedules"].as_array().cloned().unwrap_or_default()).collect()

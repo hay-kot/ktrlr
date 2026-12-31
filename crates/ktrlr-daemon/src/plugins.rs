@@ -875,12 +875,19 @@ fn publish_moved_jobs(inner: &Arc<Inner>, before: &View, announced: bool) {
     let workflows = crate::inbox::workflow_ids(&inner.state());
     let schedules: Vec<(String, String)> =
         crate::agent_workspaces::schedule_sources(inner).into_iter().flat_map(|source| source.schedules.into_iter().map(move |schedule| (source.key.clone(), schedule.id))).collect();
-    let (workflows, schedules) = {
+    let (workflows, schedules, workspaces) = {
         let view = lock(&inner.plugins.view);
         let moved = |piece: Piece| job_state_in(before, piece) != job_state_in(&view, piece);
         let workflows: Vec<String> = workflows.into_iter().filter(|id| moved(Piece::Workflow(id))).collect();
         let schedules: Vec<(String, String)> = schedules.into_iter().filter(|(workspace, id)| moved(Piece::Schedule { workspace, id })).collect();
-        (workflows, schedules)
+        // A plugin's own switch adds or removes its workspaces, which the reload sent already with these fields.
+        let row_moved = |piece: Piece| {
+            let (before, now) = (job_state_in(before, piece), job_state_in(&view, piece));
+            before.plugin_off == now.plugin_off && (before.on, before.new) != (now.on, now.new)
+        };
+        let mut workspaces: Vec<String> = schedules.iter().filter(|(workspace, id)| row_moved(Piece::Schedule { workspace, id })).map(|(workspace, _)| workspace.clone()).collect();
+        workspaces.dedup();
+        (workflows, schedules, workspaces)
     };
     if workflows.is_empty() && schedules.is_empty() {
         return;
@@ -893,6 +900,9 @@ fn publish_moved_jobs(inner: &Arc<Inner>, before: &View, announced: bool) {
     }
     for (workspace, id) in &schedules {
         crate::scheduler::publish_changed(inner, workspace, id);
+    }
+    if !workspaces.is_empty() {
+        crate::agent_workspaces::publish_changed(inner, &mut inner.state(), &workspaces);
     }
 }
 

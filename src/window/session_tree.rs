@@ -847,8 +847,9 @@ impl AppWindow {
         let anchor = format!("{prefix}-more-{}", entry.id);
         let (open, menu, button) = (entry.id.clone(), entry.id.clone(), entry.id.clone());
         let rows = self.tree_rows.clone();
+        let faded = |part: Div| part.when(entry.off, |d| d.opacity(tokens::fade::INACTIVE));
         ui::tree::SESSIONS
-            .row(0, None, ui::icon(entry.icon, sidebar_icons::ROW_ICON, c(entry.tone)), entry.title.clone())
+            .row(0, None, faded(div()).child(ui::icon(entry.icon, sidebar_icons::ROW_ICON, c(entry.tone))), faded(div()).truncate().child(entry.title.clone()))
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
             .group(GROUP)
@@ -871,7 +872,7 @@ impl AppWindow {
                     this.open_listed_menu(kind, &menu, None, window, cx);
                 }),
             )
-            .child(ui::hidden_on_hover(section::marks(crate::inbox_view::panel::tag_mark(&entry.tags)), GROUP))
+            .child(ui::hidden_on_hover(faded(section::marks(crate::inbox_view::panel::tag_mark(&entry.tags))), GROUP))
             .child(section::hover_buttons(
                 GROUP,
                 RowFill::Hover,

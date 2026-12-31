@@ -146,7 +146,7 @@ A workspace's tags reach its chats and schedules. Pick **Edit...** in the worksp
 ktrl tag edit workspace <workspace> --add project/home
 ```
 
-A schedule has its own tags: `ktrl tag edit schedule <workspace>#<schedule> --add <tag>`. The **Schedules** sidebar section lists schedules. Show it from the Sections menu (the layers button at the top of the sidebar).
+A schedule has its own tags: `ktrl tag edit schedule <workspace>#<schedule> --add <tag>`. The **Schedules** sidebar section lists schedules. Show it from the Sections menu (the layers button at the top of the sidebar). A faded schedule is off. If its switch on that machine is why, the tooltip says so.
 
 ## From an agent or the CLI
 

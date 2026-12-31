@@ -346,7 +346,7 @@ fn subscribed(inner: &Arc<Inner>, stream: &Stream, mut reader: BufReader<ConnRea
             let state = writer_inner.state();
             sub.behind.store(false, Ordering::SeqCst);
             while sub.rx.try_recv().is_ok() {}
-            let own = snapshot(&state, &topics).map_err(io::Error::other)?;
+            let own = snapshot(&writer_inner, &state, &topics).map_err(io::Error::other)?;
             let mut all = vec![(state.hub.seq(), own)];
             all.extend(crate::machines::remote_snapshots(&state, &topics));
             Ok(all)
@@ -492,7 +492,7 @@ fn subscribe(inner: &Arc<Inner>, params: Value) -> Outcome {
         crate::agent_sessions::ensure_watching(inner);
     }
     let mut state = inner.state();
-    let snapshot = match snapshot(&state, &params.topics) {
+    let snapshot = match snapshot(inner, &state, &params.topics) {
         Ok(snapshot) => snapshot,
         Err(error) => return Outcome::Reply(Err(error)),
     };

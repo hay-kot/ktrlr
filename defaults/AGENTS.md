@@ -4575,6 +4575,7 @@ unavailable (exit 5) with the reason and both paths.
   with `conflict`. Set a schedule through
   `workspace update` (`schedules`). `schedule.changed` is sent on the
   `workspaces` topic when a schedule is paused, resumed, switched on or off, or fires.
+  The Schedules sidebar section fades a schedule that is off on its machine, with the reason as its tooltip.
 - `ktrl drive projects [--machine box]` lists the Drive projects of every
   machine: `shared`, `personal`, `workspaces/<name>` and `<owner>/<repo>` folders under the
   machine's Drive root, each with its `id` (`<machine>/drive/<project>`, for
@@ -4702,7 +4703,7 @@ unavailable (exit 5) with the reason and both paths.
   the file again when it changes on its machine.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
   (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`, `tags`, `notifications`, `reviews`, `inbox`, `memories`, `kv`, `plugins`;
-  `workspace.changed` carries `machine`, the changed `ids` and the whole list;
+  `workspace.changed` carries `machine`, the changed `ids` and the whole list, with each schedule's `on`, `new` and `stopped`;
   `schedule.changed` carries `machine`, `workspace` and `schedule`).
 - `ktrl mcp` serves ops as MCP tools on stdio. Without `--tools` it lists the
   default set: tasks, sessions, `ask_create`, `ask_wait`, `memory_recall` and

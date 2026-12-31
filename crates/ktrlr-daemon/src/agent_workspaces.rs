@@ -110,7 +110,7 @@ fn schedule_rows(workspace: &::workspaces::manifest::Workspace) -> Vec<ScheduleR
         .collect()
 }
 
-/// The job state of each schedule, read when the list is asked for, as the Schedules list reads it. The rows are cached, and a
+/// The job state of each schedule, read when a row is sent, as the Schedules list reads it. The rows are cached, and a
 /// `plugin_job.set` does not re-read them, so a cached switch would stay stale.
 fn set_job_state(inner: &Inner, rows: &mut [WorkspaceRow]) {
     for row in rows {
@@ -286,7 +286,7 @@ fn read_workspaces(inner: &Arc<Inner>, settings: &Settings, publish: bool) {
         let mut state = inner.state();
         state.workspace_rows.clone_from(&values);
         if publish && !changed.is_empty() {
-            let with_chats = snapshot(&state);
+            let with_chats = snapshot(inner, &state);
             state.hub.publish(Topic::Workspaces, "workspace.changed", json!({ "machine": LOCAL, "ids": changed, "workspaces": with_chats }));
         }
     }
@@ -388,11 +388,28 @@ fn look(watched: &[PathBuf]) -> Look {
     seen
 }
 
-pub(crate) fn snapshot(state: &State) -> Vec<Value> {
+pub(crate) fn snapshot(inner: &Inner, state: &State) -> Vec<Value> {
     let mut values = state.workspace_rows.clone();
     set_chat_counts(state, &mut values);
     set_tags(state, &mut values);
+    set_job_fields(inner, &mut values);
     values
+}
+
+/// `set_job_state` for rows that are JSON already.
+fn set_job_fields(inner: &Inner, rows: &mut [Value]) {
+    for row in rows {
+        let key = row.get("key").and_then(Value::as_str).unwrap_or_default().to_owned();
+        for schedule in row.get_mut("schedules").and_then(Value::as_array_mut).into_iter().flatten() {
+            let id = schedule.get("id").and_then(Value::as_str).unwrap_or_default();
+            let job = crate::plugins::job_state(inner, Piece::Schedule { workspace: &key, id });
+            schedule["on"] = json!(job.on);
+            schedule["new"] = json!(job.new);
+            if let Some(why) = job.stopped() {
+                schedule["stopped"] = json!(why);
+            }
+        }
+    }
 }
 
 /// This machine's tags of `kind` by target: a workspace's key, or a schedule's `<key>#<id>`. Like chat counts, they are read when a row is sent.
@@ -435,10 +452,12 @@ pub(crate) fn has(state: &State, key: &str, schedule: Option<&str>) -> bool {
     })
 }
 
-/// Tells subscribers that workspace `key` changed (its chats, its tags or its schedules' tags), with every row as `workspace.changed` carries them.
-pub(crate) fn publish_changed(state: &mut State, key: &str) {
-    let values = snapshot(state);
-    state.hub.publish(Topic::Workspaces, "workspace.changed", json!({ "machine": LOCAL, "ids": [WorkspaceId::new(LOCAL, key).to_string()], "workspaces": values }));
+/// Tells subscribers that the workspaces `keys` changed (their chats, their tags, or their schedules' tags or switches), with every row as
+/// `workspace.changed` carries them.
+pub(crate) fn publish_changed(inner: &Inner, state: &mut State, keys: &[String]) {
+    let values = snapshot(inner, state);
+    let ids: Vec<String> = keys.iter().map(|key| WorkspaceId::new(LOCAL, key).to_string()).collect();
+    state.hub.publish(Topic::Workspaces, "workspace.changed", json!({ "machine": LOCAL, "ids": ids, "workspaces": values }));
 }
 
 /// Chats per workspace key on this machine. The sessions table is the one source, so a row's count is read when it is sent, not cached with it.
@@ -460,7 +479,7 @@ fn set_chat_counts(state: &State, rows: &mut [Value]) {
 
 /// Tells subscribers that `key` has another chat count.
 pub(crate) fn chats_changed(inner: &Arc<Inner>, key: &str) {
-    publish_changed(&mut inner.state(), key);
+    publish_changed(inner, &mut inner.state(), &[key.to_owned()]);
 }
 
 /// What a chat needs from its workspace: the folder and the agent command this machine runs there.

@@ -133,7 +133,7 @@ pub use agent_workspaces::workspace_handlers;
 pub use config::Config;
 pub use conversation::AgentPatience;
 pub use drive::drive_handlers;
-pub use events::{EventHub, Subscription, snapshot};
+pub use events::{EventHub, Subscription};
 pub use late_answers::LateAnswerPatience;
 pub use logging::{LogHandle, init_logging};
 pub use machines::{CoreInstaller, GithubReleases, HcMachines, HcOutput, Installer, MachineCatalog, ReleaseSource, machine_handlers};
@@ -419,7 +419,8 @@ pub struct State {
     pub(crate) links: machines::LinkTable,
     /// Why the newest edit of `daemon.json` was refused; None when it applied.
     pub(crate) config_error: Option<String>,
-    /// The local agent workspaces as `workspace.list` has them, for the events snapshot, which only sees the state.
+    /// The local agent workspaces as read from disk. `agent_workspaces::snapshot` adds what changes without a read: chat counts, tags and
+    /// schedule switches.
     pub(crate) workspace_rows: Vec<serde_json::Value>,
     /// Wakes the herdr label sync when the pin list changes.
     pub(crate) pins_changed: Arc<herdr_labels::Wake>,

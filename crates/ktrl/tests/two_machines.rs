@@ -4809,6 +4809,43 @@ fn a_schedule_switched_on_or_off_is_an_event_on_every_machine() {
     }
 }
 
+/// The sidebar's Schedules section draws these rows and never lists again, so each row says whether the schedule is on where it lives.
+#[test]
+fn workspace_rows_say_whether_a_schedule_is_on_in_the_snapshot_and_after_each_switch() {
+    let f = Scheduled::new();
+    let local = &f.machines.local;
+    let state = |workspaces: &Value, id: &str| {
+        let row = workspaces.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("no {id} in {workspaces}"));
+        let schedule = &row["schedules"][0];
+        (schedule["on"].clone(), schedule["new"].clone(), schedule["stopped"].clone())
+    };
+    let new = (json!(false), json!(true), json!("it is new on this machine and not switched on here"));
+    let on = (json!(true), json!(false), Value::Null);
+    let off = (json!(false), json!(false), json!("it is switched off on this machine"));
+
+    let snapshots = || {
+        let (mut events, reply) = subscribe_to(local, &["workspaces"]);
+        let linked = events.next_line(Duration::from_secs(30), |line| line["method"] == "snapshot").expect("a snapshot for box");
+        (events, reply["result"]["snapshot"]["workspaces"].clone(), linked["params"]["snapshot"]["workspaces"].clone())
+    };
+    let (mut events, here, there) = snapshots();
+    assert_eq!((state(&here, "local/workspace/personal:same"), state(&there, "box/workspace/personal:same")), (new.clone(), new));
+
+    for machine in ["local", REMOTE] {
+        let id = format!("{machine}/workspace/personal:same");
+        for (switch, expected) in [("true", &on), ("false", &off)] {
+            local.json(&["plugin", "job", "set", "schedule:personal:same#daily", "--on", switch, "--machine", machine]);
+            let changed = events.next_line(Duration::from_secs(30), |line| {
+                is_event_of(machine)(line) && line["params"]["type"] == "workspace.changed" && state(&line["params"]["data"]["workspaces"], &id) == *expected
+            });
+            let changed = changed.unwrap_or_else(|| panic!("no workspace.changed of {machine} says {expected:?}"));
+            assert_eq!(changed["params"]["data"]["ids"], json!([id]), "{changed}");
+        }
+    }
+    let (_events, here, there) = snapshots();
+    assert_eq!((state(&here, "local/workspace/personal:same"), state(&there, "box/workspace/personal:same")), (off.clone(), off));
+}
+
 /// An install loads the workflow first and switches it on after, so the event of the load alone leaves a client with an off row.
 #[test]
 fn an_installed_plugins_workflow_is_an_event_again_once_it_is_switched_on() {

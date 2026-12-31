@@ -20,6 +20,8 @@ pub struct Entry {
     pub tags: Vec<String>,
     /// What the row's tooltip says, when the row has something to explain.
     pub tip: Option<String>,
+    /// It is off, so the row draws faded, as an off workflow does.
+    pub off: bool,
 }
 
 /// Why a plugin job does not fire on its machine, in the words a row's tooltip and the editor's switch row use. None while it runs.
@@ -105,6 +107,7 @@ pub fn tasks<'a>(items: impl IntoIterator<Item = (&'a String, &'a Value)>, filte
                 tone: if status == "in_progress" { "accent" } else { "muted" },
                 tags: crate::session_tags::tags_of(&t["tags"]),
                 tip: None,
+                off: false,
             }
         })
         .collect()
@@ -149,6 +152,7 @@ pub fn runs<'a>(runs: impl IntoIterator<Item = &'a Value>, session_tags: &dyn Fn
                 tone: crate::status::RunStatus::parse(status).map_or("dim", crate::status::RunStatus::token),
                 tags: own,
                 tip: None,
+                off: false,
             })
         })
         .take(RUNS_SHOWN)
@@ -189,6 +193,7 @@ pub fn drive<'a>(items: impl IntoIterator<Item = (&'a String, &'a crate::daemon:
                 tone: "dim",
                 tags: item.tags.clone(),
                 tip: None,
+                off: false,
             })
         })
         .collect()
@@ -220,8 +225,7 @@ pub fn schedules<'a>(workspaces: impl IntoIterator<Item = &'a Value>, filter: &F
             if !filter.matches_schedule(machine, &both, name) {
                 continue;
             }
-            let off = off_reason_of(machine, schedule);
-            let disabled = schedule["disabled"].as_bool() == Some(true) || off.is_some();
+            let tip = off_reason_of(machine, schedule);
             out.push((
                 place.to_lowercase(),
                 Entry {
@@ -229,9 +233,10 @@ pub fn schedules<'a>(workspaces: impl IntoIterator<Item = &'a Value>, filter: &F
                     machine: machine.to_owned(),
                     title: format!("{name} \u{b7} {place}"),
                     icon: Icon::Clock,
-                    tone: if disabled { "dim" } else { "muted" },
+                    tone: "muted",
                     tags: own,
-                    tip: off,
+                    off: schedule["disabled"].as_bool() == Some(true) || tip.is_some(),
+                    tip,
                 },
             ));
         }
@@ -344,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn a_job_that_is_off_on_its_machine_dims_with_the_reason_as_its_tooltip() {
+    fn a_job_that_is_off_on_its_machine_fades_with_the_reason_as_its_tooltip() {
         let rows = [
             json!({ "id": "local/workspace/home", "machine": "local", "key": "home", "name": "Home", "schedules": [
             { "id": "a", "name": "A", "on": true, "new": false },
@@ -356,15 +361,15 @@ mod tests {
             json!({ "id": "box/workspace/ops", "machine": "box", "key": "ops", "name": "Ops", "schedules": [
             { "id": "g", "name": "G", "on": false, "new": false, "stopped": "it is switched off on this machine" }] }),
         ];
-        let shown: Vec<(String, &str, Option<String>)> = schedules(&rows, &Filter::default()).into_iter().map(|e| (e.id, e.tone, e.tip)).collect();
+        let shown: Vec<(String, bool, Option<String>)> = schedules(&rows, &Filter::default()).into_iter().map(|e| (e.id, e.off, e.tip)).collect();
         let row = |id: &str| shown.iter().find(|(i, _, _)| i == id).unwrap().clone();
-        assert_eq!(row("local/workspace/home#a"), ("local/workspace/home#a".to_owned(), "muted", None));
-        assert_eq!(row("local/workspace/home#b").1, "dim");
+        assert_eq!(row("local/workspace/home#a"), ("local/workspace/home#a".to_owned(), false, None));
+        assert!(row("local/workspace/home#b").1);
         assert_eq!(row("local/workspace/home#b").2.as_deref(), Some("Off on this computer"));
         assert_eq!(row("local/workspace/home#c").2.as_deref(), Some("New: off until you turn it on"));
         assert_eq!(row("local/workspace/home#d").2.as_deref(), Some("Stopped: plugin ops is disabled on this machine"));
-        assert_eq!(row("local/workspace/home#e").1, "muted", "a row with no job state is not dimmed");
-        assert_eq!((row("local/workspace/home#f").1, row("local/workspace/home#f").2), ("dim", None), "the manifest's disabled flag dims it with no tooltip");
+        assert_eq!((row("local/workspace/home#e").1, row("local/workspace/home#e").2), (false, None), "a row with no job state, from an older daemon, is not faded");
+        assert_eq!((row("local/workspace/home#f").1, row("local/workspace/home#f").2), (true, None), "the manifest's disabled flag fades it with no tooltip");
         assert_eq!(row("box/workspace/ops#g").2.as_deref(), Some("Off on box"));
     }
 
@@ -376,7 +381,7 @@ mod tests {
         assert_eq!(schedule_ids("machine:box backup"), ["box/workspace/ops#backup"]);
         assert_eq!(schedule_ids("kind:chat"), Vec::<String>::new());
         let entries = schedules(&workspaces(), &Filter::default());
-        assert_eq!((entries[1].title.as_str(), entries[1].tone), ("weekly \u{b7} Home", "dim"), "a schedule with no name shows its id; a disabled one is dim");
+        assert_eq!((entries[1].title.as_str(), entries[1].off), ("weekly \u{b7} Home", true), "a schedule with no name shows its id; a disabled one is faded");
         assert_eq!(entries[1].tags, ["ci"], "the row's tag mark shows its own tags");
     }
 

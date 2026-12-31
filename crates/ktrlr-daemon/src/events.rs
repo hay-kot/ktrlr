@@ -7,8 +7,8 @@ use std::time::Duration;
 use ktrlr_proto::{ErrorKind, Event, Missed, RpcError, Snapshot, Topic, notification, write_line};
 use serde_json::Value;
 
-use crate::State;
 use crate::errors::store_error;
+use crate::{Inner, State};
 
 #[derive(Default)]
 pub struct EventHub {
@@ -89,7 +89,7 @@ impl EventHub {
 }
 
 /// The current state of each topic. Empty `topics` means every topic.
-pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
+pub(crate) fn snapshot(inner: &Inner, state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     let mut snapshot = Snapshot { machine: sessions::LOCAL_MACHINE.to_owned(), ..Snapshot::default() };
     if topics.is_empty() || topics.contains(&Topic::Tasks) {
         let items = state.tasks.all().map_err(store_error)?;
@@ -117,7 +117,7 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
         snapshot.pins = Some(crate::pins::snapshot(state)?);
     }
     if topics.is_empty() || topics.contains(&Topic::Workspaces) {
-        snapshot.workspaces = Some(crate::agent_workspaces::snapshot(state));
+        snapshot.workspaces = Some(crate::agent_workspaces::snapshot(inner, state));
     }
     if topics.is_empty() || topics.contains(&Topic::Reviews) {
         snapshot.reviews = Some(crate::reviews::snapshot(state)?);

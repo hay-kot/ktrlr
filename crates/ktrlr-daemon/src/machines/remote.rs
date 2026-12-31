@@ -623,6 +623,21 @@ mod tests {
         assert_eq!(left, [json!("in-2")]);
     }
 
+    /// The app draws a schedule with no `on` as running, so the hub must not make one up for a daemon that does not send it.
+    #[test]
+    fn a_schedule_from_a_daemon_that_does_not_send_its_switch_stays_without_one() {
+        let (_dir, daemon) = hub_of_box();
+        let rows = json!([{"id": "local/workspace/home", "machine": "local", "key": "home", "name": "Home", "schedules": [{"id": "daily", "name": "Daily", "new": false}]}]);
+        let schedule = || cached_workspaces(&daemon.inner.state(), "box").unwrap().1[0]["schedules"][0].clone();
+        from_box(&daemon, "snapshot", json!({"workspaces": rows}));
+        assert_eq!((schedule()["id"].as_str(), schedule().get("on")), (Some("daily"), None));
+        let mut renamed = rows.clone();
+        renamed[0]["schedules"][0]["name"] = json!("Nightly");
+        let changed = json!({"machine": "local", "ids": ["local/workspace/home"], "workspaces": renamed});
+        apply_line(&daemon.inner, "box", &notification("event", json!({"seq": 2, "machine": "local", "type": "workspace.changed", "data": changed})).to_string());
+        assert_eq!((schedule()["name"].as_str(), schedule().get("on")), (Some("Nightly"), None));
+    }
+
     #[test]
     fn a_link_that_comes_back_brings_what_was_raised_while_it_was_down() {
         let (_dir, daemon) = hub_of_box();
