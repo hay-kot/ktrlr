@@ -114,16 +114,6 @@ impl Tree {
         self.right
     }
 
-    /// The space above a box row.
-    pub fn gap_above(&self) -> f32 {
-        self.gap_above
-    }
-
-    /// The gap between a row's parts.
-    pub const fn part_gap(&self) -> f32 {
-        self.part_gap
-    }
-
     /// The height of a leaf row (a terminal under its session).
     pub fn leaf_height(&self) -> f32 {
         self.leaf_height
