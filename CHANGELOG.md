@@ -6,7 +6,7 @@
 
 #### Fixes
 
-- When you remove a machine or it goes offline, its rows now leave Inbox and Workflows at once, and an offline machine shows in the strip at the bottom of the section. Before, they could stay until something else changed or the app restarted. The memories list, the plugins in Settings and Drive's list of projects follow the same way.
+- When you remove a machine or it goes offline, its rows now leave Inbox and Workflows at once, and an offline machine shows in the strip at the bottom of the section. Before, they could stay until something else changed or the app restarted. The plugins in Settings and Drive's list of projects follow the same way, and Drive keeps showing a project you have open while its machine is offline. The memories list drops a removed machine's memories at once; for an offline machine it keeps the last known ones and names the machine in the strip.
 
 ## [0.1.370] - 2026-12-31
 

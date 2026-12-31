@@ -534,7 +534,12 @@ impl DriveView {
                 SelectItem::new(p.id.clone(), p.name.clone()).detail(detail).keywords([p.machine.clone()]).group(words::group_label(p.kind))
             })
             .collect();
-        let selected = self.project.as_ref().and_then(|id| items.iter().find(|i| i.value.as_ref() == id).cloned());
+        let listed = self.project.as_ref().and_then(|id| items.iter().find(|i| i.value.as_ref() == id).cloned());
+        // A machine that does not answer lists no projects, but the open one's tree still shows, so the header keeps its name.
+        let selected = listed.or_else(|| {
+            let shown = self.picker.read(cx).selected().filter(|item| Some(item.value.as_ref()) == self.project.as_deref());
+            shown.filter(|_| self.missing_project().is_none()).cloned()
+        });
         self.picker.update(cx, |s, cx| {
             s.set_items(items, cx);
             s.set_selected(selected, cx);
@@ -3378,6 +3383,8 @@ mod tests {
 
     /// t-5c5zg2qh: after an upgrade a restored Drive pane stayed on "Loading…" and an empty reader.
     struct Flaky {
+        /// The project list it answers in place of its own.
+        listed: Mutex<Option<Projects>>,
         fail: std::sync::atomic::AtomicBool,
         entries: Mutex<Vec<Entry>>,
         /// The reads asked, by op.
@@ -3389,6 +3396,9 @@ mod tests {
             self.asked.lock().unwrap().push("drive.projects");
             if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("no ktrl daemon answers".into());
+            }
+            if let Some(listed) = &*self.listed.lock().unwrap() {
+                return Ok(listed.clone());
             }
             Ok(Projects {
                 projects: vec![Project {
@@ -3461,7 +3471,8 @@ mod tests {
     /// `restored`, with the daemon's starting state this view sees.
     fn restored_while(cx: &mut gpui::TestAppContext, fail: bool, starting: fn() -> bool) -> (Arc<Flaky>, gpui::Entity<DriveView>, &mut gpui::VisualTestContext) {
         cx.update(ktrlr_shell::init);
-        let flaky = Arc::new(Flaky { fail: std::sync::atomic::AtomicBool::new(fail), entries: Mutex::new(vec![entry("plans/plan.md", Kind::Markdown)]), asked: Mutex::default() });
+        let flaky =
+            Arc::new(Flaky { fail: std::sync::atomic::AtomicBool::new(fail), entries: Mutex::new(vec![entry("plans/plan.md", Kind::Markdown)]), asked: Mutex::default(), listed: Mutex::default() });
         let backend: Arc<dyn Backend> = flaky.clone();
         let props = json!({ "project": "local/drive/hay-kot/ktrlr", "path": "plans/plan.md" });
         let (view, cx) = cx.add_window_view(|window, cx| {
@@ -3566,6 +3577,40 @@ mod tests {
         }
         assert_eq!(*flaky.asked.lock().unwrap(), ["drive.projects"], "the project list is read once, the document is not");
         view.update(cx, |v, _| assert!(matches!(v.entries, super::Load::Ready(ref e) if e.len() == 1), "the open tree is not listed again"));
+    }
+
+    #[gpui::test]
+    fn the_header_names_the_open_project_while_its_machine_is_offline_and_not_once_it_is_removed(cx: &mut gpui::TestAppContext) {
+        const SHARED: &str = "box/drive/shared";
+        let (flaky, view, cx) = restored(cx, false);
+        let shared = Project { id: SHARED.into(), machine: "box".into(), kind: super::data::ProjectKind::Shared, name: "shared".into(), documents: 1, root: None };
+        *flaky.listed.lock().unwrap() = Some(Projects { projects: vec![shared], unreachable: vec![] });
+        view.update_in(cx, |v, window, cx| {
+            v.load_projects(window, cx);
+            v.open(Some(SHARED.into()), Some("plans/plan.md".into()), window, cx);
+        });
+        cx.run_until_parked();
+        let named = |v: &DriveView, cx: &gpui::App| v.picker.read(cx).selected().map(|item| item.value.to_string());
+        view.update(cx, |v, cx| assert_eq!(named(v, cx).as_deref(), Some(SHARED)));
+
+        *flaky.listed.lock().unwrap() = Some(Projects { projects: vec![], unreachable: vec![("box".into(), "ssh timed out".into())] });
+        crate::daemon::count_machine_left_for_test();
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            assert_eq!(named(v, cx).as_deref(), Some(SHARED), "offline: the header still names the project whose tree shows");
+            assert!(matches!(v.entries, super::Load::Ready(_)) && v.missing_project().is_none(), "offline: the tree stays");
+        });
+
+        *flaky.listed.lock().unwrap() = Some(Projects { projects: vec![], unreachable: vec![] });
+        crate::daemon::count_machine_left_for_test();
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            assert_eq!(v.missing_project(), Some(SHARED), "removed: the tree says the project is not there");
+            assert_eq!(named(v, cx), None, "removed: the header names no project");
+            assert!(matches!(v.document, Some(super::Load::Ready(_))), "removed: the open document stays readable");
+        });
     }
 
     /// t-idt5rde9: a failed load is tried again on any daemon news, and a launch brings many at once. A retry that is

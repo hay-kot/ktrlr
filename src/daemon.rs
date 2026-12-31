@@ -928,7 +928,8 @@ struct Shared {
     /// How many `review.changed` events named each session, by the app's session id: a diff pane reads its reviews again when its count moves.
     review_changes: HashMap<String, u64>,
     /// How many times events of each machine may have been lost: this app connected, the machine linked, or either fell behind. A gap can hide
-    /// any change, so every count a view compares to read again (`inbox_changes`, `diff_changes`) includes the gaps of its machines.
+    /// any change, so every count of changes a view compares to read again (`inbox_changes`, `diff_changes`) includes the gaps of its machines.
+    /// `machines_left` does not: a gap already moves those counts.
     gaps: HashMap<String, u64>,
     tasks: Tasks,
     task_groups: TaskGroups,
@@ -954,13 +955,13 @@ struct Shared {
     /// the project, or under the Drive root, does not read it, resolve its links, match its terms and read its comments
     /// again (t-gfzr70ti: an iCloud Drive root sent such changes every few seconds).
     drive_path_changes: HashMap<(String, String), u64>,
-    /// How many `inbox.*` events came, from any machine: the inbox panel and the inbox views read again when it moves.
+    /// How many `inbox.*` events came, from any machine, and how many machines left: the inbox panel and the inbox views read again when it moves.
     inbox_changes: u64,
-    /// How many `memory.*` events came, from any machine: the Drive view's Memories page reads again when it moves.
+    /// How many `memory.*` events came, from any machine, and how many machines left: the Drive view's Memories page reads again when it moves.
     memory_changes: u64,
     /// How many times this machine's `daemon.json` changed: a view that shows its user (`user.show`) reads it again.
     daemon_config_changes: u64,
-    /// How many `plugin.changed` events came from any machine: a page that lists plugins reads again when it moves.
+    /// How many `plugin.changed` events came from any machine, and how many machines left: a page that lists plugins reads again when it moves.
     plugin_changes: u64,
     /// How many times a machine went away: its link left `connected`, or it was removed. No snapshot follows, so no gap counts it.
     machines_left: u64,
@@ -3236,17 +3237,18 @@ pub const LOCAL_MACHINE: &str = "local";
 /// The `file` of the config events that are about the hub's own `daemon.json`.
 const DAEMON_CONFIG_FILE: &str = "daemon.json";
 
-/// How many `inbox.*` events the app has seen. It moves when an inbox, an item, a workflow or `actions.yml` changed.
+/// How many `inbox.*` events the app has seen. It moves when an inbox, an item, a workflow or `actions.yml` changed, and when a machine
+/// goes offline or is removed.
 pub fn inbox_changes() -> u64 {
     counted(|shared| shared.inbox_changes + shared.all_gaps())
 }
 
-/// How many `memory.*` events came, from any machine.
+/// How many `memory.*` events came, from any machine. It also moves when a machine goes offline or is removed.
 pub fn memory_changes() -> u64 {
     counted(|shared| shared.memory_changes + shared.all_gaps())
 }
 
-/// How many `plugin.changed` events came from any machine, and how many gaps (a connect is one). It moves whenever `plugin.list` may answer differently.
+/// How many `plugin.changed` events came from any machine, how many gaps (a connect is one) and how many machines left. It moves whenever `plugin.list` may answer differently.
 pub fn plugin_changes() -> u64 {
     counted(|shared| shared.plugin_changes + shared.all_gaps())
 }
@@ -4490,6 +4492,7 @@ mod tests {
                 ("inbox", inbox_changes()),
                 ("memories", memory_changes()),
                 ("plugins", plugin_changes()),
+                ("machines left", machines_left()),
                 ("connects", connects()),
             ]
         };
@@ -4504,6 +4507,8 @@ mod tests {
             for (kind, data) in events {
                 apply_event_for_test(json!({ "seq": 1, "machine": "local", "type": kind, "data": data }));
             }
+            // Seq 0 counts, and leaves the machine list that every test shares as it is.
+            apply_event_for_test(json!({ "seq": 0, "machine": "local", "type": "machine.removed", "data": { "name": "counted" } }));
         };
         let before = counts();
         std::thread::spawn(count).join().unwrap();
@@ -5151,8 +5156,10 @@ mod tests {
         let offline = counts(&s);
         assert_eq!(offline, linked.map(|n| n + 1), "inbox, memories, plugins and Drive's projects read again when the link drops");
         s.apply_event(event("local", 3, "machine.updated", json!({ "name": "box", "link": "offline" })));
+        s.apply_event(event("local", 4, "machine.updated", json!({ "name": "box", "link": "connecting" })));
+        s.apply_event(event("local", 5, "machine.updated", json!({ "name": "box", "link": "offline" })));
         assert_eq!(counts(&s), offline, "a link that retries reads nothing again");
-        s.apply_event(event("local", 4, "machine.removed", json!({ "name": "box" })));
+        s.apply_event(event("local", 6, "machine.removed", json!({ "name": "box" })));
         assert_eq!(counts(&s), offline.map(|n| n + 1), "a removed machine's rows leave the lists");
         assert_eq!(s.gaps_of("box"), 0, "the views open on that machine do not read from it");
     }
