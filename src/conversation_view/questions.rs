@@ -260,6 +260,27 @@ mod tests {
         assert_eq!(sent(cx), [answer("bb22", "A")]);
     }
 
+    /// The agent asks with `wait` 0 and waits a moment later, when the person can be in the open card already.
+    #[gpui::test]
+    fn a_question_the_agent_begins_to_wait_on_moves_into_the_transcript_with_what_the_person_typed(cx: &mut gpui::TestAppContext) {
+        let session = "s-later-waited";
+        let (view, cx) = pane(cx, session);
+        ask(session, "wa1", "pending", true);
+        ask(session, "wb22", "pending", true);
+        reads(&view, cx);
+        click(cx, CHIP);
+        press(cx, "3");
+        cx.simulate_input("a vi");
+        ask(session, "wa1", "pending", false);
+        reads(&view, cx);
+        assert!(cx.debug_bounds(CARD).is_none() && cx.debug_bounds("question-card-wa1").is_some(), "in the transcript");
+        assert!(cx.debug_bounds(CHIP).is_some(), "the other question stays folded");
+        cx.simulate_input("ew");
+        press(cx, "enter");
+        assert_eq!(sent(cx), [answer("wa1", "a view")], "the keyboard stays in the field, and one answer goes");
+        assert_eq!(typed(&view, cx), "");
+    }
+
     #[gpui::test]
     fn the_open_card_keeps_the_keys_and_says_that_it_covers_a_question_the_agent_waits_on(cx: &mut gpui::TestAppContext) {
         const COVERS: &str = "ask-later-covers";

@@ -7,6 +7,7 @@
 #### Fixes
 
 - The buttons that show when you point at a sidebar row are now easy to read when the title is long: they sit on the row's own colour, and the title fades out just before them. Before, the letters showed through. A button under the pointer also stands out more from its row, in every theme. In the older `main` layout the sidebar sections now have the same recessed background as on the Code page.
+- A question now shows on its card in the conversation, or over the agent's terminal, whenever its agent waits for your answer. Before, a question asked with `ktrl ask create --wait 0` stayed folded behind the **1 question** chip even when the agent then waited on it with `ktrl ask wait`, as some pi extensions do. A question the agent went on without stays folded.
 
 ### Machines
 

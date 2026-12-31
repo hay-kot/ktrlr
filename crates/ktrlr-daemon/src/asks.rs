@@ -11,7 +11,7 @@ use ktrlr_kernel::Timestamp;
 use ktrlr_kernel::notifications::KEEP;
 use ktrlr_ops::agent::asks::{
     Ask, AskActor, AskActorKind, AskAnswer, AskAnswerIn, AskAnswered, AskCancel, AskCancelIn, AskCreate, AskCreateIn, AskLink, AskList, AskListIn, AskListOut, AskQuestion, AskQuestionIn, AskReply,
-    AskReplyIn, AskStatus, AskWait, AskWithdraw, AskWithdrawIn, DEFAULT_EXPIRES_S, DEFAULT_WAIT_S, bad_link, is_web_link, question_id,
+    AskReplyIn, AskStatus, AskWait, AskWaitIn, AskWithdraw, AskWithdrawIn, DEFAULT_EXPIRES_S, DEFAULT_WAIT_S, bad_link, is_web_link, question_id,
 };
 use ktrlr_ops::agent::conversation::AgentView;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -515,6 +515,29 @@ fn create(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskCreateIn) -> Re
     wait_for(inner, &id, wait)
 }
 
+fn wait(inner: &Arc<Inner>, caller: Option<&Caller>, input: AskWaitIn) -> Result<Ask, RpcError> {
+    let id = own_id(&input.id);
+    let only_reads = input.wait == Some(0.0);
+    if !only_reads {
+        note_waiting(inner, caller, id)?;
+    }
+    wait_for(inner, id, input.wait)
+}
+
+/// An ask made with `wait` 0 blocks from the first wait of the agent that asked on. It never turns back: nobody can tell the pause between
+/// two waits from the end of the last one, and a card that folds in between moves under the person's hands. `answer_follows` brings the
+/// answer to an agent that stopped waiting, whatever this says.
+fn note_waiting(inner: &Arc<Inner>, caller: Option<&Caller>, id: &str) -> Result<(), RpcError> {
+    let Some(caller) = caller.filter(|caller| caller.foreign_machine.is_none() && caller.agent.is_some()) else { return Ok(()) };
+    let mut state = inner.state();
+    let ask = load(&state, id)?;
+    let is_its_own = ask.session.as_ref() == Some(&caller.id) && ask.agent == caller.agent;
+    if is_its_own && state.sessions.block_on_ask(id).map_err(store_error)? {
+        publish(&mut state, &Ask { nonblocking: false, ..ask });
+    }
+    Ok(())
+}
+
 /// The ask once it settles, or as it stands after `wait` seconds.
 fn wait_for(inner: &Arc<Inner>, id: &str, wait: Option<f64>) -> Result<Ask, RpcError> {
     let until = Instant::now() + Duration::from_secs_f64(wait.unwrap_or(DEFAULT_WAIT_S).max(0.0));
@@ -829,7 +852,7 @@ fn take_remote(state: &mut State, machine: &str, data: &Value, row: Option<i64>)
 
 pub fn ask_handlers(router: &mut Router) {
     router.bind_free::<AskCreate>(create);
-    router.bind_free::<AskWait>(|inner, _, input| wait_for(inner, own_id(&input.id), input.wait));
+    router.bind_free::<AskWait>(wait);
     router.bind_free::<AskAnswer>(|inner, _, input| answer(inner, input));
     router.bind_free::<AskReply>(|inner, _, input| reply(inner, input));
     router.bind_free::<AskCancel>(|inner, _, input| cancel(inner, input));

@@ -138,6 +138,12 @@ impl SessionStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Notes that the agent waits on its ask after all. False when it did already, or when the ask has settled.
+    pub fn block_on_ask(&mut self, id: &str) -> Result<bool, SessionError> {
+        let changed = self.conn.execute("UPDATE asks SET nonblocking = 0 WHERE id = ? AND status = ? AND nonblocking = 1", [id, PENDING])?;
+        Ok(changed == 1)
+    }
+
     /// Writes how an ask ended. False when no ask of that id still waits: the first end stays.
     pub fn settle_ask(&mut self, ask: &AskRow) -> Result<bool, SessionError> {
         let changed = self.conn.execute(

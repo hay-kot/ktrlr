@@ -216,7 +216,7 @@ pub struct Ask {
     /// The end of its session or agent does not cancel it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub outlives_session: bool,
-    /// Its asker goes on without the answer. Set when it asks, and a later `ask.wait` does not change it.
+    /// Its asker goes on without the answer: it asked with `wait` 0. Gone for good once the agent that asked waits on it with `ask.wait`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub nonblocking: bool,
     /// ktrlr sends the answer to `agent` as a message when the agent did not get it as the reply to its call. False for an ask of anybody
@@ -531,8 +531,9 @@ impl Op for AskWait {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Wait for the answer to an ask",
-        guidance: "Answers the ask once it settles, or after wait seconds (default 50) with status pending: call it again then. wait 0 reads it as it stands. \
-                   Only answered is an answer. replied: read note, ask again only if still needed. cancelled, expired and withdrawn are never a yes. \
+        guidance: "Answers once the ask settles, or after wait seconds (default 50) with status pending: call it again then. wait 0 only reads it; \
+                   any other wait tells the person you wait. \
+                   Only answered is an answer. replied: read note. cancelled, expired and withdrawn are never a yes. \
                    A settled ask is kept 90 days.",
     };
     type In = AskWaitIn;

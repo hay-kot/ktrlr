@@ -297,7 +297,7 @@ An agent that can go on without your answer asks with `--wait 0`:
 ktrl ask create "Remove the old menu too?" --option Yes --option No --wait 0
 ```
 
-The agent goes on or ends its turn, so its question does not take your keys:
+The agent goes on or ends its turn, so its question does not take your keys. If the agent then waits for the answer with `ktrl ask wait`, the question opens on its card like [any other](#questions-from-any-agent), with what you already picked or typed. Until then:
 
 - In the Conversation View, a chip under the message box says **1 question** or **2 questions**. Click it to open the card over the conversation.
 - Over a terminal, one line says **1 question for you, not blocking**. Click **Show** to open the card.

@@ -337,6 +337,13 @@ impl QuestionCard {
         }
     }
 
+    pub fn set_place(&mut self, place: Place, cx: &mut Context<Self>) {
+        if self.place != place {
+            self.place = place;
+            cx.notify();
+        }
+    }
+
     pub fn set_sending(&mut self, sending: bool, cx: &mut Context<Self>) {
         if self.sending != sending {
             self.sending = sending;

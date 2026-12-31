@@ -30115,6 +30115,36 @@ fn the_pending_ask(h: &Harness, session: &str) -> Value {
     test_support::wait_for_some("the ask to wait", || conn.call("ask.list", json!({"session": session})).unwrap()["asks"].get(0).cloned())
 }
 
+/// pi's question tool asks with `wait` 0 to get the id at once, and then waits on it.
+#[test]
+fn an_ask_blocks_from_the_first_wait_of_its_agent_on() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [(id, address)] = claude_terminals(&h, ["asks-then-waits"]);
+    terminal_is(&h, &address, "working");
+    let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), "Ship it?", json!({}));
+    let is_nonblocking = || the_pending_ask(&h, &id)["nonblocking"] == true;
+    let wait = |conn: &mut Conn, seconds: f64| conn.call("ask.wait", json!({"id": ask["id"], "wait": seconds})).unwrap();
+
+    wait(&mut h.conn(), 0.001);
+    wait(&mut conn_as_agent(&h, &id, None, None), 0.001);
+    wait(&mut conn_as_agent(&h, &id, None, Some("pi")), 0.001);
+    wait(&mut conn_as_agent(&h, &id, None, Some("claude")), 0.0);
+    assert!(is_nonblocking(), "nobody else's wait counts, and wait 0 only reads");
+
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let held = held_by_claude(&h, &id, "ask.wait", json!({"id": ask["id"], "wait": 0.5}));
+    sub.event_matching(|kind, data| kind == "ask.changed" && data["id"] == ask["id"] && data["status"] == "pending" && data.get("nonblocking").is_none());
+    let pending = held.join().unwrap();
+    assert_eq!((pending["status"].as_str(), pending.get("nonblocking")), (Some("pending"), None), "{pending}");
+    assert!(!is_nonblocking(), "it stays so between two waits");
+
+    let answered = answered_by_the_person(&h, &ask);
+    terminal_is(&h, &address, "done");
+    delivered(&h, &answered);
+    assert_eq!(typed_into(&h), [address], "the agent stopped waiting, so the answer comes as a message, once");
+}
+
 #[test]
 fn an_answer_the_agent_got_as_a_reply_in_its_turn_is_not_sent_too() {
     let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));

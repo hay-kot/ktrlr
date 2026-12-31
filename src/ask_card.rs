@@ -82,7 +82,14 @@ impl AskCards {
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         let (asks, later) = split(asks_of(&self.owner));
-        self.later.update(cx, |shown, cx| shown.set_asks(later, cx));
+        let moved = self.later.update(cx, |shown, cx| {
+            let moved = shown.hand_over(&asks);
+            shown.set_asks(later, cx);
+            moved
+        });
+        for (ask, card) in moved {
+            self.adopt(&ask, card, cx);
+        }
         if asks == self.asks {
             return;
         }
@@ -104,15 +111,33 @@ impl AskCards {
         if let Some(card) = self.cards.get(&id) {
             return card.clone();
         }
-        let place = if self.shape == Shape::Oldest { Place::OverTerminal } else { Place::Transcript };
-        let card = card_of(ask, place, cx, |_, card, call, cx| match call {
+        let card = card_of(ask, self.place(), cx, Self::on_card);
+        self.cards.insert(id, card.clone());
+        card
+    }
+
+    /// Takes over the card of an ask its agent waits on now, with what the person chose and typed on it.
+    fn adopt(&mut self, ask: &Value, card: Entity<QuestionCard>, cx: &mut Context<Self>) {
+        let place = self.place();
+        card.update(cx, |card, cx| {
+            card.set_place(place, cx);
+            card.set_turn(None, cx);
+        });
+        listen(id_of(ask), &card, ask_calls(ask), cx, Self::on_card);
+        self.cards.insert(id_of(ask), card);
+    }
+
+    fn place(&self) -> Place {
+        if self.shape == Shape::Oldest { Place::OverTerminal } else { Place::Transcript }
+    }
+
+    fn on_card(&mut self, card: Entity<QuestionCard>, call: Option<Call>, cx: &mut Context<Self>) {
+        match call {
             Some(call) => {
                 send(card, call, cx, |_, _| {});
             }
             None => cx.emit(AskCardsEvent::Changed),
-        });
-        self.cards.insert(id, card.clone());
-        card
+        }
     }
 }
 
@@ -174,6 +199,16 @@ impl LaterAsks {
         if let Some(card) = self.asks.get(self.at).filter(|_| self.open).and_then(|ask| self.cards.get(&id_of(ask))) {
             cx.emit(LeftCard(card.clone()));
         }
+    }
+
+    /// Gives up the cards of the asks in `waited`. The open card folds without `LeftCard` when its ask is one of them: it shows again at its
+    /// new place, and the keyboard stays in its fields.
+    fn hand_over(&mut self, waited: &[Value]) -> Vec<(Value, Entity<QuestionCard>)> {
+        let shown = self.asks.get(self.at).map(id_of);
+        if waited.iter().any(|ask| Some(id_of(ask)) == shown) {
+            (self.open, self.armed) = (false, false);
+        }
+        waited.iter().filter_map(|ask| Some((ask.clone(), self.cards.remove(&id_of(ask))?))).collect()
     }
 
     fn set_asks(&mut self, asks: Vec<Value>, cx: &mut Context<Self>) {
@@ -240,6 +275,8 @@ impl LaterAsks {
             return card.clone();
         }
         let card = card_of(ask, self.place, cx, |this: &mut Self, card, call, cx| match call {
+            // Its new owner sends it (`hand_over`).
+            Some(call) if !this.cards.contains_key(&call.ask) => {}
             Some(call) => {
                 let ask = call.ask.clone();
                 let (later, asked) = (cx.weak_entity(), ask.clone());
@@ -359,18 +396,19 @@ pub fn sending(ask: &str, cx: &App) -> bool {
 /// Answer on the last question of several sends one `ask.answer` with every question's answer and the note, Send reply
 /// sends `ask.reply`, and Decline sends `ask.cancel`.
 pub fn card_of<V: 'static>(ask: &Value, place: Place, cx: &mut Context<V>, on_event: impl Fn(&mut V, Entity<QuestionCard>, Option<Call>, &mut Context<V>) + 'static) -> Entity<QuestionCard> {
-    let id = ask["id"].as_str().unwrap_or_default().to_owned();
-    let questions = from_ask_record(ask);
-    let context = AskContext::from_record(ask);
-    let card = QuestionCard::new(id.clone(), questions.clone(), place).ask(context);
-    let ask = id.clone();
-    let calls = move |event: &QuestionCardEvent| match event {
+    let card = QuestionCard::new(id_of(ask), from_ask_record(ask), place).ask(AskContext::from_record(ask));
+    wire(id_of(ask), card, ask_calls(ask), cx, on_event)
+}
+
+/// The op and params that each event of an ask's card sends.
+fn ask_calls(ask: &Value) -> impl Fn(&QuestionCardEvent) -> Option<(&'static str, Value)> + 'static {
+    let (ask, questions) = (id_of(ask), from_ask_record(ask));
+    move |event| match event {
         QuestionCardEvent::Answered(answers) => Some(("ask.answer", answer_call(&ask, &questions, answers)?)),
         QuestionCardEvent::Replied(words) => Some(("ask.reply", json!({ "id": ask, "text": words }))),
         QuestionCardEvent::Declined(note) => Some(("ask.cancel", with_note(json!({ "id": ask }), note.as_deref()))),
         QuestionCardEvent::Resized | QuestionCardEvent::Turned { .. } => None,
-    };
-    wire(id, card, calls, cx, on_event)
+    }
 }
 
 /// The card of a question an agent asks with its own tool in a conversation, on the `key` it has in a list. `agent` names the
@@ -418,13 +456,23 @@ fn wire<V: 'static>(
         let key = key.clone();
         cx.observe_global::<Sends>(move |card, cx| card.set_sending(sending(&key, cx), cx)).detach();
     });
-    cx.subscribe(&card, move |this, card, event: &QuestionCardEvent, cx| match calls(event) {
+    listen(key, &card, calls, cx, on_event);
+    card
+}
+
+fn listen<V: 'static>(
+    key: String,
+    card: &Entity<QuestionCard>,
+    calls: impl Fn(&QuestionCardEvent) -> Option<(&'static str, Value)> + 'static,
+    cx: &mut Context<V>,
+    on_event: impl Fn(&mut V, Entity<QuestionCard>, Option<Call>, &mut Context<V>) + 'static,
+) {
+    cx.subscribe(card, move |this, card, event: &QuestionCardEvent, cx| match calls(event) {
         Some((method, params)) => on_event(this, card, Some(Call { ask: key.clone(), method, params }), cx),
         None if matches!(event, QuestionCardEvent::Resized) => on_event(this, card, None, cx),
         None => {}
     })
     .detach();
-    card
 }
 
 /// Sends a card's call. A refusal shows on the card; on success the ask leaves the list at the next refresh. False when a
@@ -759,6 +807,28 @@ mod tests {
         assert!(cx.debug_bounds("question-card-blocks").is_none(), "one card at a time covers the screen");
         click(cx, "ask-later-line");
         assert!(cx.debug_bounds("question-card-blocks").is_some() && cx.debug_bounds("question-card-later-2").is_none());
+    }
+
+    #[gpui::test]
+    fn over_a_terminal_a_question_the_agent_begins_to_wait_on_opens_with_the_persons_pick(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let ask = |nonblocking: bool| {
+            crate::daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed",
+                "data": {"id": "strip-1", "machine": "local", "session": "s-strip-waited", "agent": "pi", "nonblocking": nonblocking, "status": "pending", "created_at": "2026-12-29T18:00:00Z",
+                    "questions": [{"id": "q1", "question": "Which store?", "options": [{"label": "Join table"}, {"label": "JSON column"}], "other": true}]}}));
+        };
+        ask(true);
+        let owner = Owner { session: "s-strip-waited".into(), agent: "pi".into() };
+        let (cards, cx) = cx.add_window_view(|_, cx| AskCards::new(owner, Shape::Oldest, cx));
+        redraw(cx);
+        click(cx, "ask-later-line");
+        click(cx, "question-option-strip-1-0-1");
+        ask(false);
+        cards.update(cx, |cards, cx| cards.refresh(cx));
+        redraw(cx);
+        assert!(cx.debug_bounds("ask-later-line").is_none());
+        click(cx, "question-answer-strip-1");
+        assert_eq!(sent(&cards, cx), [("ask.answer", json!({"id": "strip-1", "answer": ["JSON column"]}))]);
     }
 
     struct SettledAsk(Value);

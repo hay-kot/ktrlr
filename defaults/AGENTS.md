@@ -2263,11 +2263,11 @@ doesn't show.
   shell or an outside client that names no agent goes to the session's only agent. In a session
   with several agents it names none, and shows in the bell and in the pane of the agent that was active last. `ask.list {session, agent}` lists one agent's asks. When
   an agent closes, its asks are cancelled and the other agents' stay; a stopped session
-  cancels them all, except those made with `--wait 0`. An ask made with `--outlives-session` stays in both cases.
+  cancels them all, except those made with `--wait 0` that their agent never waited on. An ask made with `--outlives-session` stays in both cases.
   `conversation.question {pane?, key?, other?}` sends
   one of those keys, or sets the shown question's Other text.
-- An ask made with `--wait 0` holds nothing up, so its card stays folded and
-  takes no key: a chip under the composer ("1 question"), or one line over a
+- An ask made with `--wait 0` holds nothing up until its agent runs `ktrl ask
+  wait` on it, so its card stays folded and takes no key: a chip under the composer ("1 question"), or one line over a
   terminal. A click or `conversation.questions {pane?, shown?}` opens the card.
   While it is open and the composer is empty it takes the keys above, Left and
   Right step through several asks, and Esc folds it. It keeps the keys when the
@@ -4263,6 +4263,9 @@ unavailable (exit 5) with the reason and both paths.
   person add a note or send a reply. An agent that can go on without the
   answer asks with `--wait 0`, and then goes on or ends its turn
   (`nonblocking` on the ask). With `answer_follows` on it, it does not poll.
+  If that agent runs `ktrl ask wait <id>` after all, the ask is one it waits on
+  from then on, as without `--wait 0`: the card opens in the conversation or over
+  the terminal. `ktrl ask wait <id> --wait 0` only reads it.
   Once the ask is answered or replied to and the agent is idle, ktrlr sends it
   a message that starts with `Late answer to <ask id>` and has each question,
   its answer and the note. The message never goes into a permission prompt or

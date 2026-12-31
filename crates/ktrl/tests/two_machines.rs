@@ -8245,6 +8245,26 @@ fn an_answer_through_the_hub_is_owed_to_the_agent_that_stopped_waiting() {
     assert_eq!(store.ask(id).unwrap().unwrap().delivery, Some(sessions::asks::Delivery::Owed));
 }
 
+/// pi's question tool on another machine asks with `wait` 0 and waits then: the card opens on this side too.
+#[test]
+fn the_hub_shows_that_an_agent_there_waits_on_its_ask_after_all() {
+    let machines = Machines::new();
+    let path = common::any_folder();
+    machines.remote.seed_agent_session(SAME_ID, SAME_NAME, &path, "pi", State::Active, None);
+    machines.link(json!({}));
+    let made = machines.remote.json(&["ask", "create", "Ship it?", "--option", "Yes", "--option", "No", "--session", SAME_ID, "--agent", "pi", "--wait", "0"]);
+    let id = made["id"].as_str().unwrap().strip_prefix("local/").unwrap();
+    let there = format!("{REMOTE}/{id}");
+    let nonblocking = || machines.local.json(&["ask", "list"])["asks"][0]["nonblocking"] == true;
+    machines.local.json(&["ask", "wait", &there, "--wait", "0.01"]);
+    assert!(nonblocking(), "the hub's own wait is not the agent's");
+    let mut wait = machines.remote.command(&["ask", "wait", id, "--wait", "0.01"]);
+    wait.env("KTRLR_SESSION", SAME_ID).env("KTRLR_AGENT", "pi");
+    let waited = common::run_with_deadline(wait);
+    assert!(waited.status.success(), "{}", String::from_utf8_lossy(&waited.stderr));
+    assert!(!nonblocking());
+}
+
 #[test]
 fn two_machines_ask_answer() {
     let f = Fixture::new(State::Active, State::Active);

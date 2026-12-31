@@ -1555,7 +1555,7 @@
             "type": "string"
           },
           "nonblocking": {
-            "description": "Its asker goes on without the answer. Set when it asks, and a later `ask.wait` does not change it.",
+            "description": "Its asker goes on without the answer: it asked with `wait` 0. Gone for good once the agent that asked waits on it with `ask.wait`.",
             "type": "boolean"
           },
           "note": {
@@ -1967,7 +1967,7 @@
             "type": "string"
           },
           "nonblocking": {
-            "description": "Its asker goes on without the answer. Set when it asks, and a later `ask.wait` does not change it.",
+            "description": "Its asker goes on without the answer: it asked with `wait` 0. Gone for good once the agent that asked waits on it with `ask.wait`.",
             "type": "boolean"
           },
           "note": {
@@ -2499,7 +2499,7 @@
             "type": "string"
           },
           "nonblocking": {
-            "description": "Its asker goes on without the answer. Set when it asks, and a later `ask.wait` does not change it.",
+            "description": "Its asker goes on without the answer: it asked with `wait` 0. Gone for good once the agent that asked waits on it with `ask.wait`.",
             "type": "boolean"
           },
           "note": {
@@ -2674,7 +2674,7 @@
                 "type": "string"
               },
               "nonblocking": {
-                "description": "Its asker goes on without the answer. Set when it asks, and a later `ask.wait` does not change it.",
+                "description": "Its asker goes on without the answer: it asked with `wait` 0. Gone for good once the agent that asked waits on it with `ask.wait`.",
                 "type": "boolean"
               },
               "note": {
@@ -3294,7 +3294,7 @@
             "type": "string"
           },
           "nonblocking": {
-            "description": "Its asker goes on without the answer. Set when it asks, and a later `ask.wait` does not change it.",
+            "description": "Its asker goes on without the answer: it asked with `wait` 0. Gone for good once the agent that asked waits on it with `ask.wait`.",
             "type": "boolean"
           },
           "note": {
@@ -3376,7 +3376,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answers the ask once it settles, or after wait seconds (default 50) with status pending: call it again then. wait 0 reads it as it stands. Only answered is an answer. replied: read note, ask again only if still needed. cancelled, expired and withdrawn are never a yes. A settled ask is kept 90 days.",
+      "guidance": "Answers once the ask settles, or after wait seconds (default 50) with status pending: call it again then. wait 0 only reads it; any other wait tells the person you wait. Only answered is an answer. replied: read note. cancelled, expired and withdrawn are never a yes. A settled ask is kept 90 days.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -3654,7 +3654,7 @@
             "type": "string"
           },
           "nonblocking": {
-            "description": "Its asker goes on without the answer. Set when it asks, and a later `ask.wait` does not change it.",
+            "description": "Its asker goes on without the answer: it asked with `wait` 0. Gone for good once the agent that asked waits on it with `ask.wait`.",
             "type": "boolean"
           },
           "note": {
@@ -4066,7 +4066,7 @@
             "type": "string"
           },
           "nonblocking": {
-            "description": "Its asker goes on without the answer. Set when it asks, and a later `ask.wait` does not change it.",
+            "description": "Its asker goes on without the answer: it asked with `wait` 0. Gone for good once the agent that asked waits on it with `ask.wait`.",
             "type": "boolean"
           },
           "note": {
