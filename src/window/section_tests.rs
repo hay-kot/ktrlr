@@ -422,7 +422,8 @@ fn fill_sections(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTes
         })),
     );
     let workflow = |m: &str, id: &str, error: Value| json!({ "id": format!("{m}/{id}"), "machine": m, "title": id, "error": error, "tags": ["ops"] });
-    show_workflows(view, cx, Ok(json!({ "machines": listed, "sources": [], "workflows": each(&|m| vec![workflow(m, "wf-a", json!(null)), workflow(m, "wf-b", json!("bad wire"))]) })));
+    let off = |m: &str| json!({ "id": format!("{m}/wf-off"), "machine": m, "title": "wf-off", "on": false, "new": false, "stopped": "it is switched off on this machine", "tags": ["ops"] });
+    show_workflows(view, cx, Ok(json!({ "machines": listed, "sources": [], "workflows": each(&|m| vec![workflow(m, "wf-a", json!(null)), workflow(m, "wf-b", json!("bad wire")), off(m)]) })));
 }
 
 #[test]
@@ -559,7 +560,7 @@ fn hover_buttons_backing(cx: &mut gpui::TestAppContext) {
     use crate::sharing::tree::HOSTING_VIEW;
     use crate::ui::section::{self, Drawn, probe};
     use crate::ui::sidebar_icons::ROW_BUTTON;
-    use gpui::{Background, Bounds, Modifiers, Pixels, ScaledPixels, point, px};
+    use gpui::{Background, Bounds, Focusable as _, Modifiers, Pixels, ScaledPixels, point, px};
     if !running_alone("hover_buttons_backing") {
         return;
     }
@@ -591,6 +592,24 @@ fn hover_buttons_backing(cx: &mut gpui::TestAppContext) {
         });
         probe::take()
     };
+    let backing_of = |cx: &mut gpui::VisualTestContext, id: &str, what: &Drawn, row: &Bounds<Pixels>, width: f32| {
+        let quads: Vec<(Background, Bounds<ScaledPixels>)> = cx.update(|window, _| window.painted_quads().iter().map(|q| (q.background, q.bounds)).collect());
+        let scale = cx.update(|window, _| window.scale_factor());
+        let near = |a: ScaledPixels, b: Pixels| (a.as_f32() - f32::from(b) * scale).abs() <= 1.0;
+        let on_row = |b: &Bounds<ScaledPixels>| near(b.top(), row.top()) && near(b.bottom(), row.bottom());
+        let backing = ["row_step", "row_selected", "row_cursor"].into_iter().find_map(|fill| {
+            let solid: Background = crate::settings::color(&format!("{fill}_solid")).into();
+            quads.iter().find(|(color, b)| *color == solid && on_row(b) && near(b.right(), row.right())).map(|(_, b)| (fill, *b))
+        });
+        let (fill, backing) = backing?;
+        let own: Background = crate::settings::color(fill).into();
+        assert!(quads.iter().any(|(color, b)| *color == own && on_row(b)), "{id} {what:?}: the backing is {fill} and the row is not");
+        let least = crate::settings::z(section::BUTTONS_END + ROW_BUTTON);
+        assert!(backing.size.width.as_f32() >= f32::from(least) * scale - 1.0, "{id} {what:?}: the backing is as wide as its buttons");
+        let fade = quads.iter().any(|(color, b)| color.as_solid().is_none() && on_row(b) && (b.right().as_f32() - backing.left().as_f32()).abs() <= 1.0);
+        assert!(fade, "{id} {what:?} at {width}: the title is cut with no fade");
+        Some(fill)
+    };
     // The sidebar at its usual width and at its narrowest.
     for width in [280.0, 160.0] {
         cx.simulate_resize(gpui::size(px(width), px(4000.0)));
@@ -612,22 +631,11 @@ fn hover_buttons_backing(cx: &mut gpui::TestAppContext) {
             cx.simulate_mouse_move(row.center(), None, Modifiers::none());
             let hovered = draw(cx);
             assert_eq!(rest, hovered, "{id} {what:?} at {width}: hovering moves something");
-            let quads: Vec<(Background, Bounds<ScaledPixels>)> = cx.update(|window, _| window.painted_quads().iter().map(|q| (q.background, q.bounds)).collect());
-            let scale = cx.update(|window, _| window.scale_factor());
-            let near = |a: ScaledPixels, b: Pixels| (a.as_f32() - f32::from(b) * scale).abs() <= 1.0;
-            let on_row = |b: &Bounds<ScaledPixels>| near(b.top(), row.top()) && near(b.bottom(), row.bottom());
-            let backing = ["row_step", "row_selected", "row_cursor"].into_iter().find_map(|fill| {
-                let solid: Background = crate::settings::color(&format!("{fill}_solid")).into();
-                quads.iter().find(|(color, b)| *color == solid && on_row(b) && near(b.right(), row.right())).map(|(_, b)| (fill, *b))
-            });
-            // A terminal no tab shows has no buttons, so no backing.
-            let Some((fill, backing)) = backing else { continue };
-            let own: Background = crate::settings::color(fill).into();
-            assert!(quads.iter().any(|(color, b)| *color == own && on_row(b)), "{id} {what:?}: the backing is {fill} and the row is not");
-            let least = crate::settings::z(section::BUTTONS_END + ROW_BUTTON);
-            assert!(backing.size.width.as_f32() >= f32::from(least) * scale - 1.0, "{id} {what:?}: the backing is as wide as its buttons");
-            let fade = quads.iter().any(|(color, b)| color.as_solid().is_none() && on_row(b) && (b.right().as_f32() - backing.left().as_f32()).abs() <= 1.0);
-            assert!(fade, "{id} {what:?} at {width}: the title is cut with no fade");
+            let Some(fill) = backing_of(cx, id, what, row, width) else {
+                // A terminal no tab shows has no buttons, so no backing.
+                assert!(["pinned", "chats", "sessions"].contains(&id), "{id} {what:?} at {width}: no opaque backing in the row's own colour");
+                continue;
+            };
             fills.insert(fill);
             kinds.insert((id, *what == Drawn::Row(0)));
         }
@@ -638,5 +646,39 @@ fn hover_buttons_backing(cx: &mut gpui::TestAppContext) {
         for id in ["inbox", "shares-hosting", "sessions"] {
             assert!(kinds.contains(&(id, false)), "no nested row of {id} has a backing at {width}: {kinds:?}");
         }
+        let focus = view.update(cx, |this, cx| {
+            let inbox = this.inbox_panel.as_ref().expect("the inbox feature makes the panel").0.focus_handle(cx);
+            [("inbox", inbox), ("shares-hosting", this.share_trees.as_ref().expect("a section shows them").hosting.focus_handle(cx))]
+        });
+        for (id, handle) in focus {
+            cx.update(|window, cx| handle.focus(window, cx));
+            cx.simulate_keystrokes("down");
+            let mut fills = std::collections::BTreeSet::new();
+            for (what, row) in rest.iter().filter(|(d, _)| matches!(d, Drawn::Row(_))) {
+                if section_bounds(&view, cx, id).contains(&row.center()) {
+                    cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+                    draw(cx);
+                    fills.extend(backing_of(cx, id, what, row, width));
+                }
+            }
+            assert!(fills.contains("row_cursor"), "no row of {id} at {width} is the keyboard's: {fills:?}");
+        }
     }
+}
+
+/// The solid fills behind a row's buttons are mixed over `section_body`, so a shipped sidebar section on another background shows a
+/// patch of the wrong colour at the end of a hovered row.
+#[test]
+fn every_shipped_sidebar_section_sits_on_the_colour_its_buttons_are_backed_for() {
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, text) in super::LAYOUTS {
+        let layout: crate::layout::Node = serde_json::from_str(text).unwrap();
+        let Some(sections) = layout.find(super::session_tree::SECTIONS) else { continue };
+        for section in sections.children().iter().filter(|n| n.title.is_some()) {
+            let background = serde_json::to_value(&section.background).unwrap();
+            assert_eq!(background, "section_body", "{name}: {}", section.id);
+            seen.insert(*name);
+        }
+    }
+    assert_eq!(seen, ["code", "main", "share"].into());
 }

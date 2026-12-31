@@ -20,7 +20,7 @@ pub(super) const PAGE: &str = "share";
 const ONLY_ITS_OWN: &str = "A share's tabs hold only what the share has. Open this in Code.";
 
 pub(super) struct ShareTrees {
-    hosting: Entity<ShareTree>,
+    pub(super) hosting: Entity<ShareTree>,
     joined: Entity<ShareTree>,
     _events: Vec<Subscription>,
 }

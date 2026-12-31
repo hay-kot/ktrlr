@@ -111,6 +111,24 @@ test("the X keeps its place, shows on hover only, and closes the terminal", asyn
   expect(rows.hovered).toBe("p1");
 });
 
+test("the title fades out just before the X, into the row's own colour", async () => {
+  const { row } = await list();
+  for (const [pane, fill] of [["p1", "#row_step_solid"], ["p4", "#row_selected_solid"]]) {
+    const backing = row(pane).nodes.find((n) => n?.ids?.("plain-close-").length)!;
+    const fade = backing.nodes.find((n) => n.calls.left?.[0] === -16)!;
+    expect(fade.calls.w).toEqual([16]);
+    expect(fade.nodes[0].calls.paint).toEqual([[90, `${fill.slice(0, 7)}00`, fill]]);
+  }
+});
+
+test("a row being renamed has no X and no backing over its field", async () => {
+  const { row } = await list();
+  (row("p1").calls.on_hover[0] as Handler)(true, cx);
+  expect(row("p1").findById("plain-close-p1")).toBeDefined();
+  press(row("p1"), "left", { click_count: 2 });
+  expect(row("p1").findById("plain-close-p1")).toBeUndefined();
+});
+
 test("middle-click closes the terminal", async () => {
   const { ran, row } = await list();
   press(row("p3"), "middle");
