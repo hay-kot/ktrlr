@@ -1615,6 +1615,8 @@ pub(crate) fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, 
             .hint(format!("delete the session with `ktrl session delete {}`", session.id)));
     }
     end_leftover_agents(inner, &session)?;
+    // As it is now: saving the copy read before core answered would bring back a session deleted meanwhile.
+    let session = resolve(&inner.state(), &session.id)?;
     let stopped: Vec<AgentRecord> = agent_rows::rows(&inner.state(), &session.id).into_iter().filter(|row| row.state == AgentState::Stopped).collect();
     let planned = crate::conversation::plan_starts(inner, &stopped);
     mark(inner, &session, SessionState::Active);
@@ -1658,12 +1660,14 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
 
 /// Makes a stopped session active again for an open: its other agents stay stopped, and only what the open starts runs.
 fn activate_for_open(inner: &Arc<Inner>, session: &Session) -> Result<(Option<String>, Session), RpcError> {
-    let active = Session { state: SessionState::Active, ..session.clone() };
     if session.state != SessionState::Stopped {
-        return Ok((None, active));
+        return Ok((None, Session { state: SessionState::Active, ..session.clone() }));
     }
     end_leftover_agents(inner, session)?;
-    mark(inner, session, SessionState::Active);
+    // As it is now: saving the copy read before core answered would bring back a session deleted meanwhile.
+    let session = resolve(&inner.state(), &session.id)?;
+    let active = Session { state: SessionState::Active, ..session.clone() };
+    mark(inner, &session, SessionState::Active);
     match issue_token(inner, &active.id) {
         Ok(token) => Ok((Some(token), active)),
         Err(e) => {

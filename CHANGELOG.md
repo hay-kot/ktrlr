@@ -7,6 +7,7 @@
 #### Fixes
 
 - A session or chat that is stopped while it starts again, opens an agent or switches to another agent no longer shows as active in open windows.
+- A stopped session that is deleted just as something starts or opens it now stays deleted. Before, it could come back.
 
 ## [0.1.373] - 2026-12-31
 

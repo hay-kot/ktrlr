@@ -27909,6 +27909,29 @@ fn a_chat_stopped_at_any_point_of_its_create_reads_stopped_everywhere() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Runs `op` until its `nth` look at core's terminals, which waits for the sender. None when `op` answered before that.
+#[cfg(unix)]
+fn held_at_look(h: &Harness, nth: usize, op: impl FnOnce() -> std::thread::JoinHandle<Result<Value, Value>>) -> Option<(std::thread::JoinHandle<Result<Value, Value>>, Sender<()>)> {
+    let (mut held, mut release) = hold_in(&h.fake.list_hold);
+    let running = op();
+    for look in 0..=nth {
+        let mut reached = false;
+        wait_until("a look at the terminals, or the answer", || {
+            reached = reached || held.try_recv().is_ok();
+            reached || running.is_finished()
+        });
+        if !reached {
+            return None;
+        }
+        if look < nth {
+            let next = hold_in(&h.fake.list_hold);
+            release.send(()).unwrap();
+            (held, release) = next;
+        }
+    }
+    Some((running, release))
+}
+
 /// Stops a session at each look at core's terminals that `op` makes while the session is active, one look a run, and answers the runs after
 /// which the session or the last event about it does not say stopped. `setup` answers the session that `op` acts on.
 #[cfg(unix)]
@@ -27921,29 +27944,7 @@ fn not_stopped_after_a_stop_during(op: &'static str, params: &Value, setup: impl
         sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
         let mut params = params.clone();
         params["session"] = id.clone();
-        let (mut held, mut release) = hold_in(&h.fake.list_hold);
-        let running = aside(&h, op, params);
-        let looked = |held: &Receiver<()>| {
-            let mut got = false;
-            wait_until("a look at the terminals, or the answer", || {
-                got = got || held.try_recv().is_ok();
-                got || running.is_finished()
-            });
-            got
-        };
-        let mut reached = looked(&held);
-        for _ in 0..nth {
-            if !reached {
-                break;
-            }
-            let next = hold_in(&h.fake.list_hold);
-            release.send(()).unwrap();
-            (held, release) = next;
-            reached = looked(&held);
-        }
-        if !reached {
-            break;
-        }
+        let Some((running, release)) = held_at_look(&h, nth, || aside(&h, op, params)) else { break };
         if state_of(&h, id.as_str().unwrap()) != "active" {
             release.send(()).unwrap();
             let _ = running.join().unwrap();
@@ -28014,6 +28015,90 @@ fn a_session_stopped_while_a_switch_to_another_agent_waits_for_core_reads_stoppe
         let id = claude_that_can(&h, "session.switch");
         (h, json!(id))
     });
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The daemon looks once for the caller's terminal and once for the terminals it publishes.
+#[cfg(unix)]
+#[test]
+fn a_session_stopped_while_an_adopt_waits_for_core_reads_stopped_everywhere() {
+    let mut wrong = Vec::new();
+    for nth in 0..2 {
+        let h = Harness::start();
+        let mut conn = h.conn();
+        watch_from_the_start(&mut conn);
+        let claude = executable(&h.dir.path().join("bin/claude"), STUB_CLAUDE);
+        let id = create_id(&mut conn, json!({"name": "adopt", "path": h.folder("adopt"), "agent": claude.to_string_lossy()}));
+        let terminal = live_agents(&h, "claude").pop().unwrap().address;
+        let mut sub = h.conn();
+        sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+        let (socket, caller) = (h.paths.socket.clone(), id.clone());
+        let adopt = || {
+            std::thread::spawn(move || {
+                let mut conn = Conn::connect(&socket);
+                conn.call("hello", json!({"caller": bare(&caller)})).unwrap();
+                conn.call("conversation.adopt", json!({"id": "c-cleared", "terminal": terminal.rsplit('/').next().unwrap()}))
+            })
+        };
+        let (adopting, release) = held_at_look(&h, nth, adopt).expect("the adopt looks twice");
+        conn.call("session.stop", json!({"session": id})).unwrap();
+        release.send(()).unwrap();
+        let _ = adopting.join().unwrap();
+
+        let shown = conn.call("session.show", json!({"session": id})).unwrap();
+        conn.call("session.delete", json!({"session": id, "force": true})).unwrap();
+        let mut told = Vec::new();
+        sub.event_matching(|kind, data| {
+            if data["id"] == id && kind != "session.deleted" {
+                told.push(data["state"].clone());
+            }
+            data["id"] == id && kind == "session.deleted"
+        });
+        if shown["state"] != "stopped" || shown["agents"][0]["state"] != "stopped" || told.last() != Some(&json!("stopped")) {
+            wrong.push((nth, shown["state"].clone(), shown["agents"].clone(), told));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A client that hears of a deleted session again would list one that nobody can open.
+#[cfg(unix)]
+#[test]
+fn a_session_deleted_while_a_start_or_an_open_waits_for_core_stays_deleted() {
+    let mut wrong = Vec::new();
+    for (op, params) in [("session.start", json!({})), ("session.open", json!({"terminal": "agent"})), ("session.open", json!({"terminal": "shell"}))] {
+        for nth in 0.. {
+            let h = Harness::start_with_stub_agents(STUB_CLAUDE);
+            let mut conn = h.conn();
+            let id = create_id(&mut conn, json!({"name": "gone", "path": h.folder("gone"), "agent": "claude"}));
+            conn.call("session.stop", json!({"session": id})).unwrap();
+            let mut sub = h.conn();
+            sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+            let mut params = params.clone();
+            params["session"] = json!(id);
+            let Some((running, release)) = held_at_look(&h, nth, || aside(&h, op, params.clone())) else {
+                assert!(nth > 0, "{op} looked at no terminals");
+                break;
+            };
+            conn.call("session.delete", json!({"session": id, "force": true})).unwrap();
+            release.send(()).unwrap();
+            let answered = running.join().unwrap();
+            let shown = conn.call("session.show", json!({"session": id}));
+
+            let last = create_id(&mut conn, json!({"name": "last", "path": h.folder("last"), "no_agent": true}));
+            let (mut deleted, mut again) = (false, Vec::new());
+            sub.event_matching(|kind, data| {
+                if data["id"] == id && deleted {
+                    again.push(kind.to_owned());
+                }
+                deleted = deleted || (data["id"] == id && kind == "session.deleted");
+                data["id"] == last
+            });
+            if !deleted || !again.is_empty() || answered.is_ok() || !shown.as_ref().is_err_and(|e| kind(e) == "not_found") {
+                wrong.push((op, params, nth, again, answered));
+            }
+        }
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
