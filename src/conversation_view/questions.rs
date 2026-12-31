@@ -282,6 +282,87 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_older_question_that_begins_to_wait_does_not_take_the_keys_of_the_first_card(cx: &mut gpui::TestAppContext) {
+        let session = "s-waited-keys";
+        let (view, cx) = pane(cx, session);
+        // The length of an id sets its age: rk1 is older than rk333.
+        ask(session, "rk1", "pending", true);
+        ask(session, "rk333", "pending", false);
+        reads(&view, cx);
+        press(cx, "2");
+        ask(session, "rk1", "pending", false);
+        reads(&view, cx);
+        press(cx, "enter");
+        assert_eq!(sent(cx), [answer("rk333", "B")]);
+        assert!(cx.debug_bounds("question-card-rk333").unwrap().bottom() <= cx.debug_bounds("question-card-rk1").unwrap().top());
+    }
+
+    /// A long conversation, scrolled to its start.
+    fn scrolled_up(view: &Entity<ConversationView>, session: &str, cx: &mut VisualTestContext) {
+        let items: Vec<Value> = (0..80).map(|n| json!({"id": format!("m{n}"), "kind": "assistant", "text": format!("Line {n}.")})).collect();
+        daemon::set_conversation(session, "claude", json!({"view": "conversation", "agent": "claude", "status": "idle", "items": items}));
+        view.update(cx, |view, cx| view.follow_daemon(cx));
+        redraw(cx);
+        view.update(cx, |view, cx| {
+            view.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: gpui::px(0.0) });
+            cx.notify();
+        });
+        redraw(cx);
+    }
+
+    fn top_item(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> usize {
+        view.read_with(cx, |view, _| view.list.logical_scroll_top().item_ix)
+    }
+
+    #[gpui::test]
+    fn the_transcript_scrolls_to_an_open_card_that_moves_into_it(cx: &mut gpui::TestAppContext) {
+        let session = "s-waited-scrolled";
+        let (view, cx) = pane(cx, session);
+        // An older one that waits already, and enough of them that the end alone would not show the first.
+        for id in ["r1", "r22", "r333"] {
+            ask(session, id, "pending", false);
+        }
+        ask(session, "r4444", "pending", true);
+        reads(&view, cx);
+        click(cx, CHIP);
+        press(cx, "3");
+        cx.simulate_input("a vi");
+        scrolled_up(&view, session, cx);
+        assert_eq!(top_item(&view, cx), 0);
+        ask(session, "r4444", "pending", false);
+        reads(&view, cx);
+        let (card, feed) = (cx.debug_bounds("question-card-r4444").expect("the card is drawn"), cx.debug_bounds("conversation-items").unwrap());
+        assert!(cx.debug_bounds(CARD).is_none() && card.top() >= feed.top() && card.bottom() <= feed.bottom(), "{card:?} in {feed:?}");
+        cx.simulate_input("ew");
+        press(cx, "enter");
+        assert_eq!(sent(cx), [answer("r4444", "a view")]);
+        assert_eq!(typed(&view, cx), "");
+    }
+
+    #[gpui::test]
+    fn a_question_nobody_opened_moves_no_transcript_when_the_agent_begins_to_wait(cx: &mut gpui::TestAppContext) {
+        let session = "s-waited-folded";
+        let (view, cx) = pane(cx, session);
+        ask(session, "rf1", "pending", true);
+        reads(&view, cx);
+        scrolled_up(&view, session, cx);
+        let line = cx.debug_bounds("conversation-items");
+        ask(session, "rf1", "pending", false);
+        reads(&view, cx);
+        assert_eq!((top_item(&view, cx), cx.debug_bounds("conversation-items")), (0, line));
+        assert!(!view.read_with(cx, |view, _| view.list.is_following_tail()));
+
+        // Opened by an agent's command, so the person did not reach for it.
+        ask(session, "rf22", "pending", true);
+        reads(&view, cx);
+        view.update_in(cx, |view, window, cx| view.questions_act(Some(true), false, window, cx));
+        redraw(cx);
+        ask(session, "rf22", "pending", false);
+        reads(&view, cx);
+        assert_eq!(top_item(&view, cx), 0);
+    }
+
+    #[gpui::test]
     fn the_open_card_keeps_the_keys_and_says_that_it_covers_a_question_the_agent_waits_on(cx: &mut gpui::TestAppContext) {
         const COVERS: &str = "ask-later-covers";
         let session = "s-later-covers";

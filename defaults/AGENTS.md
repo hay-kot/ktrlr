@@ -4265,7 +4265,8 @@ unavailable (exit 5) with the reason and both paths.
   (`nonblocking` on the ask). With `answer_follows` on it, it does not poll.
   If that agent runs `ktrl ask wait <id>` after all, the ask is one it waits on
   from then on, as without `--wait 0`: the card opens in the conversation or over
-  the terminal. `ktrl ask wait <id> --wait 0` only reads it.
+  the terminal, after the ones that wait already. If the person had it open, it
+  comes first and the conversation scrolls to it. `ktrl ask wait <id> --wait 0` only reads it.
   Once the ask is answered or replied to and the agent is idle, ktrlr sends it
   a message that starts with `Late answer to <ask id>` and has each question,
   its answer and the note. The message never goes into a permission prompt or

@@ -297,7 +297,7 @@ An agent that can go on without your answer asks with `--wait 0`:
 ktrl ask create "Remove the old menu too?" --option Yes --option No --wait 0
 ```
 
-The agent goes on or ends its turn, so its question does not take your keys. If the agent then waits for the answer with `ktrl ask wait`, the question opens on its card like [any other](#questions-from-any-agent), with what you already picked or typed. Until then:
+The agent goes on or ends its turn, so its question does not take your keys. If the agent then waits for the answer with `ktrl ask wait`, the question opens on its card like [any other](#questions-from-any-agent), with what you already picked or typed. If you had it open, the conversation scrolls to the card and you can type on. Until then:
 
 - In the Conversation View, a chip under the message box says **1 question** or **2 questions**. Click it to open the card over the conversation.
 - Over a terminal, one line says **1 question for you, not blocking**. Click **Show** to open the card.
@@ -318,7 +318,7 @@ In the conversation, a dim row such as **Asked you: Remove the old menu too?** m
 - An agent that stopped waiting for your answer and ended its turn gets the same message.
 - After Stop, the message goes before the prompts that wait in the queue.
 - An agent in a terminal that reports no status never gets the message. It can read the answer with `ktrl ask wait`.
-- If the session is stopped, the ask stays open. The agent gets the answer when the session starts again.
+- If the session is stopped, an ask the agent never waited on stays open. The agent gets the answer when the session starts again. A stop cancels an ask the agent waited on with `ktrl ask wait`.
 - If the session is gone, ktrlr sends nothing. `ktrl ask wait <id> --wait 0` still shows the answer for 90 days.
 - A skipped, expired or withdrawn ask sends nothing.
 

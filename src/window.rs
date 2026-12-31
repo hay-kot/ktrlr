@@ -5640,7 +5640,7 @@ impl AppWindow {
                 cx.defer_in(window, move |this, window, cx| this.terminal_ended(&block, window, cx));
             }
             let focus = view.read(cx).focus_handle().clone();
-            let asks = cx.new(|cx| crate::ask_card::AskCards::new(owner, crate::ask_card::Shape::Oldest, cx));
+            let asks = cx.new(|cx| crate::ask_card::AskCards::new(owner, crate::ask_card::Shape::First, cx));
             let (later, terminal) = (asks.read(cx).later().clone(), focus.clone());
             cx.subscribe_in(&later, window, move |_, _, left: &crate::ask_card::LeftCard, window, cx| {
                 if left.0.read(cx).field_focused(window, cx) {
@@ -31151,6 +31151,100 @@ export default class Probe extends View { render() { return div().child("probe")
         // rounding is allowed.
         assert!(bounds.right() >= gpui::px(780.) && bounds.right() <= gpui::px(793.), "popup is not snapped to the right margin: right = {:?}", bounds.right(),);
         assert!(bounds.left() >= gpui::px(8.), "popup lost its left margin: left = {:?}", bounds.left(),);
+    }
+
+    /// The window gives the keyboard to the focused pane as soon as the focused field is not drawn, so a card that is gone for one frame
+    /// would send the rest of an answer to the agent.
+    #[test]
+    fn typing_in_a_card_that_moves_never_reaches_the_terminal_or_the_message_box() {
+        in_own_process("moved_card_keys");
+    }
+
+    #[gpui::test]
+    fn moved_card_keys(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("moved_card_keys") {
+            return;
+        }
+        cx.update(gpui_base::init);
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "conversation": true }"#).unwrap();
+        let (view, cx) = open_window(cx, "unused", "", json!({ "id": "main", "type": "block", "content": { "panes": "active" } }));
+        crate::daemon::set_sessions_for_test(vec![json!({
+            "id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/ws",
+            "terminals": [{"name": "claude", "role": "agent", "address": "t1"}],
+            "agents": [{"name": "claude", "state": "running", "view": "terminal", "terminal": "t1"}, {"name": "pi", "state": "running", "view": "conversation"}],
+        })]);
+        let items: Vec<serde_json::Value> = (0..80).map(|n| json!({"id": format!("m{n}"), "kind": "assistant", "text": format!("Line {n}.")})).collect();
+        crate::daemon::set_conversation("s-1", "pi", json!({"session": "s-1", "view": "conversation", "agent": "pi", "status": "idle", "items": items}));
+        let ask = |agent: &str, id: &str, second: u32, nonblocking: bool| {
+            crate::daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed",
+                "data": {"id": id, "machine": "local", "session": "s-1", "agent": agent, "nonblocking": nonblocking, "status": "pending", "created_at": format!("2026-12-29T18:00:0{second}Z"),
+                    "questions": [{"id": "q1", "question": "Which store?", "options": [{"label": "Join table"}, {"label": "JSON column"}], "other": true}]}}));
+        };
+        ask("claude", "t-older", 0, false);
+        ask("claude", "t-open", 1, true);
+        ask("pi", "c-open", 0, true);
+        view.update_in(cx, |this, window, cx| {
+            let mut tab = crate::model::Tab::new("tb", "a", "pa", "t1");
+            tab.root.split("pa", super::Axis::Row, crate::model::pane("pb", "t2"), "row".into());
+            tab.focus("pa");
+            this.model.add_space("s-1", "app", "/ws", tab);
+            this.set_pane_content("pb", super::Content::View { view: "conversation".into(), props: json!({ "session": "s-1", "agent": "pi" }) });
+            this.sync(window, cx);
+        });
+        let read_asks = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, cx| {
+                this.terms["pa"].asks.update(cx, |asks, cx| asks.refresh(cx));
+                this.conversation_views["pb"].0.update(cx, |view, cx| view.refresh_asks(cx));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} shows")).center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let keyboard = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let this = view.read(cx);
+                let message_box = this.conversation_views["pb"].0.read(cx).focus_target(cx);
+                (this.terms["pa"].focus.is_focused(window), message_box.is_focused(window))
+            })
+        };
+        let answered = |id: &str| vec![("ask.answer", json!({"id": id, "answer": ["a view"]}))];
+        read_asks(cx);
+
+        click(cx, "ask-later-line");
+        click(cx, "question-option-t-open-0-2");
+        cx.simulate_input("a vi");
+        ask("claude", "t-open", 1, false);
+        read_asks(cx);
+        assert_eq!(keyboard(cx), (false, false), "neither the terminal nor the message box has the keyboard");
+        cx.simulate_input("ew");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.update(|_, cx| crate::ask_card::take_sent(cx)), answered("t-open"));
+
+        click(cx, "conversation-context-questions");
+        click(cx, "question-option-c-open-0-2");
+        cx.simulate_input("a vi");
+        view.update(cx, |this, cx| {
+            this.conversation_views["pb"].0.update(cx, |view, cx| {
+                view.scroll_feed_by(gpui::px(-100_000.0));
+                cx.notify();
+            })
+        });
+        read_asks(cx);
+        assert!(!view.read_with(cx, |this, cx| this.conversation_views["pb"].0.read(cx).end_state().0), "scrolled up");
+        ask("pi", "c-open", 0, false);
+        read_asks(cx);
+        assert_eq!(keyboard(cx), (false, false), "neither the terminal nor the message box has the keyboard");
+        cx.simulate_input("ew");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.update(|_, cx| crate::ask_card::take_sent(cx)), answered("c-open"));
     }
 
     /// t-5n7d6saf: moving to a pane with the keyboard focuses it whatever it shows, so typing goes to a

@@ -18,12 +18,12 @@ use crate::ui::{self, Icon, sidebar_icons, tokens};
 
 const ROW_GAP: f32 = 8.0;
 
-/// How the cards of the asks an agent waits on sit: every one in a column (the conversation), or the oldest one with a count of
+/// How the cards of the asks an agent waits on sit: every one in a column (the conversation), or the first one with a count of
 /// the rest (the strip over a terminal, which must not cover the screen).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shape {
     All,
-    Oldest,
+    First,
 }
 
 /// Whose asks the cards show: the asks of one agent of a session, by its name, in its conversation or over its terminal. An ask from outside
@@ -47,6 +47,9 @@ pub struct AskCards {
 pub enum AskCardsEvent {
     /// The pending asks changed, or a card changed size, so a list that holds the cards measures them again.
     Changed,
+    /// The card the person had open in [`LaterAsks`] is the first one here now. An owner that scrolls brings it into view before the next
+    /// frame: a field that is not drawn loses the keyboard, and the rest of an answer goes to the agent.
+    OpenCardCame,
 }
 
 impl EventEmitter<AskCardsEvent> for AskCards {}
@@ -54,7 +57,7 @@ impl EventEmitter<AskCardsEvent> for AskCards {}
 impl AskCards {
     pub fn new(owner: Owner, shape: Shape, cx: &mut Context<Self>) -> Self {
         let (asks, later) = split(asks_of(&owner));
-        let place = if shape == Shape::Oldest { Place::OverTerminal } else { Place::OverChat };
+        let place = if shape == Shape::First { Place::OverTerminal } else { Place::OverChat };
         let later = cx.new(|_| LaterAsks::new(later, place));
         let observed = cx.observe(&later, |_, _, cx| cx.notify());
         let watch = daemon::watch_view(cx, |this: &mut AskCards, cx| this.refresh(cx));
@@ -75,6 +78,11 @@ impl AskCards {
         self.asks.is_empty()
     }
 
+    /// How many asks an agent waits on.
+    pub fn len(&self) -> usize {
+        self.asks.len()
+    }
+
     /// The asks whose agent went on.
     pub fn later(&self) -> &Entity<LaterAsks> {
         &self.later
@@ -82,24 +90,29 @@ impl AskCards {
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         let (asks, later) = split(asks_of(&self.owner));
-        let moved = self.later.update(cx, |shown, cx| {
+        let (moved, in_hand) = self.later.update(cx, |shown, cx| {
+            let in_hand = shown.in_hand().filter(|id| asks.iter().any(|ask| id_of(ask) == *id));
             let moved = shown.hand_over(&asks);
             shown.set_asks(later, cx);
-            moved
+            (moved, in_hand)
         });
         for (ask, card) in moved {
             self.adopt(&ask, card, cx);
         }
+        let asks = in_shown_order(asks, &self.asks, in_hand.as_deref());
         if asks == self.asks {
             return;
         }
         self.cards.retain(|id, _| asks.iter().any(|a| a["id"].as_str() == Some(id)));
         self.asks = asks;
         cx.emit(AskCardsEvent::Changed);
+        if in_hand.is_some() {
+            cx.emit(AskCardsEvent::OpenCardCame);
+        }
         cx.notify();
     }
 
-    /// The card of the oldest ask an agent waits on, the one the conversation's keys answer.
+    /// The card of the first ask an agent waits on, the one the conversation's keys answer.
     pub fn first_card(&mut self, cx: &mut Context<Self>) -> Option<Entity<QuestionCard>> {
         let ask = self.asks.first()?.clone();
         Some(self.card(&ask, cx))
@@ -128,7 +141,7 @@ impl AskCards {
     }
 
     fn place(&self) -> Place {
-        if self.shape == Shape::Oldest { Place::OverTerminal } else { Place::Transcript }
+        if self.shape == Shape::First { Place::OverTerminal } else { Place::Transcript }
     }
 
     fn on_card(&mut self, card: Entity<QuestionCard>, call: Option<Call>, cx: &mut Context<Self>) {
@@ -144,6 +157,16 @@ impl AskCards {
 /// The asks an agent waits on, and the ones it went on without, each oldest first.
 fn split(asks: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
     asks.into_iter().partition(|ask| ask["nonblocking"] != true)
+}
+
+/// `asks` with the ones in `shown` where they are and the others after them, so none comes in front of a card the person uses. An ask can
+/// be older than those before it, when its agent began to wait on it later. The one `in_hand` goes first.
+fn in_shown_order(mut asks: Vec<Value>, shown: &[Value], in_hand: Option<&str>) -> Vec<Value> {
+    asks.sort_by_key(|ask| {
+        let id = ask["id"].as_str();
+        (id != in_hand, shown.iter().position(|other| other["id"].as_str() == id).unwrap_or(shown.len()))
+    });
+    asks
 }
 
 /// The asks of one agent that hold nothing up, folded until the person opens them, and then one card with steps to the others.
@@ -201,8 +224,13 @@ impl LaterAsks {
         }
     }
 
-    /// Gives up the cards of the asks in `waited`. The open card folds without `LeftCard` when its ask is one of them: it shows again at its
-    /// new place, and the keyboard stays in its fields.
+    /// The ask whose card the person has open. One that a command opened, or that came by itself, is not in their hands yet.
+    fn in_hand(&self) -> Option<String> {
+        self.asks.get(self.at).filter(|_| self.open && self.armed).map(id_of)
+    }
+
+    /// Gives up the cards of the asks in `waited`. The open card folds without `LeftCard` when its ask is one of them: its new owner shows it
+    /// in the same frame, so the keyboard stays in its fields.
     fn hand_over(&mut self, waited: &[Value]) -> Vec<(Value, Entity<QuestionCard>)> {
         let shown = self.asks.get(self.at).map(id_of);
         if waited.iter().any(|ask| Some(id_of(ask)) == shown) {
@@ -606,13 +634,13 @@ impl Render for AskCards {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown: Vec<Value> = match self.shape {
             Shape::All => self.asks.clone(),
-            Shape::Oldest => self.asks.first().cloned().into_iter().collect(),
+            Shape::First => self.asks.first().cloned().into_iter().collect(),
         };
         let more = self.asks.len() - shown.len();
         let mut column = div().flex().flex_col().gap(z(ROW_GAP));
         let later = self.later.read(cx);
         let (count, open) = (later.asks.len(), later.open);
-        let line = (self.shape == Shape::Oldest && count > 0).then(|| later_line(count, open, &self.later));
+        let line = (self.shape == Shape::First && count > 0).then(|| later_line(count, open, &self.later));
         // One card at a time over a terminal: the one the person opened, and the agent's own is back once they fold it.
         if line.is_some() && open {
             self.later.update(cx, |later, cx| later.set_covers(!shown.is_empty(), cx));
@@ -789,7 +817,7 @@ mod tests {
         ask("later-1", true);
         ask("later-2", true);
         let owner = Owner { session: "s-line".into(), agent: "claude".into() };
-        let (cards, cx) = cx.add_window_view(|_, cx| AskCards::new(owner, Shape::Oldest, cx));
+        let (cards, cx) = cx.add_window_view(|_, cx| AskCards::new(owner, Shape::First, cx));
         redraw(cx);
         assert!(cx.debug_bounds("ask-later-line").is_some() && cx.debug_bounds("question-card-later-1").is_none());
         click(cx, "ask-later-line");
@@ -819,7 +847,7 @@ mod tests {
         };
         ask(true);
         let owner = Owner { session: "s-strip-waited".into(), agent: "pi".into() };
-        let (cards, cx) = cx.add_window_view(|_, cx| AskCards::new(owner, Shape::Oldest, cx));
+        let (cards, cx) = cx.add_window_view(|_, cx| AskCards::new(owner, Shape::First, cx));
         redraw(cx);
         click(cx, "ask-later-line");
         click(cx, "question-option-strip-1-0-1");
@@ -829,6 +857,52 @@ mod tests {
         assert!(cx.debug_bounds("ask-later-line").is_none());
         click(cx, "question-answer-strip-1");
         assert_eq!(sent(&cards, cx), [("ask.answer", json!({"id": "strip-1", "answer": ["JSON column"]}))]);
+    }
+
+    fn waits_ask(session: &str, id: &str, nonblocking: bool, second: u32) {
+        crate::daemon::apply_event_for_test(json!({"seq": 2, "machine": "local", "type": "ask.changed",
+            "data": {"id": id, "machine": "local", "session": session, "agent": "pi", "nonblocking": nonblocking, "status": "pending", "created_at": format!("2026-12-29T18:00:0{second}Z"),
+                "questions": [{"id": "q1", "question": "Which store?", "options": [{"label": "Join table"}, {"label": "JSON column"}], "other": true}]}}));
+    }
+
+    #[gpui::test]
+    fn over_a_terminal_the_open_card_stays_on_screen_when_an_older_question_waits_too(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let session = "s-strip-open";
+        waits_ask(session, "so-older", false, 0);
+        waits_ask(session, "so-open", true, 1);
+        let owner = Owner { session: session.into(), agent: "pi".into() };
+        let (cards, cx) = cx.add_window_view(|_, cx| AskCards::new(owner, Shape::First, cx));
+        redraw(cx);
+        click(cx, "ask-later-line");
+        click(cx, "question-option-so-open-0-2");
+        type_text(cx, "a vi");
+        waits_ask(session, "so-open", false, 1);
+        cards.update(cx, |cards, cx| cards.refresh(cx));
+        redraw(cx);
+        type_text(cx, "ew");
+        press(cx, "enter");
+        assert_eq!(sent(&cards, cx), [("ask.answer", json!({"id": "so-open", "answer": ["a view"]}))]);
+    }
+
+    #[gpui::test]
+    fn over_a_terminal_an_older_question_that_begins_to_wait_comes_after_the_shown_one(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let session = "s-strip-after";
+        waits_ask(session, "sa-older", true, 0);
+        waits_ask(session, "sa-shown", false, 1);
+        let owner = Owner { session: session.into(), agent: "pi".into() };
+        let (cards, cx) = cx.add_window_view(|_, cx| AskCards::new(owner, Shape::First, cx));
+        redraw(cx);
+        click(cx, "question-option-sa-shown-0-2");
+        type_text(cx, "a vi");
+        waits_ask(session, "sa-older", false, 0);
+        cards.update(cx, |cards, cx| cards.refresh(cx));
+        redraw(cx);
+        assert!(cx.debug_bounds("question-card-sa-older").is_none());
+        type_text(cx, "ew");
+        press(cx, "enter");
+        assert_eq!(sent(&cards, cx), [("ask.answer", json!({"id": "sa-shown", "answer": ["a view"]}))]);
     }
 
     struct SettledAsk(Value);
@@ -898,7 +972,7 @@ mod tests {
         };
         ask("ask-gap-1", "pending");
         let owner = Owner { session: session.into(), agent: "claude".into() };
-        let cards = cx.update(|cx| gpui::AppContext::new(cx, |cx| super::AskCards::new(owner, super::Shape::Oldest, cx)));
+        let cards = cx.update(|cx| gpui::AppContext::new(cx, |cx| super::AskCards::new(owner, super::Shape::First, cx)));
         let before = cards.update(cx, |c, cx| c.first_card(cx)).expect("the ask shows");
         ask("ask-gap-2", "pending");
         cards.update(cx, |c, cx| c.refresh(cx));

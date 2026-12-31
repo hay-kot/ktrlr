@@ -1125,10 +1125,13 @@ impl ConversationView {
         });
         let asks = cx.new(|cx| crate::ask_card::AskCards::new(crate::ask_card::Owner { session: session.clone(), agent: agent.clone() }, crate::ask_card::Shape::All, cx));
         // The cards sit in the list's last row, which the list measured with the asks it had then.
-        let asks_changed = cx.subscribe(&asks, |this, _, _: &crate::ask_card::AskCardsEvent, cx| {
-            let tail = this.seen_items.len();
-            this.list.remeasure_items(tail..tail + 1);
-            cx.notify();
+        let asks_changed = cx.subscribe(&asks, |this, _, event: &crate::ask_card::AskCardsEvent, cx| match event {
+            crate::ask_card::AskCardsEvent::Changed => {
+                let tail = this.seen_items.len();
+                this.list.remeasure_items(tail..tail + 1);
+                cx.notify();
+            }
+            crate::ask_card::AskCardsEvent::OpenCardCame => this.show_first_ask(cx),
         });
         let later = asks.read(cx).later().clone();
         cx.observe(&later, |_, _, cx| cx.notify()).detach();
@@ -1234,6 +1237,12 @@ impl ConversationView {
     #[cfg(test)]
     pub fn scroll_feed_by(&self, by: Pixels) {
         self.list.scroll_by(by);
+    }
+
+    /// Reads the asks as the daemon's news does, which a test has none of.
+    #[cfg(test)]
+    pub fn refresh_asks(&self, cx: &mut Context<Self>) {
+        self.asks.update(cx, |asks, cx| asks.refresh(cx));
     }
 
     pub fn guest(joined: &str, session: &str, agent: &str, host: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -1530,6 +1539,14 @@ impl ConversationView {
         self.list.set_follow_mode(FollowMode::Tail);
         self.unseen = 0;
         cx.notify();
+    }
+
+    fn show_first_ask(&mut self, cx: &mut Context<Self>) {
+        self.jump_to_latest(cx);
+        if self.asks.read(cx).len() > 1 {
+            // The end can show only the last card of several.
+            self.list.scroll_to(ListOffset { item_ix: self.seen_items.len(), offset_in_item: px(0.0) });
+        }
     }
 
     /// A failed first read tries again on the next news, and so does a conversation that lost events (`Conversation::stale`):
@@ -2800,7 +2817,7 @@ impl ConversationView {
     }
 
     /// The card the person answers now: the open card of a question the agent does not wait on, which lies over the others, else the
-    /// agent's open question, else the oldest `ktrl ask` the agent waits on.
+    /// agent's open question, else the first `ktrl ask` the agent waits on.
     fn waiting_card(&mut self, cx: &mut Context<Self>) -> Option<Entity<QuestionCard>> {
         if let Some(card) = self.later(cx).update(cx, |later, cx| later.open_card(cx)) {
             return Some(card);

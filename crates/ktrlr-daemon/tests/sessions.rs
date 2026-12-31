@@ -30119,7 +30119,7 @@ fn the_pending_ask(h: &Harness, session: &str) -> Value {
 #[test]
 fn an_ask_blocks_from_the_first_wait_of_its_agent_on() {
     let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
-    let [(id, address)] = claude_terminals(&h, ["asks-then-waits"]);
+    let [(id, address), (other, _)] = claude_terminals(&h, ["asks-then-waits", "waits-elsewhere"]);
     terminal_is(&h, &address, "working");
     let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), "Ship it?", json!({}));
     let is_nonblocking = || the_pending_ask(&h, &id)["nonblocking"] == true;
@@ -30128,6 +30128,10 @@ fn an_ask_blocks_from_the_first_wait_of_its_agent_on() {
     wait(&mut h.conn(), 0.001);
     wait(&mut conn_as_agent(&h, &id, None, None), 0.001);
     wait(&mut conn_as_agent(&h, &id, None, Some("pi")), 0.001);
+    wait(&mut conn_as_agent(&h, &other, None, Some("claude")), 0.001);
+    let mut on_another_machine = Conn::connect(&h.paths.socket);
+    on_another_machine.call("hello", json!({"caller": format!("m-zzzzzzzzzzzzzzzz/{}", bare(&id)), "agent": "claude"})).unwrap();
+    wait(&mut on_another_machine, 0.001);
     wait(&mut conn_as_agent(&h, &id, None, Some("claude")), 0.0);
     assert!(is_nonblocking(), "nobody else's wait counts, and wait 0 only reads");
 
@@ -30143,6 +30147,34 @@ fn an_ask_blocks_from_the_first_wait_of_its_agent_on() {
     terminal_is(&h, &address, "done");
     delivered(&h, &answered);
     assert_eq!(typed_into(&h), [address], "the agent stopped waiting, so the answer comes as a message, once");
+}
+
+/// The default wait counts like one that names its seconds.
+#[test]
+fn an_ask_blocks_when_its_agent_waits_without_saying_how_long() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [(id, address)] = claude_terminals(&h, ["waits-by-default"]);
+    terminal_is(&h, &address, "working");
+    let ask = ask_of(&mut conn_as_agent(&h, &id, None, Some("claude")), "Ship it?", json!({}));
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let held = held_by_claude(&h, &id, "ask.wait", json!({"id": ask["id"]}));
+    sub.event_matching(|kind, data| kind == "ask.changed" && data["id"] == ask["id"] && data["status"] == "pending" && data.get("nonblocking").is_none());
+    answered_by_the_person(&h, &ask);
+    assert_eq!(held.join().unwrap()["status"], "answered");
+}
+
+#[test]
+fn a_stop_cancels_an_ask_made_with_wait_0_only_once_its_agent_waited_on_it() {
+    let h = Harness::start_seeded(|paths, _| quick_late_answers(paths));
+    let [(id, address)] = claude_terminals(&h, ["waits-then-stops"]);
+    terminal_is(&h, &address, "working");
+    let mut claude = conn_as_agent(&h, &id, None, Some("claude"));
+    let [waited, left] = ["Ship it?", "Remove the old menu too?"].map(|question| ask_of(&mut claude, question, json!({})));
+    claude.call("ask.wait", json!({"id": waited["id"], "wait": 0.001})).unwrap();
+    h.conn().call("session.stop", json!({"session": id})).unwrap();
+    let status = |ask: &Value| h.conn().call("ask.wait", json!({"id": ask["id"], "wait": 0})).unwrap()["status"].clone();
+    assert_eq!((status(&waited), status(&left)), (json!("cancelled"), json!("pending")));
 }
 
 #[test]
