@@ -8,6 +8,7 @@
 
 - A chat that is stopped just as it starts now stays in the list as stopped. Before, it could disappear, and the stop failed with `no session`.
 - A schedule that is off now looks off in the sidebar's Schedules section: it is faded like an off workflow, and the tooltip says when its switch on that machine is why. It follows the switch by itself, on this computer and on a linked machine. Before, every schedule looked as if it was on. A linked machine needs this version too; until then its schedules look as before.
+- A chat that is stopped while it starts no longer shows as active in open windows.
 
 ### Workflows
 

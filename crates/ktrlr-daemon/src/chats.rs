@@ -182,7 +182,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
     check_resume(inner, spec, &template, &command, identity)?;
     let in_view = crate::conversation::opens_in_conversation(inner, identity);
 
-    let (session, row) = {
+    let (session, row, planned) = {
         let mut state = inner.state();
         let name = state.sessions.claim_name(&spec.name, None).map_err(store_error)?;
         let mut session = sessions::new_session(sessions::new_id(), name, dir.to_string_lossy().into_owned(), String::new(), false, spec.props.clone().unwrap_or_default(), Timestamp::now());
@@ -202,8 +202,9 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         );
         // A terminal agent takes the id its start makes (`plan_start`). One in the conversation view holds it from the create, as the chat shows it.
         row.conversation = spec.resume.clone().or_else(|| (in_view && !crate::conversation::agent_picks_its_id(inner, identity)).then(sessions::new_uuid));
+        let planned = crate::conversation::plan_starts(inner, std::slice::from_ref(&row));
         state.sessions.upsert_agent(&row).map_err(store_error)?;
-        (session, row)
+        (session, row, planned)
     };
 
     if let Some(id) = &spec.resume
@@ -230,12 +231,17 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         drop_record(inner, &session.id);
         return Err(e);
     }
-    let session = inner.state().sessions.get(&session.id).map_err(store_error)?;
+    drop(planned);
     let terminals = live_terminals(inner, &session);
-    let view = {
+    let (session, view) = {
         let mut state = inner.state();
-        state.live.terminals.insert(session.id.clone(), terminals);
-        publish(&mut state, &session, "session.created")
+        // Core can take long to answer, and the chat can be stopped or deleted meanwhile: the event says how it is now.
+        let session = state.sessions.get(&session.id).map_err(store_error)?;
+        if session.state == SessionState::Active {
+            state.live.terminals.insert(session.id.clone(), terminals);
+        }
+        let view = publish(&mut state, &session, "session.created");
+        (session, view)
     };
     agent_workspaces::chats_changed(inner, &key);
     if in_view {
@@ -244,6 +250,10 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         if let Err(e) = crate::conversation::start_new(inner, &session.id, &row.name, spec.prompt.as_deref()) {
             tracing::warn!(session = %session.id, "the chat's conversation did not start: {}", e.message);
         }
+    } else {
+        // One that exited before the plan was dropped was left alone then.
+        agent_sessions::settle_exited_agents(inner, &session);
+        agent_sessions::after_close(inner, &session.id);
     }
     Ok(view)
 }

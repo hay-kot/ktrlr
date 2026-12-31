@@ -337,6 +337,9 @@ impl Terminals for Fake {
                 Setup::Hold => {}
             }
         }
+        if spec.argv.iter().any(|arg| arg.contains("exit-at-once")) {
+            (terminal.state, terminal.exit_code) = ("finished".into(), Some(0));
+        }
         core.terminals.insert(address.clone(), terminal);
         core.env.insert(address.clone(), spec.env.clone());
         if self.late_run.load(Ordering::SeqCst) {
@@ -27852,6 +27855,58 @@ fn a_chat_that_a_stop_reaches_while_it_is_created_stays_and_is_stopped() {
     stopping.join().unwrap().expect("the stop finds the chat");
     created.expect("the chat was made");
     assert_eq!((state_of(&h, id.as_str().unwrap()), chat_terminals(&h)), (json!("stopped"), Vec::new()));
+}
+
+/// Nothing closes an agent while its create starts it, so the create itself looks for one that exited meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_chat_whose_agent_exits_during_its_create_stops() {
+    let h = schedule_harness("");
+    let mut conn = h.conn();
+    let id = conn.call("session.create", json!({"name": "quick", "workspace": HOME, "prompt": "exit-at-once"})).unwrap()["id"].clone();
+    let shown = conn.call("session.show", json!({"session": id})).unwrap();
+    assert_eq!((&shown["state"], &shown["agents"][0]["state"]), (&json!("stopped"), &json!("closed")), "{shown}");
+}
+
+/// The chat and its agent read stopped, and no client hears after the stop that the chat is active.
+#[cfg(unix)]
+#[test]
+fn a_chat_stopped_at_any_point_of_its_create_reads_stopped_everywhere() {
+    let mut wrong = Vec::new();
+    for point in ["before the launch", "while core starts the terminal", "before the create answers"] {
+        let h = schedule_harness("");
+        let mut conn = h.conn();
+        let mut sub = h.conn();
+        sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+        let (mut held, mut release) = if point == "before the launch" { h.fake.hold_wanted(1) } else { h.fake.hold_run("claude") };
+        let creating = aside(&h, "session.create", json!({"name": "early", "workspace": HOME}));
+        held.recv_timeout(TIMEOUT).expect("the create got to its agent");
+        if point == "before the create answers" {
+            let started = release;
+            (held, release) = hold_in(&h.fake.list_hold);
+            started.send(()).unwrap();
+            held.recv_timeout(TIMEOUT).expect("the create asked for the chat's terminals");
+        }
+        let id = scheduled_chats(&mut conn)[0]["id"].clone();
+        conn.call("session.stop", json!({"session": id})).unwrap();
+        release.send(()).unwrap();
+        creating.join().unwrap().expect("the chat was made");
+
+        let shown = conn.call("session.show", json!({"session": id})).unwrap();
+        conn.call("session.delete", json!({"session": id, "force": true})).unwrap();
+        let mut told = Vec::new();
+        sub.event_matching(|kind, data| {
+            if data["id"] == id && kind != "session.deleted" {
+                told.push(data["state"].clone());
+            }
+            data["id"] == id && kind == "session.deleted"
+        });
+        let after_the_stop: Vec<Value> = told.iter().skip_while(|state| **state != "stopped").cloned().collect();
+        if shown["state"] != "stopped" || shown["agents"][0]["state"] != "stopped" || after_the_stop.is_empty() || after_the_stop.iter().any(|state| state != "stopped") {
+            wrong.push((point, shown["state"].clone(), shown["agents"][0]["state"].clone(), told));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[cfg(unix)]
