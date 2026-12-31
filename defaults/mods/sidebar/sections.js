@@ -57,20 +57,24 @@ export const canAuto = id => !UNMEASURED.includes(id);
 
 // How tall a section is with every row shown, so auto height can follow it. The view marks the
 // part above its rows (heading, help line) and the rows inside its scroll area, both at their
-// own size, never the box they sit in. Window px, as `on_size_change` gives them.
+// own size, never the box they sit in. Window px, as `on_size_change` gives them. `rest` is the part of the
+// rows past the few that stay in view at the section's smallest.
 export class SectionHeight {
   constructor() {
     this.head = 0;
     this.rows = 0;
-    this.sent = -1;
+    this.rest = 0;
+    this.sent = [];
   }
   setHead(size) { this.head = size.height; this.send(); }
   setRows(size) { this.rows = size.height; this.send(); }
+  setRest(size) { this.rest = size.height; this.send(); }
   send() {
     const total = Math.round(this.head + this.rows);
-    if (total === this.sent) return;
-    this.sent = total;
-    setSectionHeight(total);
+    const smallest = Math.round(this.head + this.rows - this.rest);
+    if (total === this.sent[0] && smallest === this.sent[1]) return;
+    this.sent = [total, smallest];
+    setSectionHeight(total, smallest);
   }
 }
 

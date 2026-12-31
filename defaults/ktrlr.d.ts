@@ -549,8 +549,12 @@ export function setSectionEmpty(empty: boolean): null;
 /** Says how tall this block is with every row shown, in window px (what `on_size_change` reports),
  *  so a layout node with `"auto": true` can grow to fit it. Measure the part above the rows and the
  *  rows at their own size, never the scroll box they sit in, or the height feeds back into itself.
- *  Call it when either changes. */
-export function setSectionHeight(height: number): null;
+ *  Call it when either changes.
+ *  `smallest` is the least height the section gets, measured the same way: down to the end of the third row
+ *  (`shell().section.fewRows`), with the labels, bars and gaps above it and the room under the list, or all of a
+ *  shorter one. Without it the app counts a header and three plain rows, so pass it when anything else stands above
+ *  or between your rows. */
+export function setSectionHeight(height: number, smallest?: number): null;
 
 /** Every core terminal as `hc ls --json` describes it (address, argv, name, template, parent,
  *  labels, state, ...), with `status` as a plain word, the agent's report in `report`, and
@@ -854,10 +858,11 @@ export function shell(): {
    *  at `row` and each level below one `step` further in, with `partGap` between an icon and its name. A row is `rowHeight`
    *  with `rowGap` above it, and a leaf on a connector is `leaf` with none. A machine's or group's label is a `label` tall
    *  row with `labelGap` above it, or `rowGap` when it is the first. `buttonsEnd` is where a row's hover buttons end,
+   *  `fewRows` how many rows a long list keeps in view at its smallest,
    *  `rowsEnd` and `hintEnd` the room under the last row and under the hint, `countSlot` the width of a header's count. */
   section: {
     edge: number; row: number; step: number; rowHeight: number; rowGap: number; partGap: number; leaf: number; label: number; labelGap: number;
-    buttonsEnd: number; rowsEnd: number; hintEnd: number; countSlot: number;
+    buttonsEnd: number; fewRows: number; rowsEnd: number; hintEnd: number; countSlot: number;
   };
   icon: { row: number; rowButton: number; header: number; headerButton: number; chevron: number };
   /** Durations in ms: `micro` for hover and focus, `short` for a state change, `spin` for one turn of

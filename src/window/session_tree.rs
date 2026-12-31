@@ -524,11 +524,13 @@ impl AppWindow {
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
         let meter = self.section_meter(block, cx);
         let body = if narrow {
+            meter.few_rows(section::flat_rows(sessions.iter().map(|_| false)), cx);
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(sessions.iter().map(|s| self.session_mark(s, cx)))
         } else {
             let spaced = spaced_groups(&rows);
             let span = self.rows_in_view(&rows, &spaced, scroll);
             let groups = group_slots(&rows);
+            meter.few_rows(row_window::sizes(&rows, &spaced), cx);
             div()
                 .flex()
                 .flex_col()
@@ -663,9 +665,11 @@ impl AppWindow {
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
         let meter = self.section_meter(block, cx);
         let body = if narrow {
+            meter.few_rows(section::flat_rows(pins.iter().map(|_| false)), cx);
             let marks = pins.iter().filter(|p| p.kind == PinKind::Session).filter_map(|p| sessions.iter().find(|s| s.id == p.app_id()));
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(marks.map(|s| self.session_mark(s, cx)))
         } else {
+            meter.few_rows(row_window::sizes(&rows, &spaced_groups(&rows)), cx);
             // Each pin makes exactly one depth-0 row; a session's terminals below it are deeper.
             let keys = std::rc::Rc::new(pins.iter().map(PinEntry::key).collect::<Vec<_>>());
             let mut heads = 0;
@@ -802,7 +806,9 @@ impl AppWindow {
                 })
                 .collect::<Vec<_>>()
         });
-        let rows: Vec<AnyElement> = lines(entries)
+        let lines = lines(entries);
+        meter.few_rows(section::flat_rows(lines.iter().map(|line| matches!(line, Line::Machine(_)))), cx);
+        let rows: Vec<AnyElement> = lines
             .into_iter()
             .enumerate()
             .map(|(at, line)| match line {
@@ -1737,7 +1743,7 @@ impl AppWindow {
         Some(json!({ "tab": "pane", "target": target }))
     }
 
-    /// A machine or tag heading: a quiet label, with the count, what needs the person and a chevron only while it
+    /// A machine or tag heading: a quiet label, with what needs the person and a chevron only while it
     /// is folded. It is a section's label (`ui::section::label_row`) with room above it (`spaced`) instead of a rule (Hayden:
     /// "I don't like the line dividers there"). A workspace's "N ended" is a row, not a label.
     fn group_row(&self, el: Stateful<Div>, row: &Row, spaced: bool, cx: &mut Context<Self>) -> Stateful<Div> {

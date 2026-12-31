@@ -385,6 +385,7 @@ impl Render for WorkflowsPanel {
         };
         let stale = self.error.is_some();
         let lines = self.strip_lines();
+        self.meter.few_rows(section::flat_rows(rows.iter().map(|r| matches!(r, PanelRow::Machine { .. }))), cx);
         let rows: Vec<AnyElement> = rows.into_iter().enumerate().map(|(at, r)| self.row(at, r, cx)).collect();
         div()
             .id("workflows-panel")

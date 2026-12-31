@@ -11,12 +11,12 @@ async function load(file: string, names: string[], bindings: Record<string, unkn
 async function sections(root: unknown, off: string[] = []) {
   const actions: unknown[] = [];
   const overlays: unknown[] = [];
-  const heights: number[] = [];
+  const heights: number[][] = [];
   const { findNode } = await loadUi();
   const mod = await load("sections.js", ["sidebarSections", "toggleSection", "openSectionsMenu", "moveTarget", "moveSection", "isCollapsed", "toggleCollapsed", "isAuto", "toggleAuto", "canAuto", "SectionHeight", "groupedSections", "footerDrawsRule"], {
     layout: () => root, nodeEnabled: (id: string) => !off.includes(id), findNode,
     run: (...args: unknown[]) => actions.push(args), openOverlay: (spec: unknown) => overlays.push(spec),
-    setSectionHeight: (px: number) => heights.push(px),
+    setSectionHeight: (...px: number[]) => heights.push(px),
   });
   return { ...mod, actions, overlays, heights };
 }
@@ -148,5 +148,16 @@ test("a view reports its total height once, from the part above its rows and the
   height.setHead({ height: 40 });
   height.setRows({ height: 120.4 });
   height.setRows({ height: 120.2 });
-  expect(s.heights).toEqual([40, 160]);
+  expect(s.heights).toEqual([[40, 40], [160, 160]]);
+});
+
+test("a view's smallest height leaves out the rows past the few it keeps in view", async () => {
+  const s = await sections({ id: "sidebar-lists", type: "column", children: [] });
+  const height = new s.SectionHeight();
+  height.setHead({ height: 40 });
+  height.setRows({ height: 400 });
+  height.setRest({ height: 250 });
+  expect(s.heights.at(-1)).toEqual([440, 190]);
+  height.setRest({ height: 0 });
+  expect(s.heights.at(-1)).toEqual([440, 440]);
 });

@@ -7,14 +7,16 @@ use std::rc::Rc;
 
 use gpui::*;
 
-/// The parts of a native section, top to bottom. A section reports its heading and its rows; the other two count as nothing until
-/// it does.
+/// The parts of a native section, top to bottom. A section reports its heading, its rows and the few it keeps; the other two count
+/// as nothing until it does.
 #[derive(Clone, Copy, Debug)]
 pub enum SectionPart {
     Head,
     /// The line of an empty section.
     Note,
     Rows,
+    /// The rows it keeps at its smallest (`section::few_rows`): the part of `Rows` down to the third one.
+    FewRows,
     /// The connection strip.
     Foot,
 }
@@ -25,14 +27,20 @@ impl SectionPart {
             SectionPart::Head => "head",
             SectionPart::Note => "note",
             SectionPart::Rows => "rows",
+            SectionPart::FewRows => "few-rows",
             SectionPart::Foot => "foot",
         };
         format!("{block}#{part}")
     }
 }
 
-/// Heights in window px: a native section's by `SectionPart::key`, a mod's whole height by its block id.
+/// Heights in window px: a native section's by `SectionPart::key`, a mod's whole height by its block id and its smallest by
+/// `smallest_key`.
 pub type Heights = Rc<RefCell<HashMap<String, f32>>>;
+
+pub fn smallest_key(block: &str) -> String {
+    format!("{block}#smallest")
+}
 
 /// Reports the parts of one section. The default one reports to nobody, for a view outside a sidebar.
 #[derive(Clone, Default)]
@@ -54,6 +62,12 @@ impl SectionMeter {
         if let Some(notify) = self.changed.clone().filter(|_| changed) {
             cx.defer(move |cx| notify(cx));
         }
+    }
+
+    /// Reports how much of the rows the section keeps at its smallest, from their kinds (`section::few_rows`): a long list only
+    /// builds the rows near its viewport, so the third one may not be there to measure.
+    pub fn few_rows(&self, rows: impl IntoIterator<Item = (bool, f32)>, cx: &mut App) {
+        self.record(SectionPart::FewRows, crate::settings::z(super::section::few_rows(rows)), cx);
     }
 
     /// Wraps `el` at its own height and reports it as `part`.

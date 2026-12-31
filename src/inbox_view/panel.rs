@@ -659,6 +659,11 @@ impl InboxPanel {
         panel
     }
 
+    /// The section the window draws this in, which takes the heights it reports.
+    pub fn set_meter(&mut self, meter: SectionMeter) {
+        self.meter = meter;
+    }
+
     pub fn load(&mut self, cx: &mut Context<Self>) {
         // A window test seeds the state it wants, and there is no daemon to ask.
         if cfg!(test) {
@@ -896,11 +901,6 @@ impl InboxPanel {
 
     /// Makes a row draggable (ui-design "Drag"): it is lifted in hand, the row under the pointer draws the line where the drop lands (a 2 px
     /// `drag` border above or below it, a 1 px one around a folder it goes into), and a drop moves it.
-    /// The section the window draws this in, which takes the heights it reports.
-    pub fn set_meter(&mut self, meter: SectionMeter) {
-        self.meter = meter;
-    }
-
     fn draggable(&self, row: Stateful<Div>, shown: &PanelRow, cx: &mut Context<Self>) -> Stateful<Div> {
         let (Some((kind, id)), Some(target)) = (shown.held(), shown.drop_target()) else { return row };
         let machine = match kind {
@@ -1245,6 +1245,7 @@ impl Render for InboxPanel {
         let stale = self.error.is_some();
         let lines = self.strip_lines();
         let cursor = self.cursor.filter(|_| self.by_keyboard.shows() && self.focus.contains_focused(window, cx));
+        self.meter.few_rows(section::flat_rows(rows.iter().map(|r| matches!(r, PanelRow::Machine { .. }))), cx);
         let rows: Vec<AnyElement> = rows.into_iter().enumerate().map(|(i, r)| self.row(i, r, cursor == Some(i), cx)).collect();
         div()
             .id("inbox-panel")

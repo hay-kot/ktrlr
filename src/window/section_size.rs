@@ -8,13 +8,11 @@
 //! Row heights come from the views themselves (`AppWindow::section_content`): a view reports how
 //! tall its rows are on their own, so the answer never depends on the box it sits in.
 use super::*;
-use crate::ui::section_meter::{SectionMeter, SectionPart};
+use crate::ui::section::FEW_ROWS;
+use crate::ui::section_meter::{SectionMeter, SectionPart, smallest_key};
 
 /// The most an auto section grows to, as a share of the sections column.
 pub(super) const AUTO_CAP: f32 = 0.4;
-
-/// How many rows a list that scrolls keeps in view at its smallest. A shorter list shows whole.
-const FEW_ROWS: f32 = 3.0;
 
 /// The scroll area's bottom padding: a list's end, or the room under an empty section's help line.
 pub(super) fn rows_end(has_rows: bool) -> f32 {
@@ -22,7 +20,7 @@ pub(super) fn rows_end(has_rows: bool) -> f32 {
 }
 
 fn few_rows() -> f32 {
-    FEW_ROWS * crate::ui::tree::SESSIONS.box_step() + rows_end(true)
+    FEW_ROWS as f32 * crate::ui::tree::SESSIONS.box_step() + rows_end(true)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,29 +97,31 @@ fn squeeze(heights: &mut [Height], sections: &[Section], column: f32, least: imp
 pub(super) struct Content {
     /// Everything it draws, every row included.
     pub whole: f32,
-    /// What it draws around its rows: the heading, an empty section's line, the space under the rows, the strip.
-    around: f32,
+    /// The same with only the first few rows, down to where the third one ends.
+    few: f32,
 }
 
 impl Content {
     /// The smallest the section gets: a short list whole, a longer one with a few rows in view.
     fn floor(&self) -> f32 {
-        self.whole.min(self.around + f32::from(settings::z(FEW_ROWS * crate::ui::tree::SESSIONS.box_step())))
+        self.whole.min(self.few)
     }
 }
 
 impl AppWindow {
-    /// What a section's view reports: a mod gives the total (`setSectionHeight`), a Rust view its parts (`SectionMeter`).
+    /// What a section's view reports: a mod gives the total and maybe its smallest (`setSectionHeight`), a Rust view its parts
+    /// (`SectionMeter`). A mod that gives only the total counts as a header over plain rows.
     pub(super) fn section_content_height(&self, block: &str) -> Option<Content> {
         let reported = self.section_content.borrow();
         let zoomed = |v: f32| f32::from(settings::z(v));
         if let Some(whole) = reported.get(block).copied() {
-            return Some(Content { whole, around: zoomed(COLLAPSED + rows_end(true)) });
+            let few = reported.get(&smallest_key(block)).copied().unwrap_or_else(|| zoomed(COLLAPSED + few_rows()));
+            return Some(Content { whole, few });
         }
         let part = |part: SectionPart| reported.get(&part.key(block)).copied();
-        let (head, rows) = (part(SectionPart::Head)?, part(SectionPart::Rows)?);
+        let (head, rows, few_rows) = (part(SectionPart::Head)?, part(SectionPart::Rows)?, part(SectionPart::FewRows)?);
         let around = head + part(SectionPart::Note).unwrap_or(0.0) + zoomed(rows_end(rows > 0.0)) + part(SectionPart::Foot).unwrap_or(0.0);
-        Some(Content { whole: around + rows, around })
+        Some(Content { whole: around + rows, few: around + few_rows })
     }
 
     /// The smallest an open section gets, in window px. The drag on its edge, a saved height, auto height and a short column all

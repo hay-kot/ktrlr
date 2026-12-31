@@ -4,7 +4,7 @@ import { checking, keys, layout, openOverlay, props, run, shell, spaces, theme, 
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, formatShortcut, sidebarMode, rememberWidth, toggleSidebar } from "ktrlr-ui";
 import { AgentList, agents, groupedBySpace } from "./agents.js";
 import { SidebarMenu, icon } from "./menus.js";
-import { COUNT_SLOT, EDGE, emptyHint, HINT_END, ROWS_END } from "./rows.js";
+import { COUNT_SLOT, EDGE, emptyHint, FEW_ROWS, HINT_END, ROWS_END } from "./rows.js";
 import { SpaceList } from "./spaces.js";
 import { TerminalRows, newPlainTerminal, plainTerminals } from "./terminals.js";
 import { SectionHeight, footerDrawsRule, isCollapsed, openSectionsMenu, toggleCollapsed } from "./sections.js";
@@ -173,15 +173,17 @@ export default class SheetSide extends View {
         .overflow_y_scrollbar().mode("hover")
         .on_window_mouse_move((e, cx) => this.terminals.move(e, cx))
         .on_window_mouse_up("left", (_e, cx) => this.terminals.up(cx))
-        .child(this.rowList("sidebar-terminals-rows", this.terminals.rows(t, narrow, items))));
+        .child(this.rowList("sidebar-terminals-rows", this.terminals.rows(t, narrow, items), FEW_ROWS)));
   }
 
   // A section's rows, as the Rust sections lay theirs out (`rows_end` in src/window/section_size.rs):
   // the rows' own gap above the first, ROWS_END under the last, HINT_END under an empty section's
-  // help line. `bottom` overrides it (the folded rail's room for its footer).
-  rowList(id, rows, bottom = rows.length > 0 ? ROWS_END : HINT_END) {
-    return v_flex().id(id).flex_none().pb(bottom)
-      .on_size_change(size => this.height.setRows(size)).children(rows);
+  // help line. `bottom` overrides it (the folded rail's room for its footer). The first `few` stay in view at the
+  // section's smallest, so the others sit in a box of their own that says how much of the height is theirs.
+  rowList(id, rows, few, bottom = rows.length > 0 ? ROWS_END : HINT_END) {
+    return v_flex().id(id).flex_none().pb(bottom).on_size_change(size => this.height.setRows(size))
+      .children(rows.slice(0, few))
+      .child(v_flex().id(`${id}-rest`).flex_none().on_size_change(size => this.height.setRest(size)).children(rows.slice(few)));
   }
 
   agentList(t, narrow) {
@@ -198,7 +200,7 @@ export default class SheetSide extends View {
           .tooltip("Older versions and agents inside tmux may not report it."))))
       .child(v_flex().id("sidebar-agents").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover")
-        .child(this.rowList("sidebar-agents-rows", rows, narrow ? 36 : undefined)))
+        .child(this.rowList("sidebar-agents-rows", rows, this.agents.few, narrow ? 36 : undefined)))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sidebar-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")
           .on_click(toggleSidebar).child("»"))));

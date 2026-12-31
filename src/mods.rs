@@ -1050,10 +1050,11 @@ pub enum Request {
         copy: u64,
         empty: bool,
     },
-    /// A copy says how tall its block is with every row shown (window px), for auto height.
+    /// A copy says how tall its block is with every row shown (window px), for auto height, and maybe the smallest it can get.
     SectionHeight {
         copy: u64,
         height: f32,
+        smallest: Option<f32>,
     },
     Refresh,
     /// From `ktrlr do` / `ktrlr status` (control.rs); answer on `reply`.
@@ -2350,8 +2351,12 @@ fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
         })
         .function("setSectionHeight", move |a| {
             let height = a.number(0)? as f32;
-            if height.is_finite() && height >= 0.0 {
-                request(Request::SectionHeight { copy, height });
+            let smallest = match a.get(1) {
+                Some(v) if !v.is_null() => Some(a.number(1)? as f32),
+                _ => None,
+            };
+            if [Some(height), smallest].into_iter().flatten().all(|v| v.is_finite() && v >= 0.0) {
+                request(Request::SectionHeight { copy, height, smallest });
             }
             Ok(HostValue::Null)
         })

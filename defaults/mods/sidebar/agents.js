@@ -2,7 +2,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents as allAgents, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, setSectionEmpty, window, layoutOptions, shell, tint } from "ktrlr";
 import { scopeOf } from "./menus.js";
-import { EDGE, LEAF, PART_GAP, ROW_GAP, ROW_HEIGHT, ROW_INSET, groupText, labelRow, quietSelection, stem, stemPast } from "./rows.js";
+import { EDGE, FEW_ROWS, LEAF, PART_GAP, ROW_GAP, ROW_HEIGHT, ROW_INSET, fewOf, groupText, labelRow, quietSelection, stem, stemPast } from "./rows.js";
 import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -241,6 +241,7 @@ export class AgentList {
     this.count = waiting.length;
     if (this.filter) setSectionEmpty(waiting.length === 0);
     // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
+    this.few = FEW_ROWS;
     if (rail) return waiting.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
       .rounded(RADIUS.md).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
       .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", a.pane ? { pane: a.pane } : { terminal: a.address }))
@@ -257,7 +258,8 @@ export class AgentList {
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(item);
       else groups.push({ id, label: byPriority ? sections[section] : agent.space_name, members: [item], state: byPriority ? section : null });
     }
-    return groups.flatMap(({ id, label, members, state }, at) => {
+    const labels = [];
+    const rows = groups.flatMap(({ id, label, members, state }, at) => {
       const idle = state === "idle";
       const open = idle ? this.idleOpen : !this.folded.has(id);
       const top = members.reduce((top, { agent }) => urgency(agent.status) > urgency(top) ? agent.status : top, null);
@@ -275,14 +277,18 @@ export class AgentList {
         .when(!open && !byPriority && top && top !== "idle", el => el.child(mark(t, top, true)))
         .when(!open, el => el.child(svg("icons/ui/chevron-right.svg").size(CHEVRON).text_color(t.dim)));
       const choices = helperChoices();
-      return [header, ...(open ? members.flatMap(({ agent: a }) => {
+      const under = open ? members.flatMap(({ agent: a }) => {
         const kids = helpers.get(a.address);
         const forced = kids.some(k => k.status === "blocked");
         // Until the person chooses, the layout's option decides; a helper that needs you always shows.
         const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
         return [this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced),
           ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority)))];
-      }) : [])];
+      }) : [];
+      labels.push(open, ...under.map(() => false));
+      return [header, ...under];
     });
+    this.few = fewOf(labels);
+    return rows;
   }
 }

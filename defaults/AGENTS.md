@@ -2964,7 +2964,8 @@ when the feature is on again; only closing a tab removes it.
   to 40% of the sidebar, then it scrolls. Drag the line under a section to give it a height
   of its own (that turns auto off); double-click the line to go back to the file's sizes.
   Every section has the same smallest height, dragged or auto: a list of up to three rows shows
-  whole, a longer one keeps room for three rows and scrolls, and an empty one shows its line.
+  whole, a longer one ends at its third row and scrolls, and an empty one shows its line. Machine
+  and group labels take room of their own and count as no row, unless they are folded.
   Only a sidebar too short for all of them goes below that, down to the headers.
   The last open section takes whatever is left, whatever its mode. On the Code page
   Pinned, Agents and Terminals are auto, Sessions fills and Chats starts folded. Each page
@@ -2974,7 +2975,9 @@ when the feature is on again; only closing a tab removes it.
   others. Its mod draws its own header in the top 36 px (that strip is what a
   drag picks up); `layout()` tells it whether its block is `collapsed`. A mod that
   wants auto height measures the part above its rows and the rows (not the scroll box
-  they sit in) with `on_size_change` and calls `setSectionHeight(total)`.
+  they sit in) with `on_size_change` and calls `setSectionHeight(total, smallest)`. `smallest`
+  is where its third row ends, labels and bars above it included. Without it the app counts a
+  header and three plain rows, which is too little for a section with anything else in it.
 - `page.pin {"id": ...}` pins a tab (Pin tab in its right-click menu): the
   pinned tabs are one group at the left of the bar, in their own order. A new tab
   opens after them. A pinned tab has no ×, and `page.close` refuses it until

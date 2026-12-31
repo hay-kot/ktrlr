@@ -536,6 +536,12 @@ impl Render for ShareTree {
         let hint = rows.is_empty().then(|| self.hint(&all));
         let lines = daemon::with_sharing(|shares, joined| problems(self.side, shares, joined));
         let cursor = self.cursor.filter(|_| self.by_keyboard.shows() && self.focus.contains_focused(window, cx));
+        let sizes = rows.iter().enumerate().map(|(at, row)| match row {
+            Row::Group(_) => (true, section::label_height(at > 0)),
+            Row::Share { .. } => (false, tree::SESSIONS.box_step()),
+            Row::Part { .. } => (false, tree::SESSIONS.leaf_height()),
+        });
+        self.meter.few_rows(sizes, cx);
         let drawn: Vec<AnyElement> = rows.iter().enumerate().map(|(i, r)| self.row(i, r, cursor == Some(i), cx)).collect();
         let (id, strip) = match self.side {
             Side::Hosting => ("shares-hosting-rows", "shares-hosting-strip"),

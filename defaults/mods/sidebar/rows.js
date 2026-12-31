@@ -18,6 +18,14 @@ export const PART_GAP = SECTION.partGap;
 export const LEAF = SECTION.leaf;
 export const BUTTONS_END = SECTION.buttonsEnd;
 export const COUNT_SLOT = SECTION.countSlot;
+// `section::few_rows`: how many of a list's first elements a section keeps in view at its smallest. `labels` says of each
+// whether it is a label, which is no row; a folded one stands in for its rows, so it is not listed as a label.
+export const FEW_ROWS = SECTION.fewRows;
+export const fewOf = labels => {
+  let left = FEW_ROWS;
+  const third = labels.findIndex(label => !label && --left === 0);
+  return third < 0 ? labels.length : third + 1;
+};
 // Under a section's last row, ROW_GAP mirrored; under an empty section's help line, more room (Hayden, t-cr34cek8).
 export const ROWS_END = SECTION.rowsEnd;
 export const HINT_END = SECTION.hintEnd;

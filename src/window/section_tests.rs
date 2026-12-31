@@ -1,3 +1,16 @@
+/// A mod that reports the heights a test puts in `probe.heights`: its total, then its smallest if it says one.
+const PROBE: &str = r#"
+import { View, div } from "gpui-kit";
+import { shared, setSectionHeight } from "ktrlr";
+export default class Probe extends View {
+  render() {
+    const heights = shared("probe.heights");
+    if (heights) setSectionHeight(...heights);
+    return div().size_full();
+  }
+}
+"#;
+
 /// A sidebar of `sections` (block id, its view, whether it is auto) in a window `height` px tall, drawn until it holds still.
 fn sidebar<'a>(cx: &'a mut gpui::TestAppContext, sections: &[(&str, &str, bool)], height: f32) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
     use serde_json::json;
@@ -13,7 +26,7 @@ fn sidebar<'a>(cx: &'a mut gpui::TestAppContext, sections: &[(&str, &str, bool)]
     let layout = json!({ "id": "root", "type": "row", "children": [
         { "id": super::session_tree::SECTIONS, "type": "column", "divider": { "width": 1, "color": "border" }, "children": blocks }
     ] });
-    let (view, cx) = open_window(cx, "probe", "export default class X {}", layout);
+    let (view, cx) = open_window(cx, "probe", PROBE, layout);
     view.update_in(cx, |this, window, cx| {
         this.reload_config(window, cx);
         this.sync(window, cx);
@@ -173,22 +186,19 @@ fn smallest_sections(cx: &mut gpui::TestAppContext) {
         let row = cx.debug_bounds(last).unwrap_or_else(|| panic!("{last} is not drawn"));
         f32::from(section_bounds(&view, cx, id).bottom() - row.bottom())
     };
-    let reports = |cx: &mut gpui::VisualTestContext, height: Option<f32>| {
-        view.update(cx, |this, cx| {
-            match height {
-                Some(height) => this.section_content.borrow_mut().insert("probe".into(), height),
-                None => this.section_content.borrow_mut().remove("probe"),
-            };
-            cx.notify();
-        });
+    let reports = |cx: &mut gpui::VisualTestContext, heights: &[f32]| {
+        crate::mods::set_shared("probe.heights".into(), serde_json::json!(heights));
         settle(cx);
     };
     let tall = |cx: &mut gpui::VisualTestContext, id: &str| f32::from(section_bounds(&view, cx, id).size.height);
 
+    drag_smallest(&view, cx, "probe");
+    assert!((tall(cx, "probe") - 90.0).abs() <= 1.0, "a section that reports nothing keeps the layout's min: {}", tall(cx, "probe"));
+
     // One row: whole, with nothing but the list's own end under it.
     show_inboxes(&view, cx, Ok(inboxes(1)));
     show_workflows(&view, cx, Ok(workflows(1)));
-    reports(cx, Some(73.0));
+    reports(cx, &[73.0]);
     for id in ["inbox", "workflows", "probe"] {
         drag_smallest(&view, cx, id);
     }
@@ -209,7 +219,7 @@ fn smallest_sections(cx: &mut gpui::TestAppContext) {
     // Many rows: the same few stay in view in every section.
     show_inboxes(&view, cx, Ok(inboxes(12)));
     show_workflows(&view, cx, Ok(workflows(12)));
-    reports(cx, Some(500.0));
+    reports(cx, &[500.0]);
     for id in ["inbox", "workflows", "probe"] {
         drag_smallest(&view, cx, id);
     }
@@ -219,6 +229,18 @@ fn smallest_sections(cx: &mut gpui::TestAppContext) {
     let heights = ["inbox", "workflows", "probe"].map(|id| tall(cx, id));
     assert!(heights.iter().all(|h| (h - heights[0]).abs() <= 1.0) && heights[0] < 200.0, "one smallest height for every long list: {heights:?}");
 
+    for (id, fourth) in [("inbox", "inbox-panel-row-local/in-3"), ("workflows", "workflows-panel-row-local/wf-11")] {
+        assert!(under(cx, id, fourth) < 0.0, "{id} keeps three rows and no fourth");
+    }
+
+    // A mod that knows where its third row ends says so: a bar above its rows, or labels among them.
+    reports(cx, &[500.0, 210.0]);
+    drag_smallest(&view, cx, "probe");
+    assert!((tall(cx, "probe") - 210.0).abs() <= 1.0, "a mod's own smallest height counts: {}", tall(cx, "probe"));
+    reports(cx, &[150.0, 210.0]);
+    drag_smallest(&view, cx, "probe");
+    assert!((tall(cx, "probe") - 150.0).abs() <= 1.0, "never more than all it draws: {}", tall(cx, "probe"));
+
     // Empty: the hint shows whole.
     show_inboxes(&view, cx, Ok(inboxes(0)));
     show_workflows(&view, cx, Ok(workflows(0)));
@@ -227,10 +249,136 @@ fn smallest_sections(cx: &mut gpui::TestAppContext) {
         let space = under(cx, id, hint);
         assert!((space - 8.0).abs() <= 1.0, "{id} ends at its hint: {space}");
     }
+    // A mod's header and its hint of two lines, and no rows.
+    for heights in [&[95.0][..], &[95.0, 95.0]] {
+        reports(cx, heights);
+        drag_smallest(&view, cx, "probe");
+        assert!((tall(cx, "probe") - 95.0).abs() <= 1.0, "an empty mod section ends at its hint: {}", tall(cx, "probe"));
+    }
+}
 
-    reports(cx, None);
-    drag_smallest(&view, cx, "probe");
-    assert!((tall(cx, "probe") - 90.0).abs() <= 1.0, "a section that reports nothing keeps the layout's min: {}", tall(cx, "probe"));
+/// The rows each section draws, top to bottom, the ones below its edge included. A section draws its title first, so a title
+/// starts the next one.
+fn drawn_rows(cx: &mut gpui::VisualTestContext) -> Vec<Vec<gpui::Bounds<gpui::Pixels>>> {
+    use crate::ui::section::{Drawn, probe};
+    probe::take();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let mut sections: Vec<Vec<gpui::Bounds<gpui::Pixels>>> = Vec::new();
+    for (what, bounds) in probe::take() {
+        match what {
+            Drawn::Title => sections.push(Vec::new()),
+            Drawn::Row(_) => sections.last_mut().expect("a title comes first").push(bounds),
+            _ => {}
+        }
+    }
+    sections
+}
+
+#[test]
+fn a_labelled_section_dragged_to_its_smallest_ends_at_its_third_row() {
+    in_own_process("smallest_labelled_sections");
+}
+
+/// Machine and group labels take room of their own: they never push one of the three rows out.
+#[gpui::test]
+fn smallest_labelled_sections(cx: &mut gpui::TestAppContext) {
+    use super::session_tree::{DRIVE_SECTION_VIEW, RUNS_SECTION_VIEW, SCHEDULES_SECTION_VIEW, TASKS_SECTION_VIEW};
+    use crate::sharing::tree::{HOSTING_VIEW, JOINED_VIEW};
+    use serde_json::json;
+    if !running_alone("smallest_labelled_sections") {
+        return;
+    }
+    let views = [
+        ("pinned", "pinned"),
+        ("inbox", crate::inbox_view::PANEL_VIEW),
+        ("workflows", crate::flow_view::PANEL_VIEW),
+        ("tasks", TASKS_SECTION_VIEW),
+        ("schedules", SCHEDULES_SECTION_VIEW),
+        ("runs", RUNS_SECTION_VIEW),
+        ("shares-hosting", HOSTING_VIEW),
+        ("shares-joined", JOINED_VIEW),
+        ("chats", "chats"),
+        ("sessions", "sessions"),
+        ("drive", DRIVE_SECTION_VIEW),
+    ];
+    let (view, cx) = sidebar(cx, &views.map(|(id, v)| (id, v, false)), 3500.0);
+    let dragged = &views[..views.len() - 1];
+    let check = |cx: &mut gpui::VisualTestContext, state: &str| {
+        for (id, _) in dragged {
+            drag_smallest(&view, cx, id);
+        }
+        let end = 4.0 * crate::settings::zoom();
+        let rows = drawn_rows(cx);
+        assert_eq!(rows.len(), views.len(), "one title each");
+        let wrong: Vec<String> = dragged
+            .iter()
+            .zip(&rows)
+            .filter_map(|((id, _), rows)| {
+                let last = rows.get(2).or(rows.last()).unwrap_or_else(|| panic!("{id} has rows"));
+                let space = f32::from(section_bounds(&view, cx, id).bottom() - last.bottom());
+                ((space - end).abs() > 1.0).then(|| format!("{id} of {} rows ends {space} under its third or last row", rows.len()))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{state}: {wrong:#?}");
+    };
+    fill_sections(&view, cx, &["local"]);
+    check(cx, "one machine");
+    fill_sections(&view, cx, &["local", "box"]);
+    check(cx, "two machines");
+    let inboxes = ["local", "box"].map(|m| json!({ "id": format!("{m}/in-0"), "machine": m, "title": "Inbox", "position": 0 }));
+    let one_each = json!({
+        "machines": [{ "name": "local", "state": "connected" }, { "name": "box", "state": "connected" }],
+        "inboxes": inboxes,
+        "folders": [],
+    });
+    show_inboxes(&view, cx, Ok(one_each));
+    check(cx, "two machines with one inbox each");
+    view.update_in(cx, |this, window, cx| {
+        for _ in 0..5 {
+            this.run("app.zoom_in", json!({}), window, cx);
+        }
+    });
+    settle(cx);
+    assert!((crate::settings::zoom() - 1.5).abs() < 0.01, "zoomed: {}", crate::settings::zoom());
+    check(cx, "zoomed in");
+}
+
+#[test]
+fn a_listed_section_leaves_room_for_the_strip_of_a_machine_that_does_not_answer() {
+    in_own_process("listed_sections_strip");
+}
+
+#[gpui::test]
+fn listed_sections_strip(cx: &mut gpui::TestAppContext) {
+    use super::session_tree::{DRIVE_SECTION_VIEW, RUNS_SECTION_VIEW, SCHEDULES_SECTION_VIEW, TASKS_SECTION_VIEW};
+    use serde_json::json;
+    if !running_alone("listed_sections_strip") {
+        return;
+    }
+    let views =
+        [("tasks", TASKS_SECTION_VIEW, true), ("schedules", SCHEDULES_SECTION_VIEW, true), ("runs", RUNS_SECTION_VIEW, true), ("drive", DRIVE_SECTION_VIEW, true), ("sessions", "sessions", false)];
+    let (view, cx) = sidebar(cx, &views, 2400.0);
+    fill_sections(&view, cx, &["local", "box"]);
+    crate::daemon::set_machines_for_test(vec![json!({ "name": "local", "link": "connected" }), json!({ "name": "box", "link": "offline", "error": "ssh timed out" })]);
+    view.update(cx, |_, cx| cx.notify());
+    settle(cx);
+    let strips = ["tasks-section-error", "schedules-section-error", "runs-section-error", "drive-section-error"];
+    for dragged in [false, true] {
+        let rows = drawn_rows(cx);
+        for (((id, ..), strip), rows) in views.iter().zip(strips).zip(&rows) {
+            if dragged {
+                drag_smallest(&view, cx, id);
+            }
+            let strip = cx.debug_bounds(strip).unwrap_or_else(|| panic!("{id} shows no strip"));
+            let last = rows.last().unwrap();
+            assert!(last.bottom() <= strip.top(), "the strip covers no row of {id}: {last:?} {strip:?}");
+            let space = f32::from(section_bounds(&view, cx, id).bottom() - strip.bottom());
+            assert!(space.abs() <= 1.0, "{id} ends at its strip: {space}");
+        }
+    }
 }
 
 /// Rows for every native section on each of `machines`: groups, terminals, a folder, tags, counts and an alert among them.
@@ -341,6 +489,16 @@ fn sections_line_up(cx: &mut gpui::TestAppContext) {
                 expected.push(Drawn::Hint);
             } else {
                 expected.push(Drawn::Lead(0));
+            }
+            if state != "empty" {
+                if ["shares-hosting", "shares-joined", "chats", "sessions"].contains(&id) {
+                    expected.push(Drawn::Group);
+                }
+                let leaves = ["shares-hosting", "shares-joined", "chats", "sessions"].contains(&id);
+                expected.push(Drawn::Text(usize::from(leaves)));
+                if ["inbox", "workflows", "tasks", "schedules", "runs", "drive", "sessions"].contains(&id) {
+                    expected.push(Drawn::Mark);
+                }
             }
             // Pinned names a row's machine on the row, and the two share sections in the group.
             if state == "two machines" && !["pinned", "shares-hosting", "shares-joined"].contains(&id) {

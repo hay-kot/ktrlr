@@ -200,6 +200,21 @@ for (const sort of ["priority", "grouped"]) for (const named of [false, true]) t
   expect(rows().get("agent-t0")).toContain(named ? "Named tab" : "Alpha task");
 });
 
+test("the rows a small section keeps end at the third one: a group's label is none, a folded group's stands in for its rows", () => {
+  const program = { name: "Claude", key: "claude", agent: true };
+  const agent = (i: number, status: string) => ({ address: `t${i}`, pane: `p${i}`, tab: `tab${i}`, space: "s1", space_name: "Project", program, title: `Task ${i}`, status, seq: i });
+  const few = (statuses: string[], folded: string[] = []) => {
+    const list = statuses.map((status, i) => agent(i, status));
+    const r = render({ agents: () => list, terminals: () => list.map(a => ({ ...a, state: "live", labels: {} })), panes: () => list.map(a => ({ ...a, terminal: a.address })) }, "priority");
+    for (const id of folded) r.list.folded.add(id);
+    const rows = r.tree();
+    return rows.slice(0, r.list.few).map((n: any) => n.id);
+  };
+  expect(few(["blocked", "done"])).toEqual(["agent-section-status-blocked", "agent-t0", "agent-section-status-done", "agent-t1"]);
+  expect(few(["blocked", "done", "working", "working"])).toEqual(["agent-section-status-blocked", "agent-t0", "agent-section-status-working", "agent-t3", "agent-t2"]);
+  expect(few(["blocked", "done", "working", "done"], ["status-blocked"])).toEqual(["agent-section-status-blocked", "agent-section-status-working", "agent-t2", "agent-section-status-done", "agent-t3"]);
+});
+
 // A kept sub-agent: started by t1 (`hc run`), then given a pane (`terminal.keep`).
 function keptRender(sort: string, { rail = false, kept = [{ address: "t3", parent: "t1" }], paneless = [] as { address: string; parent: string }[], pinned = [] as string[], statuses = {} as Record<string, string>, others = [] as string[] } = {}) {
   const program = { name: "Claude", key: "claude", agent: true };

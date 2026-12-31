@@ -9,7 +9,13 @@ use crate::ui::tree::SESSIONS;
 pub(super) fn row_height(row: &Row, spaced: bool) -> f32 {
     match row.id {
         _ if is_label(&row.id) => section::label_height(spaced),
-        NodeId::Terminal { .. } => SESSIONS.leaf_height(),
+        // A pinned terminal with no session over it is a row of its own.
+        NodeId::Terminal { .. } if row.level > 0 => SESSIONS.leaf_height(),
         _ => SESSIONS.box_step(),
     }
+}
+
+/// The rows for `section::few_rows`.
+pub(super) fn sizes<'a>(rows: &'a [Row], spaced: &'a [bool]) -> impl Iterator<Item = (bool, f32)> + 'a {
+    rows.iter().zip(spaced).map(|(row, spaced)| (is_label(&row.id) && row.expanded != Some(false), row_height(row, *spaced)))
 }

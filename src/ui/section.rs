@@ -4,7 +4,7 @@
 
 use super::sidebar_icons::{ROW_BUTTON, ROW_ICON};
 use super::tokens;
-use super::tree::{ROW_HEIGHT, STEP};
+use super::tree::{ROW_HEIGHT, SESSIONS, STEP};
 use crate::settings::{color as c, z};
 use gpui::*;
 use serde_json::{Value, json};
@@ -24,6 +24,8 @@ pub const LEAF: f32 = 28.0;
 pub const LABEL: f32 = 26.0;
 /// The space above a label that follows rows, in place of `ROW_GAP` (Hayden, t-5wkczafk).
 pub const LABEL_GAP: f32 = 14.0;
+/// How many rows a list that scrolls keeps in view at its smallest. A shorter list shows whole.
+pub const FEW_ROWS: usize = 3;
 /// Where a row's hover buttons end, so the last one's icon stops at `EDGE`.
 pub const BUTTONS_END: f32 = EDGE - (ROW_BUTTON - ROW_ICON) / 2.0;
 
@@ -38,6 +40,23 @@ pub enum Label {
 /// The box of a label. `spaced`: it follows rows, so it stands apart from them.
 pub fn label_row<E: Styled>(el: E, spaced: bool) -> E {
     el.relative().flex().flex_none().items_center().gap(z(PART_GAP)).h(z(LABEL)).mt(z(if spaced { LABEL_GAP } else { ROW_GAP })).px(z(EDGE)).text_size(z(tokens::text::DETAIL))
+}
+
+/// How far down the third row (`FEW_ROWS`) of a list ends, or the whole of a shorter one. Each row says whether it is a label,
+/// which takes room and is no row, and how far it advances the list. A folded label counts as a row: it stands for the ones it hides.
+pub fn few_rows(rows: impl IntoIterator<Item = (bool, f32)>) -> f32 {
+    let mut left = FEW_ROWS;
+    let rows = rows.into_iter().take_while(|(label, _)| {
+        let shown = left > 0;
+        left -= usize::from(shown && !label);
+        shown
+    });
+    rows.map(|(_, height)| height).sum()
+}
+
+/// The rows of a flat list for `few_rows`, from whether each is a label.
+pub fn flat_rows(labels: impl IntoIterator<Item = bool>) -> impl Iterator<Item = (bool, f32)> {
+    labels.into_iter().enumerate().map(|(at, label)| (label, if label { label_height(at > 0) } else { SESSIONS.box_step() }))
 }
 
 /// How far a label advances its list.
@@ -67,7 +86,7 @@ pub fn marks(marks: impl IntoIterator<Item = AnyElement>) -> Div {
 pub fn spec() -> Value {
     json!({
         "edge": EDGE, "row": ROW, "step": STEP, "rowHeight": ROW_HEIGHT, "rowGap": ROW_GAP, "partGap": PART_GAP, "leaf": LEAF, "label": LABEL, "labelGap": LABEL_GAP,
-        "buttonsEnd": BUTTONS_END, "rowsEnd": tokens::size::SECTION_ROWS_END, "hintEnd": tokens::size::SECTION_HINT_END, "countSlot": tokens::size::SECTION_COUNT_SLOT,
+        "buttonsEnd": BUTTONS_END, "fewRows": FEW_ROWS, "rowsEnd": tokens::size::SECTION_ROWS_END, "hintEnd": tokens::size::SECTION_HINT_END, "countSlot": tokens::size::SECTION_COUNT_SLOT,
     })
 }
 

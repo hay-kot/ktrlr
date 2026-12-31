@@ -2194,10 +2194,17 @@ impl AppWindow {
         }
     }
 
-    fn set_section_height(&mut self, copy: u64, height: f32, cx: &mut Context<Self>) {
+    fn set_section_height(&mut self, copy: u64, height: f32, smallest: Option<f32>, cx: &mut Context<Self>) {
         let Some(slot) = self.copies.iter().find(|(_, c)| c.id == copy).map(|(slot, _)| slot.clone()) else { return };
-        let old = self.section_content.borrow_mut().insert(slot, height);
-        if old.is_none_or(|old| (old - height).abs() > 0.5) {
+        let mut content = self.section_content.borrow_mut();
+        let key = crate::ui::section_meter::smallest_key(&slot);
+        let old_smallest = match smallest {
+            Some(v) => content.insert(key, v),
+            None => content.remove(&key),
+        };
+        let old = content.insert(slot, height);
+        let moved = |old: Option<f32>, new: Option<f32>| old.zip(new).map_or(old != new, |(old, new)| (old - new).abs() > 0.5);
+        if moved(old, Some(height)) || moved(old_smallest, smallest) {
             cx.notify();
         }
     }
@@ -12873,7 +12880,7 @@ impl AppWindow {
             Request::SetWindowTitle(title) => window.set_window_title(&crate::build_info::window_title(title.as_deref())),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::SectionEmpty { copy, empty } => self.set_section_empty(copy, empty, window, cx),
-            Request::SectionHeight { copy, height } => self.set_section_height(copy, height, cx),
+            Request::SectionHeight { copy, height, smallest } => self.set_section_height(copy, height, smallest, cx),
             Request::Refresh => self.refresh_mods(cx),
             Request::Control { cmd, reply } => {
                 // A start of the person's is not what this call waits for.
