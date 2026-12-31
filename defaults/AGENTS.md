@@ -367,7 +367,8 @@ Properties any node can have:
   `collapsed` (folded to its 35 px header row; its size and `min` wait until it unfolds),
   `auto` (a sidebar section only: its height follows its rows, up to 40% of the sections column,
   then it scrolls inside; `size` waits while this is on, and a mod reports its rows with
-  `setSectionHeight`),
+  `setSectionHeight`; a section takes its smallest height from its rows, and from `min` only
+  when its mod reports no height),
   `hide_when_empty` (a block only: the whole block, header and body, goes away while its mod
   calls `setSectionEmpty(true)`, and the other blocks take its room; the mod keeps rendering
   while hidden, so it can report that it has something again).
@@ -2962,6 +2963,9 @@ when the feature is on again; only closing a tab removes it.
   header menu (`layout.auto {"id": "terminals"}`) makes a section as tall as its rows, up
   to 40% of the sidebar, then it scrolls. Drag the line under a section to give it a height
   of its own (that turns auto off); double-click the line to go back to the file's sizes.
+  Every section has the same smallest height, dragged or auto: a list of up to three rows shows
+  whole, a longer one keeps room for three rows and scrolls, and an empty one shows its line.
+  Only a sidebar too short for all of them goes below that, down to the headers.
   The last open section takes whatever is left, whatever its mode. On the Code page
   Pinned, Agents and Terminals are auto, Sessions fills and Chats starts folded. Each page
   keeps its own order, sizes, auto flags, folds and shown sections, as clicks.

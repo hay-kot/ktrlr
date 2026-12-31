@@ -142,3 +142,93 @@ fn sections_report(cx: &mut gpui::TestAppContext) {
     let silent: Vec<&str> = view.update(cx, |this, _| sections.iter().map(|(id, _)| *id).filter(|id| this.section_content_height(id).is_none()).collect());
     assert_eq!(silent, Vec::<&str>::new(), "these say no height, so auto height cannot follow their rows");
 }
+
+/// Drags the edge under section `id` up as far as it goes, and lets go.
+fn drag_smallest(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let section = section_bounds(view, cx, id);
+    let edge = point(section.center().x, section.bottom() + px(0.5));
+    cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
+    for up in [20.0, 60.0, 2000.0] {
+        cx.simulate_mouse_move(point(edge.x, edge.y - px(up)), MouseButton::Left, Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    cx.simulate_mouse_up(point(edge.x, edge.y - px(2000.0)), MouseButton::Left, Modifiers::none());
+    settle(cx);
+    view.update(cx, |this, _| assert!(!this.shown_chrome().find(id).unwrap().auto, "a drag chooses the height"));
+}
+
+#[test]
+fn a_section_dragged_to_its_smallest_cuts_no_row_and_leaves_no_gap() {
+    in_own_process("smallest_sections");
+}
+
+#[gpui::test]
+fn smallest_sections(cx: &mut gpui::TestAppContext) {
+    if !running_alone("smallest_sections") {
+        return;
+    }
+    let (view, cx) = sidebar(cx, &[("inbox", "inbox-panel", false), ("workflows", "workflows-panel", false), ("probe", "mod:probe", false), ("sessions", "sessions", false)], 1200.0);
+    let under = |cx: &mut gpui::VisualTestContext, id: &str, last: &'static str| {
+        let row = cx.debug_bounds(last).unwrap_or_else(|| panic!("{last} is not drawn"));
+        f32::from(section_bounds(&view, cx, id).bottom() - row.bottom())
+    };
+    let reports = |cx: &mut gpui::VisualTestContext, height: Option<f32>| {
+        view.update(cx, |this, cx| {
+            match height {
+                Some(height) => this.section_content.borrow_mut().insert("probe".into(), height),
+                None => this.section_content.borrow_mut().remove("probe"),
+            };
+            cx.notify();
+        });
+        settle(cx);
+    };
+    let tall = |cx: &mut gpui::VisualTestContext, id: &str| f32::from(section_bounds(&view, cx, id).size.height);
+
+    // One row: whole, with nothing but the list's own end under it.
+    show_inboxes(&view, cx, Ok(inboxes(1)));
+    show_workflows(&view, cx, Ok(workflows(1)));
+    reports(cx, Some(73.0));
+    for id in ["inbox", "workflows", "probe"] {
+        drag_smallest(&view, cx, id);
+    }
+    for (id, row) in [("inbox", "inbox-panel-row-local/in-0"), ("workflows", "workflows-panel-row-local/wf-0")] {
+        let space = under(cx, id, row);
+        assert!((space - 4.0).abs() <= 1.0, "{id} ends at its one row: {space}");
+    }
+    assert!((tall(cx, "probe") - 73.0).abs() <= 1.0, "a mod's section ends at the height it reports: {}", tall(cx, "probe"));
+
+    // A row added later still shows whole while the list is short.
+    show_inboxes(&view, cx, Ok(inboxes(2)));
+    show_workflows(&view, cx, Ok(workflows(2)));
+    for (id, row) in [("inbox", "inbox-panel-row-local/in-1"), ("workflows", "workflows-panel-row-local/wf-1")] {
+        let space = under(cx, id, row);
+        assert!((space - 4.0).abs() <= 1.0, "{id} grew with its second row: {space}");
+    }
+
+    // Many rows: the same few stay in view in every section.
+    show_inboxes(&view, cx, Ok(inboxes(12)));
+    show_workflows(&view, cx, Ok(workflows(12)));
+    reports(cx, Some(500.0));
+    for id in ["inbox", "workflows", "probe"] {
+        drag_smallest(&view, cx, id);
+    }
+    for (id, third) in [("inbox", "inbox-panel-row-local/in-2"), ("workflows", "workflows-panel-row-local/wf-1")] {
+        assert!(under(cx, id, third) >= 0.0, "{id} keeps a few whole rows in view");
+    }
+    let heights = ["inbox", "workflows", "probe"].map(|id| tall(cx, id));
+    assert!(heights.iter().all(|h| (h - heights[0]).abs() <= 1.0) && heights[0] < 200.0, "one smallest height for every long list: {heights:?}");
+
+    // Empty: the hint shows whole.
+    show_inboxes(&view, cx, Ok(inboxes(0)));
+    show_workflows(&view, cx, Ok(workflows(0)));
+    for (id, hint) in [("inbox", "inbox-panel-empty"), ("workflows", "workflows-panel-empty")] {
+        drag_smallest(&view, cx, id);
+        let space = under(cx, id, hint);
+        assert!((space - 8.0).abs() <= 1.0, "{id} ends at its hint: {space}");
+    }
+
+    reports(cx, None);
+    drag_smallest(&view, cx, "probe");
+    assert!((tall(cx, "probe") - 90.0).abs() <= 1.0, "a section that reports nothing keeps the layout's min: {}", tall(cx, "probe"));
+}

@@ -13867,7 +13867,7 @@ impl AppWindow {
                         self.section_heights(n, &shown, separators)
                     })
                     .flatten();
-                let flex_total: f32 = section_heights.iter().flatten().map(|h| if let section_size::Height::Flex(w) = h { *w } else { 0.0 }).sum::<f32>().max(f32::EPSILON);
+                let flex_total: f32 = section_heights.iter().flatten().map(|h| if let section_size::Height::Flex { weight, .. } = h { *weight } else { 0.0 }).sum::<f32>().max(f32::EPSILON);
                 for (i, child) in shown.iter().enumerate() {
                     if i > 0 {
                         el = el.child(self.separator(n, axis, gap, i - 1, rendered_dividers, cx));
@@ -13875,7 +13875,7 @@ impl AppWindow {
                     // No clipping here: a child's shadow may fall outside it (the child clips itself).
                     let mut slot = div().relative().flex().min_w_0().min_h_0();
                     slot = match &section_heights {
-                        Some(heights) => sized_section(slot, child, heights[i], flex_total),
+                        Some(heights) => sized_section(slot, heights[i], flex_total),
                         None => sized(slot, child, axis, total),
                     };
                     el = el.child(slot.child(self.render_node(child, focused, frame, scope, rendered_dividers, cx)));
@@ -14390,7 +14390,8 @@ impl AppWindow {
             return;
         }
         let mut new_a = (p - start).clamp(24.0, total - 24.0);
-        if let Some(min) = a.min {
+        let min = if container == session_tree::SECTIONS { Some(self.section_floor(a) / zoom) } else { a.min };
+        if let Some(min) = min {
             new_a = new_a.max(min);
         }
         if let Some(max) = a.max {
@@ -15576,19 +15577,15 @@ fn sized(slot: Div, n: &Node, axis: Axis, total_weight: f32) -> Div {
     slot
 }
 
-fn sized_section(mut slot: Div, n: &Node, height: section_size::Height, flex_total: f32) -> Div {
+fn sized_section(mut slot: Div, height: section_size::Height, flex_total: f32) -> Div {
     match height {
         section_size::Height::Fixed(v) => slot.flex_none().h(px(v)).w_full(),
-        section_size::Height::Flex(w) => {
+        section_size::Height::Flex { weight, min } => {
             let s = slot.style();
-            s.flex_grow = Some(w / flex_total);
+            s.flex_grow = Some(weight / flex_total);
             s.flex_shrink = Some(1.0);
             s.flex_basis = Some(relative(0.).into());
-            slot = slot.w_full();
-            if let Some(min) = n.min {
-                slot = slot.min_h(settings::z(min));
-            }
-            slot
+            slot.w_full().min_h(px(min))
         }
     }
 }

@@ -7,6 +7,7 @@
 #### Fixes
 
 - **Auto height** in a sidebar section's menu now works for Inbox, Workflows, Tasks, Schedules, Runs and Drive: the section is as tall as its rows and follows them when one is added, folded or filtered out. Before, it got a tall fixed height.
+- Every sidebar section now has the same smallest height when you drag its edge. A list of up to three rows shows whole, with no empty space under it, a longer one keeps room for three rows and scrolls, and an empty section keeps its line. Before, a section could stop with a gap under its rows or cut a row in half.
 
 ## [0.1.369] - 2026-12-31
 

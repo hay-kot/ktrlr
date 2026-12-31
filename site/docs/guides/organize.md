@@ -28,7 +28,7 @@ Click a section's header to fold it.
 
 - To show or hide a section, click **Sidebar sections** (the layers button), or right-click a header, and tick it.
 - To move one, drag its header, or pick **Move up** or **Move down** in its right-click menu.
-- To size one, drag the line under it. Double-click the line to reset.
+- To size one, drag the line under it. It stops at three rows, or at the whole list when that is shorter. Double-click the line to reset.
 - **Auto height** in the header's menu fits a section to its rows, up to 40% of the sidebar.
 
 Each page tab keeps its own order, sizes, folds and shown sections.
