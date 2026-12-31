@@ -91,7 +91,7 @@ pub fn failed_note(id: impl Into<ElementId>, error: SharedString, place: Place, 
                     .max_w_full()
                     .min_w(z(0.0)),
             )
-            .when_some(retry, |d, retry| d.child(div().pl(z(14.0)).pt(z(4.0)).child(retry)))
+            .when_some(retry, |d, retry| d.child(div().pl(z(super::section::EDGE)).pt(z(4.0)).child(retry)))
             .into_any_element(),
     }
 }

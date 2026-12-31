@@ -1532,7 +1532,7 @@ impl InboxView {
                 let machine = self.machine_name();
                 note(ui::empty_state(format!("No cards from {machine} yet"), Some("They show here when it can be reached.".into())), "inbox-unreached").into_any_element()
             }
-            Some(Row::NoMatch) => div().pl(z((CARD_INSET - 14.0).max(0.0))).child(ui::empty_hint("No card matches the search.")).debug_selector(|| "inbox-list-empty".into()).into_any_element(),
+            Some(Row::NoMatch) => div().child(ui::empty_hint("No card matches the search.").px(z(CARD_INSET))).debug_selector(|| "inbox-list-empty".into()).into_any_element(),
             Some(Row::Archived) => self.archived_group(cx).into_any_element(),
             None => div().into_any_element(),
         };
@@ -3176,6 +3176,27 @@ mod tests {
         assert_eq!([Sort::Newest.next(), Sort::Oldest.next(), Sort::Unread.next()], [Sort::Oldest, Sort::Unread, Sort::Newest]);
         assert_eq!(Sort::from_name("unread"), Some(Sort::Unread));
         assert_eq!(Sort::from_name("nope"), None);
+    }
+
+    #[gpui::test]
+    fn a_search_with_no_match_says_so_where_the_cards_start(cx: &mut gpui::TestAppContext) {
+        use super::CARD_INSET;
+        use crate::ui::section::{Drawn, probe};
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
+        view.update(visual, |v, cx| v.apply(read(vec![pr("a", 3, true, "octo")]), cx));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        act(&view, visual, "inbox.search", json!({"query": "nobody"})).unwrap();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        probe::take();
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let hint = probe::take().into_iter().find(|(d, _)| *d == Drawn::Hint).expect("the hint is drawn").1;
+        let list = visual.debug_bounds("inbox-list-empty").expect("a search that matches nothing says so");
+        let at = f32::from(hint.left() - list.left()) / crate::settings::zoom();
+        assert!((at - CARD_INSET).abs() < 0.6, "the hint starts at {at}, the cards at {CARD_INSET}");
     }
 
     #[gpui::test]
