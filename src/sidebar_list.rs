@@ -46,10 +46,19 @@ pub enum Line {
     Entry(Entry),
 }
 
-/// The rows of each machine under its `label`. A label tells rows of different machines apart, so none shows unless more than one
-/// machine has rows. A machine that does not answer and has none then shows only in the connection strip.
-pub fn under_machines<M, R>(groups: Vec<(M, Vec<R>)>, one_machine: bool, label: impl Fn(M) -> R) -> Vec<R> {
-    let labelled = !one_machine && groups.iter().filter(|(_, rows)| !rows.is_empty()).count() > 1;
+/// Whether a sidebar section labels its machines, given the ones that have rows. It does when there is more than one, or when the
+/// only one is not this computer, so another machine's rows are never taken for this computer's and "This computer" never stands
+/// alone. Under a one-machine scope the picker already says which machine every row is on.
+pub fn labels_machines<'a>(with_rows: impl IntoIterator<Item = &'a str>, one_machine: bool) -> bool {
+    let mut names = with_rows.into_iter();
+    let (first, second) = (names.next(), names.next());
+    !one_machine && (second.is_some() || first.is_some_and(|name| name != crate::daemon::LOCAL_MACHINE))
+}
+
+/// The rows of each machine under its `label`, when `labels_machines` says so. A machine that does not answer and has no rows then
+/// shows only in the connection strip.
+pub fn under_machines<M, R>(groups: Vec<(M, Vec<R>)>, one_machine: bool, name: impl Fn(&M) -> &str, label: impl Fn(M) -> R) -> Vec<R> {
+    let labelled = labels_machines(groups.iter().filter(|(_, rows)| !rows.is_empty()).map(|(machine, _)| name(machine)), one_machine);
     groups.into_iter().flat_map(|(machine, rows)| labelled.then(|| label(machine)).into_iter().chain(rows)).collect()
 }
 
@@ -64,7 +73,7 @@ pub fn lines(entries: Vec<Entry>) -> Vec<Line> {
     machines.sort_by_key(|m| m != crate::daemon::LOCAL_MACHINE);
     let of = |machine: &str| entries.iter().filter(|e| e.machine == machine).cloned().map(Line::Entry).collect();
     let groups = machines.into_iter().map(|m| (m.clone(), of(&m))).collect();
-    under_machines(groups, crate::machine_scope::one_machine(), Line::Machine)
+    under_machines(groups, crate::machine_scope::one_machine(), |m: &String| m.as_str(), Line::Machine)
 }
 
 /// Whether a task belongs in the Tasks section: one that is still to do. Done and cancelled tasks stay on the Tasks page.
@@ -304,7 +313,7 @@ mod tests {
     #[test]
     fn the_code_filter_narrows_tasks_by_tag_machine_repo_and_title() {
         assert_eq!(ids("tag:project/demo"), ["machine local", "t-wip", "t-old", "machine box", "box/t-far"]);
-        assert_eq!(ids("machine:box"), ["box/t-far"], "one machine's rows take no label");
+        assert_eq!(ids("machine:box"), ["machine box", "box/t-far"], "another machine's rows always say whose they are");
         assert_eq!(ids("repo:api"), ["t-old"], "repo: narrows tasks that name a repo and drops those without one");
         assert_eq!(ids("wire"), ["t-wip"]);
         assert_eq!(ids("kind:session"), Vec::<String>::new(), "another kind hides tasks");

@@ -5,7 +5,7 @@
 use super::{Note, Offline, Session, SessionTerminal, Workspace, rollup};
 use crate::daemon::{PinEntry, PinKind};
 use crate::ui::list_nav::{Edge, Nav, NavItem, NavKey, PAGE, step};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NodeId {
@@ -344,6 +344,12 @@ fn with_levels(mut rows: Vec<Row>) -> Vec<Row> {
     rows
 }
 
+/// `sidebar_list::labels_machines` for the machines of the sessions listed, each once (`None` is this computer).
+fn labels_machines<'a>(machines: impl IntoIterator<Item = &'a Option<String>>) -> bool {
+    let names = machines.into_iter().map(|m| m.as_deref().unwrap_or(crate::daemon::LOCAL_MACHINE));
+    crate::sidebar_list::labels_machines(names, crate::machine_scope::one_machine())
+}
+
 /// Whether each row is a label that gets extra room above it (Hayden's aligned columns, option 4 of
 /// `design-docs/sidebar-hierarchy-v3-2026-12-07.html`, t-5wkczafk): every one but the first of the list and a
 /// group right under its machine's label, where the room would only push it away from what it belongs to.
@@ -451,8 +457,8 @@ impl TreeState {
                 }
                 rows
             }
-            // One machine in scope: a machine group would hold everything, so group by repository.
-            Order::Machine if crate::machine_scope::one_machine() => self.repo_rows(sessions),
+            // A machine group that needs no label would hold everything, so group by repository.
+            Order::Machine if !labels_machines(sessions.iter().map(|s| &s.machine).collect::<BTreeSet<_>>()) => self.repo_rows(sessions),
             Order::Machine => {
                 let mut machines: BTreeMap<Option<String>, Vec<&Session>> = BTreeMap::new();
                 for s in sessions {
@@ -501,7 +507,7 @@ impl TreeState {
             groups.retain(|_, g| !g.chats.is_empty());
             !groups.is_empty()
         });
-        let by_machine = !crate::machine_scope::one_machine() && (machines.len() > 1 || machines.keys().any(Option::is_some));
+        let by_machine = labels_machines(machines.keys());
         let all_offline = |chats: &[&Session]| chats.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next());
         let mut rows = Vec::new();
         for (machine, groups) in machines {
@@ -591,9 +597,7 @@ impl TreeState {
             let repo = s.repo.as_ref().map(|r| (r.name.to_lowercase() + "\0" + &r.key, r.name.clone()));
             machines.entry(s.machine.clone()).or_default().entry(repo).or_default().push(s);
         }
-        // A machine heading shows as soon as any session is on another machine, so one box's rows are never mistaken for this
-        // computer's. Under a one-machine scope the picker already says which machine every row is on.
-        let by_machine = !crate::machine_scope::one_machine() && (machines.len() > 1 || machines.keys().any(Option::is_some));
+        let by_machine = labels_machines(machines.keys());
         let mut rows = Vec::new();
         for (machine, repos) in machines {
             let mut depth = 0;
@@ -1167,6 +1171,16 @@ mod tests {
         assert_eq!(TreeState::new(Order::Machine).rows(&sessions)[0].label, "app");
         crate::machine_scope::set(None);
         assert_eq!(TreeState::default().rows(&sessions)[0].label, "box");
+    }
+
+    /// `sidebar_list::labels_machines`: "This computer" never stands alone, whatever the order.
+    #[test]
+    fn a_machine_shows_beside_another_or_when_it_is_not_this_computer() {
+        let on = |machine: Option<&str>| [session("s-1", machine, Some("app"), vec![])];
+        for order in [Order::Repo, Order::Machine] {
+            assert_eq!(TreeState::new(order).rows(&on(None))[0].label, "app", "{order:?}");
+            assert_eq!(TreeState::new(order).rows(&on(Some("box")))[0].label, "box", "{order:?}");
+        }
     }
 
     #[test]

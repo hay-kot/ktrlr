@@ -294,7 +294,7 @@ impl DropTarget {
     }
 }
 
-/// The rows top to bottom: per machine its label (only when more than one machine has rows), then the inboxes with no
+/// The rows top to bottom: per machine its label (when `sidebar_list::labels_machines` says so), then the inboxes with no
 /// folder, then each folder with its inboxes and then its folders, the same way down to any depth, each in position order. A
 /// folder with one child shares that child's row (`Link`). A machine with rows that `machines` does not list still shows. A
 /// folder whose parent is not listed shows at the top.
@@ -330,7 +330,7 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
         Tree { folders, inboxes: mine, filtering: narrowing }.push_level(None, 0, &mut tree);
         groups.push(((name, unreachable), tree));
     }
-    under_machines(groups, filter.one_machine(), |(name, unreachable)| PanelRow::Machine { name: name.to_owned(), unreachable })
+    under_machines(groups, filter.one_machine(), |(name, _)| name, |(name, unreachable)| PanelRow::Machine { name: name.to_owned(), unreachable })
 }
 
 /// One machine's folders and the inboxes that pass the filter, laid out as a tree.
@@ -1410,7 +1410,7 @@ mod tests {
             "a folder's tag reaches its inboxes; Mine, Team and the empty folder drop, and the folder left with one inbox joins it"
         );
         assert_eq!(shown("tag:work kind:inbox"), ["machine local", "0 local/in-review as Pull requests / Review me", "machine box", "0 box/in-mine", "machine gone"]);
-        assert_eq!(shown("tag:work machine:box"), ["0 box/in-mine"]);
+        assert_eq!(shown("tag:work machine:box"), ["machine box", "0 box/in-mine"], "another machine's rows always say whose they are");
         assert!(shown("tag:nothing").is_empty(), "with no rows a machine label says nothing: the strip names the machine that does not answer");
         assert!(shown("kind:session").is_empty(), "a filter that leaves out the inbox kind hides every heading, problems too");
         assert_eq!(shown("review"), ["0 local/in-review as Pull requests / Review me"], "words match titles");

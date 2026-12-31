@@ -8,7 +8,7 @@
 
 - **Auto height** in a sidebar section's menu now works for Inbox, Workflows, Tasks, Schedules, Runs and Drive: the section is as tall as its rows and follows them when one is added, folded or filtered out. Before, it got a tall fixed height.
 - Every sidebar section now has the same smallest height when you drag its edge. A list of up to three rows shows whole, with no empty space under it, a longer one keeps room for three rows and scrolls, and an empty section keeps its line. Before, a section could stop with a gap under its rows or cut a row in half.
-- Workflows, Tasks, Schedules, Runs and Drive in the sidebar no longer show **This computer** over the rows when only one machine has any, as Inbox already did. A machine that does not answer shows in the strip at the bottom of its section.
+- Every section in the sidebar now names machines by one rule: when more than one machine has rows, or when the only one with rows is not this computer. So **This computer** no longer stands alone over Workflows, Tasks, Schedules, Runs, Drive or sessions grouped by machine, and Inbox names another machine when only that one has inboxes. A machine that does not answer shows in the strip at the bottom of its section.
 
 #### Improvements
 

@@ -150,7 +150,7 @@ pub enum PanelRow {
     Workflow(WorkflowEntry),
 }
 
-/// The rows top to bottom: per machine its label (only when more than one machine has rows, `under_machines`), then its workflows by
+/// The rows top to bottom: per machine its label (when `sidebar_list::labels_machines` says so), then its workflows by
 /// title. Beside others with rows, a machine that does not answer keeps its label, so the strip's reason has a place to point at. A
 /// machine that `machines` does not list still shows when it has rows. With a filter, only the workflows it matches show; an
 /// unreachable machine stays while its machine and the workflow kind pass, because hiding it would hide why a workflow is missing.
@@ -173,7 +173,7 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
         mine.sort_by_cached_key(|w| (w.title.to_lowercase(), w.id.clone()));
         groups.push(((name, unreachable), mine.into_iter().cloned().map(PanelRow::Workflow).collect()));
     }
-    under_machines(groups, filter.one_machine(), |(name, unreachable)| PanelRow::Machine { name: name.to_owned(), unreachable })
+    under_machines(groups, filter.one_machine(), |(name, _)| name, |(name, unreachable)| PanelRow::Machine { name: name.to_owned(), unreachable })
 }
 
 pub enum PanelEvent {
@@ -482,8 +482,8 @@ mod tests {
         let listing = Listing::from_reply(&reply());
         let shown = |q: &str| rows(&listing, &Filter::parse(q)).iter().map(at).collect::<Vec<_>>();
         assert_eq!(shown("tag:project/demo"), ["local/wf-triage"], "one machine with a match needs no label, and one that is down shows in the strip");
-        assert_eq!(shown("kind:workflow machine:box"), ["box/wf-nightly"]);
-        assert_eq!(shown("nightly"), ["box/wf-nightly"], "words match the title");
+        assert_eq!(shown("kind:workflow machine:box"), ["machine box", "box/wf-nightly"], "another machine's rows always say whose they are");
+        assert_eq!(shown("nightly"), ["machine box", "box/wf-nightly", "machine gone"], "words match the title");
         assert_eq!(shown("kind:inbox"), Vec::<String>::new(), "another kind hides every workflow");
         assert_eq!(shown("machine:gone"), Vec::<String>::new(), "only the strip speaks for a machine that is down");
         assert_eq!(rows(&listing, &Filter::default()).len(), 7, "an empty filter lists everything");
