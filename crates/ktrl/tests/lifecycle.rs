@@ -12,8 +12,7 @@ const KTRL: &str = env!("CARGO_BIN_EXE_ktrl");
 #[test]
 fn a_client_starts_the_daemon_and_a_stop_frees_its_socket_and_lock() {
     // Short: the socket path must fit sun_path, and macOS's own temp folder is long.
-    let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
-    let dir = tempfile::Builder::new().prefix("kl").tempdir_in(tmp).unwrap();
+    let dir = tempfile::Builder::new().prefix("kl").tempdir_in(test_support::scratch::root()).unwrap();
     // As the daemon resolves them from the client's KTRLR_* variables: the run folder sits in its own data home.
     let root = dir.path();
     let paths = Paths { config_home: root.join("config"), data_home: root.join("data"), run_dir: root.join("data/run"), socket: root.join("data/run/daemon.sock") };

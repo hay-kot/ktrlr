@@ -14,8 +14,7 @@ const KTRL: &str = env!("CARGO_BIN_EXE_ktrl");
 #[test]
 fn a_client_waits_while_another_daemon_holds_the_lock_and_starts_one_once_it_lets_go() {
     // Short: the socket path must fit sun_path, and macOS's own temp folder is long.
-    let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
-    let dir = tempfile::Builder::new().prefix("kr").tempdir_in(tmp).unwrap();
+    let dir = tempfile::Builder::new().prefix("kr").tempdir_in(test_support::scratch::root()).unwrap();
     let root = dir.path();
     let paths = Paths { config_home: root.join("config"), data_home: root.join("data"), run_dir: root.join("data/run"), socket: root.join("data/run/daemon.sock") };
     // SAFETY: the only test in this binary; the daemons it starts inherit these. An `hc` that does not exist keeps them off

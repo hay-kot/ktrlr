@@ -616,7 +616,7 @@ mod stop_tests {
     #[test]
     fn a_stop_ends_serve_while_a_stuck_call_holds_the_state() {
         // Not the system's temp folder: on macOS its path is too long for a socket.
-        let root = tempfile::Builder::new().prefix("kd-").tempdir_in(if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() }).unwrap();
+        let root = tempfile::Builder::new().prefix("kd-").tempdir_in(test_support::scratch::root()).unwrap();
         let daemon = Daemon::open_for_test(root.path());
         let socket = daemon.inner.options.paths.socket.clone();
         let listener = Listener::bind(&socket).unwrap();

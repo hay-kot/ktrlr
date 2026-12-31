@@ -5,6 +5,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
+use test_support::scratch;
 
 mod hostile;
 #[allow(unused_imports)]
@@ -45,7 +46,7 @@ const FAKE: &str = env!("CARGO_BIN_EXE_ktrl-test-fake");
 
 impl Scratch {
     pub fn new() -> Self {
-        let scratch = Scratch { dir: tempfile::Builder::new().prefix("ktrl-").tempdir_in(scratch_base()).unwrap() };
+        let scratch = Scratch { dir: tempfile::Builder::new().prefix("ktrl-").tempdir_in(scratch::root()).unwrap() };
         scratch.install_tool("hc");
         scratch.install_tool("ssh");
         scratch.install_tool("run-env");
@@ -370,14 +371,9 @@ impl Scratch {
     }
 }
 
-/// Short and under /tmp on Unix: the socket path must fit sun_path.
-fn scratch_base() -> std::path::PathBuf {
-    if cfg!(unix) { "/tmp".into() } else { std::env::temp_dir() }
-}
-
 /// A folder of its own for one test, removed when it drops.
 pub fn folder(prefix: &str) -> TempDir {
-    tempfile::Builder::new().prefix(prefix).tempdir_in(scratch_base()).unwrap()
+    tempfile::Builder::new().prefix(prefix).tempdir_in(scratch::root()).unwrap()
 }
 
 /// `path` with its links resolved, as the daemon reports it. Windows' `canonicalize` adds the `\\?\` prefix, which
@@ -392,7 +388,7 @@ pub fn canonical(path: &std::path::Path) -> std::path::PathBuf {
 
 /// An absolute path on this OS that does not exist.
 pub fn missing_path(name: &str) -> String {
-    scratch_base().join("ktrlr-no-such-folder").join(name).to_string_lossy().into_owned()
+    scratch::root().join("ktrlr-no-such-folder").join(name).to_string_lossy().into_owned()
 }
 
 /// The daemon.json that reaches machine `name` through `argv`. The production 5 s to connect is too short for a debug remote that
@@ -407,7 +403,7 @@ pub fn link_config(name: &str, argv: &[String], mut link: serde_json::Value) -> 
 
 /// An absolute folder that exists, for a record that only needs a path.
 pub fn any_folder() -> String {
-    scratch_base().to_string_lossy().into_owned()
+    scratch::root().to_string_lossy().into_owned()
 }
 
 /// A child process that runs for a minute unless killed, on any OS.

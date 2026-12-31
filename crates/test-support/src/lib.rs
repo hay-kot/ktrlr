@@ -7,6 +7,8 @@
 //! The deadline only matters when a test fails: tests share the machine with
 //! other builds, so it is long enough that load alone never trips it.
 
+pub mod scratch;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;

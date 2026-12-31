@@ -405,8 +405,7 @@ fn without_plugins_collections_the_daemon_makes_a_collection_with_a_personal_plu
 
 #[test]
 fn an_index_the_person_already_made_in_the_default_place_is_never_overwritten() {
-    let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
-    let dir = tempfile::Builder::new().prefix("kp").tempdir_in(tmp).unwrap();
+    let dir = tempfile::Builder::new().prefix("kp").tempdir_in(test_support::scratch::root()).unwrap();
     let personal = dir.path().join("config/plugins/personal");
     std::fs::create_dir_all(&personal).unwrap();
     std::fs::write(personal.join("ktrlr-plugins.yaml"), "schema: 1\nname: mine\n").unwrap();
@@ -533,8 +532,7 @@ fn migration(conn: &mut Conn) -> Value {
 /// daemon started. The migration waits for it, then runs once.
 #[test]
 fn a_late_index_with_a_default_takes_the_loose_pieces_and_gives_its_own_pieces_ids() {
-    let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
-    let elsewhere = tempfile::Builder::new().prefix("kr").tempdir_in(tmp).unwrap();
+    let elsewhere = tempfile::Builder::new().prefix("kr").tempdir_in(test_support::scratch::root()).unwrap();
     let root = elsewhere.path().join("Personal/workspaces");
     let h = Harness::start_with(Some(json!({"plugins": {"collections": []}, "agent_workspaces": {"root": root.to_str().unwrap()}})), |paths| {
         workspace_manifest(&root.join("ktrlr"));

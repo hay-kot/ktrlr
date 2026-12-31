@@ -30816,11 +30816,8 @@ fn a_test_leaves_no_process_behind_when_it_passes_fails_or_is_killed() {
         assert_eq!(test.wait().unwrap().success(), ends == "passes", "a test that {ends}");
         assert_eq!(leaves.with_extension("dropped").exists(), ends != "is killed", "a test that {ends}: its processes end when its harness drops");
         wait_until(&format!("the processes of a test that {ends} to end"), || !groups.iter().any(|id| common::processes::group_exists(*id)));
-        if ends == "is killed" {
-            // Nothing dropped the home of a test that was killed.
-            let home = Path::new(left["home"].as_str().unwrap());
-            wait_until("its home to go", || std::fs::remove_dir_all(home).is_ok() || !home.exists());
-        }
+        let scratch = Path::new(left["home"].as_str().unwrap()).parent().unwrap();
+        wait_until(&format!("the folder of a test that {ends} to go"), || !scratch.exists());
     }
 }
 

@@ -1,11 +1,12 @@
 //! Ends the processes a test's daemon started, with the test. Each process that leads a group of its own is noted when it starts
 //! (`spawn::on_start`). A [`Home`](super::Home) that drops kills the groups that name its folder. A test process that is killed drops nothing,
-//! so a shell outside its group, the reaper, waits for the end of a pipe from it and then kills the groups that are left.
+//! so the reaper of `test_support::scratch` kills the groups that are left.
 
-use std::io::Write;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::Command;
 use std::sync::{Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
+
+use test_support::scratch::tell_reaper;
 
 struct Group {
     id: libc::pid_t,
@@ -18,7 +19,6 @@ struct Started {
     homes: Vec<String>,
     /// Homes that are gone: a daemon thread can still start a process for one.
     ended: Vec<String>,
-    reaper: ChildStdin,
 }
 
 static STARTED: Mutex<Option<Started>> = Mutex::new(None);
@@ -26,17 +26,6 @@ static STARTED: Mutex<Option<Started>> = Mutex::new(None);
 /// How long a killed group gets to go. It takes milliseconds: the limit only keeps a test from hanging in its drop.
 const GONE_WITHIN: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_millis(100);
-
-const REAPER: &str = r#"trap '' HUP INT TERM
-groups=' '
-while read -r op id; do
-  case $op in
-    started) groups="$groups$id " ;;
-    gone) groups="${groups%% $id *} ${groups#* $id }" ;;
-  esac
-done
-for id in $groups; do kill -KILL "-$id" 2>/dev/null; done
-"#;
 
 fn started() -> MutexGuard<'static, Option<Started>> {
     STARTED.lock().unwrap_or_else(|e| e.into_inner())
@@ -50,10 +39,7 @@ pub fn watch(name: &str) {
 }
 
 fn install() {
-    use std::os::unix::process::CommandExt;
-    let mut reaper = spawn::spawn(Command::new("/bin/sh").args(["-c", REAPER]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0)).expect("the reaper");
-    let stdin = reaper.stdin.take().unwrap();
-    *started() = Some(Started { running: Vec::new(), homes: Vec::new(), ended: Vec::new(), reaper: stdin });
+    *started() = Some(Started { running: Vec::new(), homes: Vec::new(), ended: Vec::new() });
     spawn::on_start(note);
     std::thread::spawn(|| {
         loop {
@@ -84,7 +70,7 @@ fn note(command: &Command, pid: u32) {
     }
     let home = of(&started.homes);
     started.running.push(Group { id, home });
-    started.tell("started", id);
+    tell_reaper("started", id);
 }
 
 /// Kills every group that was started for the home folder `name`, now and later, and waits until they are gone.
@@ -114,11 +100,7 @@ impl Started {
     fn forget_gone(&mut self) {
         let (running, gone) = std::mem::take(&mut self.running).into_iter().partition(|group| group_exists(group.id));
         self.running = running;
-        gone.iter().for_each(|group: &Group| self.tell("gone", group.id));
-    }
-
-    fn tell(&mut self, op: &str, id: libc::pid_t) {
-        let _ = writeln!(self.reaper, "{op} {id}");
+        gone.iter().for_each(|group: &Group| tell_reaper("gone", group.id));
     }
 }
 

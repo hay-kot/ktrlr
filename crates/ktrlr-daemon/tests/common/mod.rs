@@ -20,7 +20,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A test daemon's home folder. When it drops, also in a panic, the processes started for it end first and then the folder goes: a
 /// process that still writes there can put a file back, and an agent's host polls for as long as its folder stays. On Windows only the
-/// folder goes.
+/// folder goes. A daemon's threads can write after that, and `test_support::scratch` removes what they put back.
 pub struct Home(tempfile::TempDir);
 
 impl Home {
@@ -43,8 +43,7 @@ impl Drop for Home {
 
 /// A home whose socket path stays under `sun_path`'s limit: macOS' own temp folder is too long for it, Windows' is short enough.
 pub fn socket_tempdir(prefix: &str) -> Home {
-    let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
-    let home = Home(tempfile::Builder::new().prefix(prefix).tempdir_in(tmp).unwrap());
+    let home = Home(tempfile::Builder::new().prefix(prefix).tempdir_in(test_support::scratch::root()).unwrap());
     #[cfg(unix)]
     processes::watch(&home.name());
     home
