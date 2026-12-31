@@ -803,7 +803,8 @@ export function placement(): {
  *  primary_foreground (a row's one filled action), secondary and secondary_foreground (its other
  *  buttons), field_border (the edge of a field or an outlined button at rest), code and code_foreground (Markdown code blocks), label (a section heading), focus
  *  (the ring of the field or control with the keyboard), row_selected (the fill of a selected row, a
- *  tint of focus) and row_cursor (the fainter fill of the row the keys act on), info (a plain notice, from ansi4),
+ *  tint of focus) and row_cursor (the fainter fill of the row the keys act on), row_step_solid, row_selected_solid and row_cursor_solid (the
+ *  same fills opaque on a sidebar section, behind the buttons over a row's title), info (a plain notice, from ansi4),
  *  danger (errors and destructive actions, from ansi1), scrim (dims the page under a dialog) and
  *  shadow (a popover's drop shadow), tab_selected and tab_hover (a page or pane tab, selected or
  *  under the pointer), pane_bar (the bars around a terminal: a session's tabs, a pane's header, the status line). Use the role, not a base color, so mods and views match.
@@ -857,12 +858,13 @@ export function shell(): {
    *  hint start at `edge`, and the marks at a row's right end stop at `edge` from the other side. A first-level row starts
    *  at `row` and each level below one `step` further in, with `partGap` between an icon and its name. A row is `rowHeight`
    *  with `rowGap` above it, and a leaf on a connector is `leaf` with none. A machine's or group's label is a `label` tall
-   *  row with `labelGap` above it, or `rowGap` when it is the first. `buttonsEnd` is where a row's hover buttons end,
+   *  row with `labelGap` above it, or `rowGap` when it is the first. `buttonsEnd` is where a row's hover buttons end
+   *  and `buttonsFade` how far the title fades out before them, on a backing in `row_step_solid` or `row_selected_solid`,
    *  `fewRows` how many rows a long list keeps in view at its smallest,
    *  `rowsEnd` and `hintEnd` the room under the last row and under the hint, `countSlot` the width of a header's count. */
   section: {
     edge: number; row: number; step: number; rowHeight: number; rowGap: number; partGap: number; leaf: number; label: number; labelGap: number;
-    buttonsEnd: number; fewRows: number; rowsEnd: number; hintEnd: number; countSlot: number;
+    buttonsEnd: number; buttonsFade: number; fewRows: number; rowsEnd: number; hintEnd: number; countSlot: number;
   };
   icon: { row: number; rowButton: number; header: number; headerButton: number; chevron: number };
   /** Durations in ms: `micro` for hover and focus, `short` for a state change, `spin` for one turn of
