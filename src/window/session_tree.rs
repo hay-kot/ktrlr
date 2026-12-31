@@ -16,6 +16,7 @@ use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, SessionTe
 use crate::settings::{self, z};
 use crate::status::AgentStatus;
 use crate::ui::list_nav::{NavKey, nav_key};
+use crate::ui::section_meter::SectionPart;
 use crate::ui::tokens;
 use crate::ui::tree;
 use crate::ui::{self, Button, ButtonKind, Icon, Tip, hover_only, icon, sidebar_icons};
@@ -526,6 +527,7 @@ impl AppWindow {
             if chats { (Place::Chats, &self.chats_focus, self.chats_keys, &self.chats_scroll) } else { (Place::Tree, &self.session_tree_focus, self.session_tree_keys, &self.sessions_scroll) };
         let cursor = (keys && self.session_tree_by_keyboard.shows()).then(|| tree.cursor_at(&rows)).flatten();
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
+        let meter = self.section_meter(block, cx);
         let body = if narrow {
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(sessions.iter().map(|s| self.session_mark(s, cx)))
         } else {
@@ -558,8 +560,8 @@ impl AppWindow {
                     cx.notify();
                 }),
             )
-            .child(self.measured(
-                format!("{block}#head"),
+            .child(meter.measure(
+                SectionPart::Head,
                 div().flex().flex_col().when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), if chats { Section::Chats } else { Section::Sessions }, cx))).when(!narrow, |d| {
                     let empty = match (chats, self.code_filter().is_empty()) {
                         (true, true) => crate::sessions::CHATS_EMPTY,
@@ -570,7 +572,6 @@ impl AppWindow {
                     let load = if rows.is_empty() && !crate::daemon::with_sessions(|d| d.loaded) { ui::Load::Loading } else { ui::Load::Ready(rows.len()) };
                     d.children(ui::load_note("sessions-tree-note", &load, |n| *n == 0, empty, ui::Place::List))
                 }),
-                cx,
             ))
             .child(
                 div()
@@ -580,9 +581,14 @@ impl AppWindow {
                     .overflow_y_scroll()
                     .track_scroll(scroll)
                     .pb(z(section_size::rows_end(!rows.is_empty())))
-                    .child(self.measured(format!("{block}#rows"), body, cx)),
+                    .child(meter.measure(SectionPart::Rows, body)),
             )
-            .when(!narrow, |d| d.children(ui::connection_strip::strip(if chats { "chats-tree-strip" } else { "sessions-tree-strip" }, crate::machine_scope::unreachable_line().into_iter().collect())))
+            .child(meter.measure(
+                SectionPart::Foot,
+                div().when(!narrow, |d| {
+                    d.children(ui::connection_strip::strip(if chats { "chats-tree-strip" } else { "sessions-tree-strip" }, crate::machine_scope::unreachable_line().into_iter().collect()))
+                }),
+            ))
             .into_any_element()
     }
 
@@ -660,6 +666,7 @@ impl AppWindow {
         let (pins, sessions, rows) = snapshot.unwrap_or_default();
         let cursor = (self.pinned_keys && self.session_tree_by_keyboard.shows()).then(|| self.pinned_tree.cursor_at(&rows)).flatten();
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
+        let meter = self.section_meter(block, cx);
         let body = if narrow {
             let marks = pins.iter().filter(|p| p.kind == PinKind::Session).filter_map(|p| sessions.iter().find(|s| s.id == p.app_id()));
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(marks.map(|s| self.session_mark(s, cx)))
@@ -695,17 +702,16 @@ impl AppWindow {
                 }),
             )
             .child(
-                self.measured(
-                    format!("{block}#head"),
+                meter.measure(
+                    SectionPart::Head,
                     div()
                         .flex()
                         .flex_col()
                         .when(!narrow, |d| d.child(self.tree_heading(block, pins.len(), Section::Pinned, cx)))
                         .when(!narrow, |d| d.children(ui::load_note("pinned-note", &load, |n| *n == 0, PINNED_EMPTY, ui::Place::List))),
-                    cx,
                 ),
             )
-            .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(section_size::rows_end(!pins.is_empty()))).child(self.measured(format!("{block}#rows"), body, cx)))
+            .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(section_size::rows_end(!pins.is_empty()))).child(meter.measure(SectionPart::Rows, body)))
             .into_any_element()
     }
 
@@ -717,7 +723,10 @@ impl AppWindow {
         let filter = self.code_filter();
         panel.update(cx, |p, cx| p.set_filter(filter, cx));
         let unread = panel.read(cx).total_unread() as usize;
-        div().size_full().flex().flex_col().min_h_0().child(self.tree_heading(block, unread, Section::Inbox, cx)).child(div().flex_1().min_h_0().child(panel.clone())).into_any_element()
+        let meter = self.section_meter(block, cx);
+        panel.update(cx, |p, _| p.set_meter(meter.clone()));
+        let heading = meter.measure(SectionPart::Head, self.tree_heading(block, unread, Section::Inbox, cx));
+        div().size_full().flex().flex_col().min_h_0().child(heading).child(div().flex_1().min_h_0().child(panel.clone())).into_any_element()
     }
 
     /// The Workflows section: the heading every section has, then the panel's rows.
@@ -727,7 +736,10 @@ impl AppWindow {
         let filter = self.code_filter();
         panel.update(cx, |p, cx| p.set_filter(filter, cx));
         let count = panel.read(cx).count();
-        div().size_full().flex().flex_col().min_h_0().child(self.tree_heading(block, count, Section::Workflows, cx)).child(div().flex_1().min_h_0().child(panel.clone())).into_any_element()
+        let meter = self.section_meter(block, cx);
+        panel.update(cx, |p, _| p.set_meter(meter.clone()));
+        let heading = meter.measure(SectionPart::Head, self.tree_heading(block, count, Section::Workflows, cx));
+        div().size_full().flex().flex_col().min_h_0().child(heading).child(div().flex_1().min_h_0().child(panel.clone())).into_any_element()
     }
 
     /// The Tasks section: the tasks still to do that the tab's filter lets through, under their machines.
@@ -777,6 +789,7 @@ impl AppWindow {
         use crate::sidebar_list::{Line, lines};
         let count = entries.len();
         let prefix = kind.listed_prefix();
+        let meter = self.section_meter(block, cx);
         // Tasks of a machine that does not answer come from the hub's copy: the strip says so, under the list.
         let strip = crate::daemon::with_machines(|m| {
             let mut seen: Vec<&str> = entries.iter().map(|e| e.machine.as_str()).filter(|n| *n != crate::daemon::LOCAL_MACHINE).collect();
@@ -807,7 +820,10 @@ impl AppWindow {
             .flex()
             .flex_col()
             .min_h_0()
-            .child(self.tree_heading(block, count, kind, cx))
+            .child(meter.measure(
+                SectionPart::Head,
+                div().flex().flex_col().child(self.tree_heading(block, count, kind, cx)).when_some(empty, move |d, t| d.child(ui::empty_hint(t).debug_selector(move || format!("{prefix}-empty")))),
+            ))
             .child(
                 div()
                     .id(SharedString::from(format!("{prefix}-rows")))
@@ -816,9 +832,9 @@ impl AppWindow {
                     .overflow_y_scroll()
                     .pb(z(section_size::rows_end(empty.is_none())))
                     .children(rows)
-                    .when_some(empty, move |d, t| d.child(ui::empty_hint(t).debug_selector(move || format!("{prefix}-empty")))),
+                    .children(meter.rows_marks()),
             )
-            .children(ui::connection_strip::strip(kind.listed_strip(), strip))
+            .child(meter.measure(SectionPart::Foot, div().children(ui::connection_strip::strip(kind.listed_strip(), strip))))
             .into_any_element()
     }
 

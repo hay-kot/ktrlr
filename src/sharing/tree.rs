@@ -18,6 +18,7 @@ use crate::sharing::joined::JoinedState;
 use crate::sharing::state::Share;
 use crate::sharing::{Joined, JoinedView, Shares};
 use crate::ui::list_nav::{self, ByKeyboard, Edge, Nav, NavItem};
+use crate::ui::section_meter::{SectionMeter, SectionPart};
 use crate::ui::{self, Icon, connection_strip, sidebar_icons, tokens, tree};
 use crate::window::{GROUP_ROW, GROUP_SPACE, SESSION_LEAD};
 
@@ -285,6 +286,7 @@ pub struct ShareTree {
     cursor: Option<usize>,
     by_keyboard: ByKeyboard,
     scroll: ScrollHandle,
+    meter: SectionMeter,
     _watch: Task<()>,
 }
 
@@ -304,6 +306,11 @@ fn session_facts(session: &str) -> Option<SessionFacts> {
 }
 
 impl ShareTree {
+    /// The section the window draws this in, which takes the heights it reports.
+    pub fn set_meter(&mut self, meter: SectionMeter) {
+        self.meter = meter;
+    }
+
     pub fn new(side: Side, cx: &mut Context<Self>) -> Self {
         ShareTree {
             side,
@@ -314,6 +321,7 @@ impl ShareTree {
             cursor: None,
             by_keyboard: ByKeyboard::default(),
             scroll: ScrollHandle::new(),
+            meter: SectionMeter::default(),
             _watch: daemon::watch_view(cx, |_: &mut Self, cx| cx.notify()),
         }
     }
@@ -573,6 +581,7 @@ impl Render for ShareTree {
             .size_full()
             .flex()
             .flex_col()
+            .child(self.meter.measure(SectionPart::Note, div().children(hint.map(ui::empty_hint))))
             .child(
                 div()
                     .id(id)
@@ -583,9 +592,9 @@ impl Render for ShareTree {
                     .overflow_y_scroll()
                     .pb(z(if hint.is_some() { tokens::size::SECTION_HINT_END } else { tokens::size::SECTION_ROWS_END }))
                     .children(drawn)
-                    .children(hint.map(ui::empty_hint)),
+                    .children(self.meter.rows_marks()),
             )
-            .children(connection_strip::strip(strip, lines))
+            .child(self.meter.measure(SectionPart::Foot, div().children(connection_strip::strip(strip, lines))))
     }
 }
 

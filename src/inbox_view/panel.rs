@@ -14,6 +14,7 @@ use crate::run_view::text;
 use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::settings::{self, color as c, z};
 use crate::ui;
+use crate::ui::section_meter::{SectionMeter, SectionPart};
 
 const TAG: &[u8] = include_bytes!("../../assets/sessions/tag.svg");
 
@@ -595,6 +596,7 @@ pub struct InboxPanel {
     cursor: Option<usize>,
     by_keyboard: ui::list_nav::ByKeyboard,
     scroll: ScrollHandle,
+    meter: SectionMeter,
     /// The `(folder, collapsed)` pairs a toggle would send to the daemon, for tests: a window test has no daemon.
     #[cfg(test)]
     folds_sent: Vec<(String, bool)>,
@@ -653,6 +655,7 @@ impl InboxPanel {
             cursor: None,
             by_keyboard: ui::list_nav::ByKeyboard::default(),
             scroll: ScrollHandle::new(),
+            meter: SectionMeter::default(),
             #[cfg(test)]
             folds_sent: Vec::new(),
             #[cfg(test)]
@@ -901,6 +904,11 @@ impl InboxPanel {
 
     /// Makes a row draggable (ui-design "Drag"): it is lifted in hand, the row under the pointer draws the line where the drop lands (a 2 px
     /// `drag` border above or below it, a 1 px one around a folder it goes into), and a drop moves it.
+    /// The section the window draws this in, which takes the heights it reports.
+    pub fn set_meter(&mut self, meter: SectionMeter) {
+        self.meter = meter;
+    }
+
     fn draggable(&self, row: Stateful<Div>, shown: &PanelRow, cx: &mut Context<Self>) -> Stateful<Div> {
         let (Some((kind, id)), Some(target)) = (shown.held(), shown.drop_target()) else { return row };
         let machine = match kind {
@@ -1264,6 +1272,7 @@ impl Render for InboxPanel {
             .size_full()
             .flex()
             .flex_col()
+            .child(self.meter.measure(SectionPart::Note, div().when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "inbox-panel-empty".into())))))
             .child(
                 div()
                     .id("inbox-panel-rows")
@@ -1273,10 +1282,10 @@ impl Render for InboxPanel {
                     .overflow_y_scroll()
                     .pb(z(if empty.is_some() { tokens::size::SECTION_HINT_END } else { tokens::size::SECTION_ROWS_END }))
                     .when(stale, |d| d.opacity(tokens::fade::INACTIVE))
-                    .children(rows),
+                    .children(rows)
+                    .children(self.meter.rows_marks()),
             )
-            .when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "inbox-panel-empty".into())))
-            .children(ui::connection_strip::strip("inbox-panel-error", lines))
+            .child(self.meter.measure(SectionPart::Foot, div().children(ui::connection_strip::strip("inbox-panel-error", lines))))
     }
 }
 

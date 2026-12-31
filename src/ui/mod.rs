@@ -23,6 +23,7 @@ pub mod popover;
 pub mod query_field;
 pub mod row_window;
 pub mod running_light;
+pub mod section_meter;
 pub mod select;
 pub mod selection_button;
 pub mod setting;

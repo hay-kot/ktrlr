@@ -6,6 +6,7 @@
 //! Row heights come from the views themselves (`AppWindow::section_content`): a view reports how
 //! tall its rows are on their own, so the answer never depends on the box it sits in.
 use super::*;
+use crate::ui::section_meter::{SectionMeter, SectionPart};
 
 /// The most an auto section grows to, as a share of the sections column.
 pub(super) const AUTO_CAP: f32 = 0.4;
@@ -54,7 +55,7 @@ pub(super) fn heights(column: f32, header: f32, sections: &[Section]) -> Vec<Hei
         .map(|(i, s)| match s.size {
             _ if s.collapsed => Height::Fixed(header),
             _ if Some(i) == filler => Height::Flex(weight(s.size)),
-            _ if s.auto => s.content.map_or(Height::Flex(weight(s.size)), |c| Height::Fixed(c.clamp(header, cap))),
+            _ if s.auto => Height::Fixed(s.content.map_or(s.min.max(header), |c| c.clamp(header, cap))),
             Some(Span::Px { px }) => Height::Fixed(px.max(s.min)),
             size => Height::Flex(weight(size)),
         })
@@ -87,13 +88,14 @@ pub(super) fn heights(column: f32, header: f32, sections: &[Section]) -> Vec<Hei
 }
 
 impl AppWindow {
-    /// What a section's view reports about its rows: a mod gives the total (`setSectionHeight`),
-    /// a Rust view the part above its rows and the rows themselves.
+    /// What a section's view reports: a mod gives the total (`setSectionHeight`), a Rust view its parts (`SectionMeter`).
     pub(super) fn section_content_height(&self, block: &str) -> Option<f32> {
         let reported = self.section_content.borrow();
+        let part = |part: SectionPart| reported.get(&part.key(block)).copied();
         reported.get(block).copied().or_else(|| {
-            let (head, rows) = (reported.get(&format!("{block}#head"))?, reported.get(&format!("{block}#rows"))?);
-            Some(head + rows + f32::from(settings::z(rows_end(*rows > 0.0))))
+            let (head, rows) = (part(SectionPart::Head)?, part(SectionPart::Rows)?);
+            let end = f32::from(settings::z(rows_end(rows > 0.0)));
+            Some(head + part(SectionPart::Note).unwrap_or(0.0) + rows + end + part(SectionPart::Foot).unwrap_or(0.0))
         })
     }
 
@@ -119,26 +121,12 @@ impl AppWindow {
         Some(heights(height, zoomed(super::COLLAPSED), &sections))
     }
 
-    /// Records how tall something a section's view draws is, and draws again when it changed.
-    pub(super) fn measured(&self, key: String, el: impl IntoElement, cx: &mut Context<Self>) -> Div {
-        let (store, this) = (self.section_content.clone(), cx.entity().downgrade());
-        div().relative().flex_none().flex().flex_col().child(el).child(
-            canvas(
-                move |b, _, cx| {
-                    let height = f32::from(b.size.height);
-                    let changed = store.borrow_mut().insert(key, height).is_none_or(|old| (old - height).abs() > 0.5);
-                    if changed {
-                        let this = this.clone();
-                        cx.defer(move |cx| {
-                            let _ = this.update(cx, |_, cx| cx.notify());
-                        });
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full(),
-        )
+    /// Reports the parts of section `block`, and draws again when one changes its height.
+    pub(super) fn section_meter(&self, block: &str, cx: &mut Context<Self>) -> SectionMeter {
+        let this = cx.entity().downgrade();
+        SectionMeter::new(block, self.section_content.clone(), move |cx| {
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
     }
 }
 
@@ -197,9 +185,9 @@ mod tests {
     }
 
     #[test]
-    fn an_auto_section_without_a_measurement_yet_shares_like_a_weight() {
+    fn an_auto_section_without_a_measurement_yet_waits_at_its_min() {
         let unmeasured = Section { content: None, ..auto(0.) };
-        assert_eq!(heights(1000., 38., &[unmeasured, fill()])[0], Height::Flex(1.));
+        assert_eq!(heights(1000., 38., &[unmeasured, fill()])[0], Height::Fixed(90.), "a share of the column would jump back once it reports");
     }
 
     #[test]

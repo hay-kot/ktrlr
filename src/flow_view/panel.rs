@@ -13,6 +13,7 @@ use crate::new_session::machine_label;
 use crate::run_view::text;
 use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::settings::{color as c, z};
+use crate::ui::section_meter::{SectionMeter, SectionPart};
 use crate::ui::{self, time};
 
 /// The hover group of a row: its menu button shows while the row is hovered, and the error mark gives it the place.
@@ -196,6 +197,7 @@ pub struct WorkflowsPanel {
     selected: Option<String>,
     events_seen: u64,
     anchors: ui::Anchors,
+    meter: SectionMeter,
     _watch: Task<()>,
 }
 
@@ -206,9 +208,23 @@ impl WorkflowsPanel {
                 this.load(cx);
             }
         });
-        let panel = WorkflowsPanel { listing: None, filter: Filter::default(), error: None, selected: None, events_seen: daemon::inbox_changes(), anchors: ui::Anchors::default(), _watch: watch };
+        let panel = WorkflowsPanel {
+            listing: None,
+            filter: Filter::default(),
+            error: None,
+            selected: None,
+            events_seen: daemon::inbox_changes(),
+            anchors: ui::Anchors::default(),
+            meter: SectionMeter::default(),
+            _watch: watch,
+        };
         panel.load(cx);
         panel
+    }
+
+    /// The section the window draws this in, which takes the heights it reports.
+    pub fn set_meter(&mut self, meter: SectionMeter) {
+        self.meter = meter;
     }
 
     pub fn load(&self, cx: &mut Context<Self>) {
@@ -386,9 +402,19 @@ impl Render for WorkflowsPanel {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().id("workflows-panel-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).when(stale, |d| d.opacity(tokens::fade::INACTIVE)).children(rows))
-            .when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "workflows-panel-empty".into())))
-            .children(ui::connection_strip::strip("workflows-panel-error", lines))
+            .child(self.meter.measure(SectionPart::Note, div().when_some(empty, |d, t| d.child(ui::empty_hint(t).debug_selector(|| "workflows-panel-empty".into())))))
+            .child(
+                div()
+                    .id("workflows-panel-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pb(z(if empty.is_some() { tokens::size::SECTION_HINT_END } else { tokens::size::SECTION_ROWS_END }))
+                    .when(stale, |d| d.opacity(tokens::fade::INACTIVE))
+                    .children(rows)
+                    .children(self.meter.rows_marks()),
+            )
+            .child(self.meter.measure(SectionPart::Foot, div().children(ui::connection_strip::strip("workflows-panel-error", lines))))
     }
 }
 

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- **Auto height** in a sidebar section's menu now works for Inbox, Workflows, Tasks, Schedules, Runs and Drive: the section is as tall as its rows and follows them when one is added, folded or filtered out. Before, it got a tall fixed height.
+
 ## [0.1.369] - 2026-12-31
 
 ### Sessions

@@ -11,6 +11,7 @@ use crate::sharing::people::{self, PeopleEvent, PeopleView};
 use crate::sharing::tasks::{self, TasksPane};
 use crate::sharing::tree::{Part, ShareTree, Side, TreeEvent};
 use crate::sharing::{guest_view, layouts};
+use crate::ui::section_meter::SectionPart;
 use crate::ui::{self, Button, ButtonKind, Icon, Tip, sidebar_icons, tokens};
 
 pub(super) const PAGE: &str = "share";
@@ -189,7 +190,9 @@ impl AppWindow {
             )
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)));
-        div().size_full().flex().flex_col().min_h_0().child(heading).child(div().flex_1().min_h_0().child(tree)).into_any_element()
+        let meter = self.section_meter(block, cx);
+        tree.update(cx, |tree, _| tree.set_meter(meter.clone()));
+        div().size_full().flex().flex_col().min_h_0().child(meter.measure(SectionPart::Head, heading)).child(div().flex_1().min_h_0().child(tree)).into_any_element()
     }
 
     fn share_new_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
