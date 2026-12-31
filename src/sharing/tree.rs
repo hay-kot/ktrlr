@@ -18,9 +18,9 @@ use crate::sharing::joined::JoinedState;
 use crate::sharing::state::Share;
 use crate::sharing::{Joined, JoinedView, Shares};
 use crate::ui::list_nav::{self, ByKeyboard, Edge, Nav, NavItem};
+use crate::ui::section::{self, Drawn, drawn};
 use crate::ui::section_meter::{SectionMeter, SectionPart};
 use crate::ui::{self, Icon, connection_strip, sidebar_icons, tokens, tree};
-use crate::window::{GROUP_ROW, GROUP_SPACE, SESSION_LEAD};
 
 /// The view names of the two sections in the page's layout.
 pub const HOSTING_VIEW: &str = "shares-hosting";
@@ -417,7 +417,7 @@ impl ShareTree {
         let anchor = format!("share-tree-more-{share}-{}", part.map_or("share", Part::word));
         let (anchors, share) = (self.anchors.clone(), share.to_owned());
         ui::hover_only(
-            div().absolute().right(z(8.0)).top_0().bottom_0().flex().items_center().child(
+            div().absolute().right(z(section::BUTTONS_END)).top_0().bottom_0().flex().items_center().child(
                 sidebar_icons::row_button(SharedString::from(anchor.clone()), Icon::MoreVertical)
                     .child(self.anchors.track(anchor.clone()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -443,34 +443,16 @@ impl ShareTree {
     fn row(&self, at: usize, row: &Row, cursor: bool, cx: &mut Context<Self>) -> AnyElement {
         let sessions = tree::SESSIONS;
         match row {
-            Row::Group(name) => div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(z(GROUP_ROW))
-                .mt(z(if at == 0 { sessions.gap_above() } else { GROUP_SPACE }))
-                .pl(z(sessions.indent(0)))
-                .pr(z(sessions.right()))
-                .text_size(z(tokens::text::DETAIL))
-                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(c("muted")).child(name.clone()))
-                .into_any_element(),
+            Row::Group(name) => section::label(section::Label::Group, name.clone(), at > 0).into_any_element(),
             Row::Share { entry, open } => {
                 let selector = format!("share-tree-{}", entry.id);
                 let (id, menu, open) = (entry.id.clone(), entry.id.clone(), *open);
                 let selected = self.selected.as_ref().is_some_and(|(shown, part)| *shown == entry.id && (part.is_none() || !open));
-                let el = div()
+                let el = sessions
+                    .shape(drawn(div(), Drawn::Row(0)), 0)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .group(ROW)
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(z(tree::ROW_HEIGHT))
-                    .mt(z(sessions.gap_above()))
-                    .pl(z(sessions.indent(0) + SESSION_LEAD))
-                    .pr(z(sessions.right()))
-                    .gap(z(sessions.part_gap()))
                     .text_size(z(tokens::text::BODY))
                     .text_color(c("foreground"))
                     .cursor_pointer();
@@ -486,7 +468,7 @@ impl ShareTree {
                             cx.emit(TreeEvent::Menu { share: menu.clone(), part: None, anchor: None });
                         }),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(entry.name.clone()))
+                    .child(drawn(div().flex_1().min_w_0().truncate().child(entry.name.clone()), Drawn::Lead(0)))
                     .children(count)
                     .child(self.more_button(&entry.id, None, cx))
                     .into_any_element()
@@ -508,18 +490,11 @@ impl ShareTree {
                 let badge = format!("{selector}-count");
                 let waits = entry.waits_in(part);
                 let count = (waits > 0).then(|| ui::hidden_on_hover(ui::count_badge(waits).debug_selector(move || badge.clone()), ROW));
-                let el = div()
+                let el = sessions
+                    .leaf(drawn(div(), Drawn::Row(1)), 1)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .group(ROW)
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(z(sessions.leaf_height()))
-                    .pl(z(sessions.indent(0) + SESSION_LEAD))
-                    .pr(z(sessions.right()))
-                    .gap(z(sessions.part_gap()))
                     .text_size(z(tokens::text::BODY))
                     .text_color(c("foreground"))
                     .cursor_pointer();
@@ -534,8 +509,8 @@ impl ShareTree {
                         }),
                     )
                     .child(sessions.stem(*last))
-                    .child(div().w(z(tokens::size::TERMINAL_MARK_BOX)).flex_none().flex().items_center().justify_center().child(mark))
-                    .child(div().flex_1().min_w_0().truncate().child(part.label(&entry.agent)))
+                    .child(drawn(div().w(z(tokens::size::TERMINAL_MARK_BOX)).flex_none().flex().items_center().justify_center().child(mark), Drawn::Lead(1)))
+                    .child(drawn(div().flex_1().min_w_0().truncate().child(part.label(&entry.agent)), Drawn::Text(1)))
                     .children(count)
                     .child(self.more_button(&entry.id, Some(part), cx))
                     .into_any_element()

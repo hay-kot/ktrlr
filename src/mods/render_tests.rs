@@ -2852,7 +2852,7 @@ fn sidebar_terminal_rows_match_the_pinned_rows(cx: &mut TestAppContext) {
     assert!(!line("sidebar-terminals").contains(".px["), "the list is full bleed: {tree}");
     for id in ["plain-p1", "plain-p2"] {
         let row = line(id);
-        for want in [".h[Number(30.0)]", ".mt[Number(4.0)]", ".pl[Number(14.0)]", ".pr[Number(12.0)]"] {
+        for want in [".h[Number(30.0)]", ".mt[Number(4.0)]", ".pl[Number(26.0)]", ".pr[Number(16.0)]"] {
             assert!(row.contains(want), "{id} lacks {want}: {row}");
         }
         assert!(!row.contains(".rounded") && !row.contains(":tooltip"), "{id} is square with no tooltip: {row}");
@@ -2950,12 +2950,11 @@ fn sidebar_empty_hints_take_a_rows_place(cx: &mut TestAppContext) {
     };
     let line = |tree: &str, id: &str| tree.lines().find(|l| l.contains(&format!(":id[Str(\"{id}"))).map(str::to_owned).unwrap_or_else(|| panic!("{id} missing: {tree}"));
     let attr = |line: &str, name: &str| line.split(&format!(" .{name}[")).nth(1).and_then(|r| r.split(']').next()).map(str::to_owned);
-    let row = line(&tree(cx, "agents", false), "agent-");
+    let row = line(&tree(cx, "agents", false), "agent-t");
     for (part, id) in [("agents", "sidebar-agents-empty"), ("terminals", "sidebar-terminals-empty")] {
         let hint = line(&tree(cx, part, true), id);
-        for name in ["mt", "pl", "pr"] {
-            assert_eq!(attr(&hint, name), attr(&row, name), "{id} .{name} matches a row: {hint} / {row}");
-        }
+        assert_eq!(attr(&hint, "mt"), attr(&row, "mt"), "{id} sits as far down as a row: {hint} / {row}");
+        assert_eq!(attr(&hint, "px"), Some(format!("Number({:?})", crate::ui::section::EDGE)), "{id} starts under its section's title: {hint}");
         let px = |v: Option<String>| {
             v.and_then(|v| v.trim_start_matches("Number(").trim_end_matches(')').trim_matches(|c| c == '"' || c == 'p' || c == 'x' || c == ')').trim_start_matches("Str(\"").parse::<f32>().ok())
                 .unwrap_or_else(|| panic!("{hint}"))
@@ -2963,6 +2962,46 @@ fn sidebar_empty_hints_take_a_rows_place(cx: &mut TestAppContext) {
         assert_eq!(2.0 * px(attr(&hint, "py")) + px(attr(&hint, "line_height")), px(attr(&row, "h")), "{id}: one line of it is a row tall: {hint} / {row}");
         assert!(!hint.contains(" .flex"), "{id} wraps, so it is not a flex row: {hint}");
     }
+}
+
+/// t-0lrz0fvx: the mod's sections draw in the columns of the Rust ones (`every_section_draws_in_the_same_columns`), which
+/// measures positions; a mod's elements have none here, so this reads the insets they are given.
+#[gpui::test]
+fn the_sidebar_mods_sections_draw_in_the_shared_columns(cx: &mut TestAppContext) {
+    use crate::ui::section::{EDGE, LABEL, LABEL_GAP, LEAF, PART_GAP, ROW, ROW_GAP};
+    use crate::ui::tree::{ROW_HEIGHT, STEP};
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let program = json!({"key":"pi","name":"Pi","icon":null,"tint":true,"tile":"#334455","color":"#aabbcc","shell":false,"agent":true});
+    let agent = |address: &str, status: &str| json!({"address":address,"space":"s1","tab":address,"space_name":"alpha","title":address,"color":null,"status":status,"program":program,"identified":true,"report":{"activity":null,"question":null},"focused":false});
+    let helper = |address: &str, parent: Value| json!({"address":address,"name":address,"title":address,"argv":["pi"],"parent":parent,"labels":{},"state":"live","status":"blocked","report":{"app":"pi"},"program":program,"cwd":"/fixture/project"});
+    let mut agents = fixture(true, json!({"part":"agents"}), updates("current", "current"));
+    agents.insert("agents".into(), json!([agent("t1", "blocked"), agent("t2", "done")]));
+    agents.insert("terminals".into(), json!([helper("t1", Value::Null), helper("t2", Value::Null), helper("t3", json!("t1"))]));
+    // A focused helper opens its agent's helpers.
+    agents.insert("focused".into(), json!({"agent": "t3"}));
+    let mut terminals = fixture(true, json!({"part":"terminals"}), updates("current", "current"));
+    let pane = json!({"pane":"p1","terminal":"t-p1","tab":"tab-p1","title":"zsh","name":null,"display":"api","detail":null,"cwd":"/srv/api","program":{"key":"zsh","name":"zsh","icon":null,"tint":false,"shell":true,"agent":false},"focused":false,"zoomed":false});
+    terminals.insert("spaces".into(), json!([{"id":"terminals","index":1,"name":"~","folder":"","machine":null,"plain":true,"session":false,"branch":null,"active":true,"status":null,"tabs":[{"id":"tab-p1","index":1,"name":"shell","named":false,"active":true,"status":null,"panes":1,"zoomed":false}]}]));
+    terminals.insert("panes".into(), json!([pane]));
+    let agents = describe_with_values(cx, &staged, "mods/sidebar", agents, None).unwrap();
+    let terminals = describe_with_values(cx, &staged, "mods/sidebar", terminals, None).unwrap();
+    let check = |tree: &str, id: &str, want: &[(&str, f32)]| {
+        let line = tree.lines().find(|l| l.contains(&format!(":id[Str(\"{id}"))).unwrap_or_else(|| panic!("{id} missing: {tree}"));
+        for (name, value) in want {
+            assert!(line.contains(&format!(" .{name}[Number({value:?})]")), "{id} has no .{name} {value}: {line}");
+        }
+    };
+    let row = [("pl", ROW), ("pr", EDGE), ("h", ROW_HEIGHT), ("mt", ROW_GAP)];
+    check(&agents, "sidebar-agents-heading", &[("px", EDGE)]);
+    check(&agents, "agent-section-status-blocked", &[("px", EDGE), ("h", LABEL), ("mt", ROW_GAP)]);
+    check(&agents, "agent-section-status-done", &[("px", EDGE), ("h", LABEL), ("mt", LABEL_GAP)]);
+    check(&agents, "agent-t1", &row);
+    check(&agents, "helper-t1-t3", &[("pl", ROW), ("pr", EDGE), ("h", LEAF)]);
+    assert!(agents.contains(&format!(".w[Number({STEP:?})] .h[Number({LEAF:?})]")), "a helper hangs one step in from its agent: {agents}");
+    check(&terminals, "sidebar-terminals-heading", &[("px", EDGE)]);
+    check(&terminals, "plain-p1", &row);
+    check(&terminals, "plain-p1", &[("gap", PART_GAP)]);
 }
 
 /// t-whim4h90: the shown agent's row, and a shown helper's, keep the selection tint under the pointer.

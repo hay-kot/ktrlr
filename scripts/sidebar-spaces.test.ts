@@ -2,6 +2,7 @@ import { test, expect, spyOn } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { shellStub } from "./shell-stub";
 import { modFunction } from "./mod-function";
+import { rowsModule } from "./mod-rows";
 
 const source = (await readFile(new URL("../defaults/mods/sidebar/spaces.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
@@ -33,7 +34,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     layoutOptions: () => ({ space_marks: "letter" }),
     shell: () => shellStub(),
     div: () => element, svg: () => element, v_flex: () => element, h_flex: () => element,
-    GROUP_HEIGHT: 30, ROW_GAP: 4, ROW_INSET: 14, ROW_RIGHT: 12, quietSelection: (el: unknown) => el,
+    ...rowsModule(() => element),
     CHEVRON: 12, ROW_BUTTON: 22, ROW_ICON: 14,
     hc: async (args: string[]) => {
       calls.push(args);

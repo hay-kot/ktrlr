@@ -3384,7 +3384,9 @@ Rules:
   and radius of a page or pane tab, so a mod's bar lines up with the app's.
   `shell()` also has the app's scales (`text`, `radius`, `fade`, `tint`,
   `row`, `icon`, `motion`): name a step, e.g. `text_size(shell().text.body)`,
-  instead of a number. `shell().status` says how each status reads (agent,
+  instead of a number. `shell().section` has the columns of a sidebar section
+  (`edge`, `row`, `step`, `label` ...), so a mod's section lines up with the
+  ones around it. `shell().status` says how each status reads (agent,
   notification level, pull request, CI, changed file, run, machine link):
   its theme token, words and chip tone, e.g.
   `theme()[shell().status.agent.blocked.token]`, so a mod's status matches

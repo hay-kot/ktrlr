@@ -11,11 +11,12 @@ use super::section_size;
 use super::{AppWindow, Kind, Span, c};
 use crate::daemon::{PinEntry, PinKind};
 use crate::layout::RAIL;
-use crate::sessions::tree::{Action, GroupSlot, LooseTerminal, NodeId, Row, dropped_order, group_slots, spaced_groups};
+use crate::sessions::tree::{Action, GroupSlot, LooseTerminal, NodeId, Row, dropped_order, group_slots, is_label, spaced_groups};
 use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, SessionTerminal, TerminalFacts, Workspace};
 use crate::settings::{self, z};
 use crate::status::AgentStatus;
 use crate::ui::list_nav::{NavKey, nav_key};
+use crate::ui::section::{self, Drawn, drawn};
 use crate::ui::section_meter::SectionPart;
 use crate::ui::tokens;
 use crate::ui::tree;
@@ -40,13 +41,7 @@ pub(super) const DRIVE_SECTION_VIEW: &str = "drive-panel";
 /// The sidebar column whose titled children are its sections (sidebar's sections.js).
 pub(super) const SECTIONS: &str = "sidebar-lists";
 const BAND: &str = "sessions-band";
-/// Hayden's D1 (`design-docs/sidebar-hierarchy-v5-2026-12-07.html`, t-8bishrsw): a session's name sits this far in from
-/// its group's label, 24 px from the sidebar's edge. A terminal under a session moves right by as much, so its
-/// connector hangs from the session's name.
-pub(crate) const SESSION_LEAD: f32 = 10.0;
 const SESSION_SQUARE: f32 = 8.0;
-/// The gap between the parts of a terminal row; group and session rows take the tree's.
-const TERMINAL_GAP: f32 = 6.0;
 
 #[cfg(test)]
 thread_local! {
@@ -157,7 +152,7 @@ impl Render for PinDrag {
         let held = div().debug_selector(|| "sessions-drag".into()).flex().items_center();
         let held = match self.row.id {
             NodeId::Terminal { .. } => terminal_row_body(held, &self.row, label.into_any_element(), false),
-            _ => held.h(z(tree::ROW_HEIGHT)).px(z(tree::SESSIONS.indent(0))).child(label),
+            _ => held.h(z(tree::ROW_HEIGHT)).pl(z(tree::SESSIONS.indent(self.row.level))).pr(z(tree::SESSIONS.right())).child(label),
         };
         ui::lifted_row(held.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(tokens::text::BODY)))
     }
@@ -175,7 +170,7 @@ pub(super) struct SessionDrag {
 impl Render for SessionDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let label = div().flex_1().min_w_0().truncate().font_family(settings::get().font_family.clone()).child(self.row.label.clone());
-        let held = div().debug_selector(|| "sessions-drag".into()).flex().items_center().h(z(tree::ROW_HEIGHT)).px(z(tree::SESSIONS.indent(0))).child(label);
+        let held = div().debug_selector(|| "sessions-drag".into()).flex().items_center().h(z(tree::ROW_HEIGHT)).pl(z(tree::SESSIONS.indent(self.row.level))).pr(z(tree::SESSIONS.right())).child(label);
         ui::lifted_row(held.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(tokens::text::BODY)))
     }
 }
@@ -809,9 +804,10 @@ impl AppWindow {
         });
         let rows: Vec<AnyElement> = lines(entries)
             .into_iter()
-            .map(|line| match line {
+            .enumerate()
+            .map(|(at, line)| match line {
                 // The machine is a label over its rows, not a level of them (t-dalo9ohv).
-                Line::Machine(name) => div().flex_none().px(z(16.0)).pt(z(10.0)).pb(z(4.0)).child(ui::section_label(crate::new_session::machine_label(&name).to_owned())).into_any_element(),
+                Line::Machine(name) => section::label(section::Label::Machine, crate::new_session::machine_label(&name).to_owned(), at > 0).into_any_element(),
                 Line::Entry(entry) => self.listed_row(kind, prefix, entry, cx),
             })
             .collect();
@@ -850,7 +846,7 @@ impl AppWindow {
             .debug_selector(move || selector.clone())
             .group(GROUP)
             .cursor_pointer()
-            .hover(|s| s.bg(c("hover")))
+            .hover(|s| s.bg(c("row_step")))
             .when_some(entry.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone().into())).into()))
             .on_click(cx.listener(move |this, _, window, cx| match kind {
                 Section::Schedules => {
@@ -868,9 +864,9 @@ impl AppWindow {
                     this.open_listed_menu(kind, &menu, None, window, cx);
                 }),
             )
-            .child(hidden_on_hover_slot(crate::inbox_view::panel::tag_slot(&entry.tags), GROUP))
+            .child(ui::hidden_on_hover(section::marks(crate::inbox_view::panel::tag_mark(&entry.tags)), GROUP))
             .child(hover_only(
-                div().absolute().right(z(8.0)).top_0().bottom_0().flex().items_center().child(
+                div().absolute().right(z(section::BUTTONS_END)).top_0().bottom_0().flex().items_center().child(
                     sidebar_icons::row_button(SharedString::from(anchor.clone()), Icon::MoreVertical)
                         .child(self.tree_rows.track(anchor.clone()))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -906,12 +902,14 @@ impl AppWindow {
         let (kind, id) = key.split_once(':').map(|(k, i)| (k.to_owned(), i.to_owned())).unwrap_or_default();
         let tip = format!("This {kind} is not loaded. Its machine may be offline, or it may have ended.");
         let unpin_id = format!("pinned-unpin-{key}");
-        tree_shape(el, 0)
-            .pr(z(8.0))
+        tree::SESSIONS
+            .shape(el, 0)
+            // The button's own padding, so its word ends where the other rows' marks do.
+            .pr(z(section::EDGE - 6.0))
             .text_color(c("muted"))
             .opacity(tokens::fade::INACTIVE)
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
-            .child(div().min_w_0().truncate().child(row.label.clone()))
+            .child(drawn(div().min_w_0().truncate().child(row.label.clone()), Drawn::Lead(0)))
             .child(div().flex_1())
             .child(
                 div()
@@ -1138,6 +1136,7 @@ impl AppWindow {
             .w_full()
             .flex()
             .items_center()
+            .when(!is_label(&row.id), |d| drawn(d, Drawn::Row(row.level)))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1211,7 +1210,7 @@ impl AppWindow {
         };
         let actions = div()
             .absolute()
-            .right(z(8.0))
+            .right(z(section::BUTTONS_END))
             .top_0()
             .bottom_0()
             .my_auto()
@@ -1445,7 +1444,8 @@ impl AppWindow {
                 }))
                 .into_any_element();
         }
-        div()
+        let what = if matches!(row.id, NodeId::Terminal { .. }) { Drawn::Text(row.level) } else { Drawn::Lead(row.level) };
+        drawn(div(), what)
             .debug_selector(move || format!("sessions-label-{key}"))
             .min_w_0()
             .truncate()
@@ -1738,11 +1738,8 @@ impl AppWindow {
     }
 
     /// A machine or tag heading: a quiet label, with the count, what needs the person and a chevron only while it
-    /// is folded. Its box is a row's (`session_row`, sidebar/rows.js): square, full bleed, the same height and inset.
-    ///
-    /// A repo or workspace group is Hayden's D1 label (t-8bishrsw): the name as typed, in one muted tone, semibold, a
-    /// step under the session names, with no tile, colour or count, on a shorter row (`row_window::GROUP_ROW`), and room
-    /// above it (`spaced`) instead of a rule (Hayden: "I don't like the line dividers there").
+    /// is folded. It is a section's label (`ui::section::label_row`) with room above it (`spaced`) instead of a rule (Hayden:
+    /// "I don't like the line dividers there"). A workspace's "N ended" is a row, not a label.
     fn group_row(&self, el: Stateful<Div>, row: &Row, spaced: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let marked = matches!(row.id, NodeId::Repo { .. } | NodeId::Workspace(_));
         let open = row.expanded == Some(true);
@@ -1762,12 +1759,10 @@ impl AppWindow {
         let fold = row.id.is_ended_fold();
         let menu = (marked && self.has_menu(&row.id)).then(|| row.id.clone());
         let more = menu.as_ref().map(|node| (node.clone(), format!("more-{}", row.id.key())));
-        tree_shape(el.group(BAND), row.depth)
-            .flex_none()
-            .text_color(c("dim"))
+        let el = el.group(BAND);
+        let el = if fold { tree::SESSIONS.shape(el, row.level) } else { section::label_row(el, spaced) };
+        el.text_color(c("dim"))
             .text_size(z(tokens::text::DETAIL))
-            .when(marked, |d| d.h(z(row_window::GROUP_ROW)))
-            .when(spaced, |d| d.mt(z(row_window::GROUP_SPACE)))
             .hover(|s| s.bg(c("row_step")))
             .when_some(offline.clone(), |d, why| d.opacity(tokens::fade::INACTIVE).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .when_some(menu, |d, node| {
@@ -1780,21 +1775,28 @@ impl AppWindow {
                 )
             })
             .child(self.group_label(row, cx))
-            .when(!marked && !open && !fold, |d| d.child(div().flex_none().child(row.count.to_string())))
             .child(div().flex_1())
-            .when_some(new, |d, (key, command, input)| d.child(self.band_new(key, command, input, offline.clone(), cx)))
-            .when_some(more, |d, (node, anchor)| d.child(self.band_more(node, anchor, cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(z(2.0))
+                    .mr(z(section::BUTTONS_END - section::EDGE))
+                    .when_some(new, |d, (key, command, input)| d.child(self.band_new(key, command, input, offline.clone(), cx)))
+                    .when_some(more, |d, (node, anchor)| d.child(self.band_more(node, anchor, cx))),
+            )
             .when(!open, |d| d.children(status_icon(row.status)).child(glyph(SHUT, sidebar_icons::CHEVRON, c("dim"))))
     }
 
     /// A group's name. A workspace's name opens its editor and the rest of the row folds it.
     fn group_label(&self, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
         let key = row.id.key();
-        let label = div().debug_selector(move || format!("sessions-group-label-{key}")).min_w_0().truncate().font_weight(FontWeight::MEDIUM);
         let label = match &row.id {
-            NodeId::Repo { .. } | NodeId::Workspace(_) => label.font_weight(FontWeight::SEMIBOLD).text_color(c("muted")).child(row.label.clone()),
-            _ => label.child(row.label.clone()),
+            id if id.is_ended_fold() => drawn(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(row.label.clone()), Drawn::Lead(row.level)),
+            NodeId::Machine(_) => section::label_text(section::Label::Machine, row.label.clone()),
+            _ => section::label_text(section::Label::Group, row.label.clone()),
         };
+        let label = label.debug_selector(move || format!("sessions-group-label-{key}"));
         let NodeId::Workspace(id) = &row.id else { return label.into_any_element() };
         let node = row.id.clone();
         let key = format!("sessions-band-edit-{id}");
@@ -1849,7 +1851,7 @@ impl AppWindow {
             }))
     }
 
-    /// A session's name sits `SESSION_LEAD` in from its group's label, and its colour is a small square at the row's end,
+    /// A session's name leads its row, set in from its group's label (`ui::section`), and its colour is a small square at the row's end,
     /// after the zzz of a stopped one (Hayden's D1, t-8bishrsw).
     fn session_row(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded != Some(false);
@@ -1857,8 +1859,8 @@ impl AppWindow {
         let busy = row.note.as_ref().is_some_and(|n| !n.failed);
         let offline = row.offline.as_ref().map(Offline::reason);
         let dim = row.stopped || busy || offline.is_some();
-        tree_shape(el, row.depth.saturating_sub(1))
-            .pl(z(tree::SESSIONS.indent(row.depth.saturating_sub(1)) + SESSION_LEAD))
+        tree::SESSIONS
+            .shape(el, row.level)
             .text_color(if dim { c("muted") } else { c("foreground") })
             .map(|d| if row.active { ui::quiet_selection(d) } else { d.hover(|s| s.bg(c("row_step"))) })
             .when_some(offline.clone(), |d, why| d.tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
@@ -1921,8 +1923,12 @@ impl AppWindow {
             .when(row.stopped, |d| d.child(asleep_mark(row)))
             .when_some(row.color.clone(), |d, color| {
                 let key = row.id.key();
-                let square =
-                    div().debug_selector(move || format!("sessions-color-{key}")).flex_none().size(z(SESSION_SQUARE)).rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(tokens::fade::INACTIVE));
+                let square = drawn(div().debug_selector(move || format!("sessions-color-{key}")), Drawn::Mark)
+                    .flex_none()
+                    .size(z(SESSION_SQUARE))
+                    .rounded(z(2.0))
+                    .bg(c(&color))
+                    .when(dim, |d| d.opacity(tokens::fade::INACTIVE));
                 d.child(if closes { ui::hidden_on_hover(square, ROW) } else { square })
             })
     }
@@ -2215,29 +2221,14 @@ fn terminal_mark(icon: Option<&(String, bool)>) -> AnyElement {
 /// drag preview so the row in hand looks like the row.
 fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElement, closes: bool) -> E {
     let mark = terminal_mark(row.icon.as_ref());
-    // A pinned terminal stands alone: it has no session row to hang its connector from.
-    let (el, lead) = if row.depth > 0 {
+    // A pinned terminal stands alone: it has no session row to hang its connector from, so it is a row like a session's.
+    let el = if row.level > 0 {
         let key = row.id.key();
-        (el.child(tree::SESSIONS.stem(row.last).debug_selector(move || format!("sessions-stem-{key}"))), SESSION_LEAD)
+        tree::SESSIONS.leaf(el, row.level).child(tree::SESSIONS.stem(row.last).debug_selector(move || format!("sessions-stem-{key}")))
     } else {
-        (el, 0.0)
+        tree::SESSIONS.shape(el, 0)
     };
-    el.relative()
-        .h(z(tree::SESSIONS.leaf_height()))
-        .pl(z(tree::SESSIONS.indent(row.depth.saturating_sub(2)) + lead))
-        .pr(z(tree::SESSIONS.right()))
-        .gap(z(TERMINAL_GAP))
-        .child(mark)
-        .child(label)
-        .children(row.machine.clone().map(machine_label))
-        .children(trailing_status(row.status, closes))
-}
-
-/// The box a group, session or missing-pin row shares (`tree::SESSIONS`): `tree::ROW_HEIGHT` tall with the
-/// tree's gap above it, indented `depth` levels. It is built here rather than with `Tree::row` because the
-/// callers' rows are already a `Stateful` with their own parts.
-fn tree_shape<E: ParentElement + Styled>(el: E, depth: usize) -> E {
-    el.relative().mt(z(tree::SESSIONS.gap_above())).h(z(tree::ROW_HEIGHT)).pl(z(tree::SESSIONS.indent(depth))).pr(z(tree::SESSIONS.right())).gap(z(tree::SESSIONS.part_gap()))
+    el.child(drawn(div().flex_none().child(mark), Drawn::Lead(row.level))).child(label).children(row.machine.clone().map(machine_label)).children(trailing_status(row.status, closes))
 }
 
 /// An agent mid-turn: working, or waiting on the person inside its turn. Stopping it loses the turn.
@@ -2268,14 +2259,13 @@ fn asleep_mark(row: &Row) -> AnyElement {
 /// place while hovered instead of drawing over it.
 fn trailing_status(status: Option<&'static str>, closes: bool) -> Option<AnyElement> {
     let icon = status_icon(status)?;
-    Some(div().flex_none().flex().items_center().when(closes, |d| ui::hidden_on_hover(d, ROW)).child(icon).into_any_element())
+    Some(drawn(div().flex_none().flex().items_center(), Drawn::Mark).when(closes, |d| ui::hidden_on_hover(d, ROW)).child(icon).into_any_element())
 }
 
 fn status_icon(status: Option<&'static str>) -> Option<AnyElement> {
     Some(ui::status_mark(AgentStatus::parse(status?)?, sidebar_icons::ROW_ICON))
 }
 
-/// A row's trailing marks, which give their place to the menu button while the row is hovered.
 /// `drive.open`'s arguments for a tagged Drive item's id (`box/drive/<project>/<path>`): a document opens in its project, and a folder
 /// or the project folder opens the project.
 fn drive_open_args(id: &str) -> serde_json::Value {
@@ -2308,10 +2298,6 @@ fn drive_item_menu(id: &str) -> serde_json::Value {
 /// `<project>/<path>` at its project: `shared` and `personal` are one segment, `workspaces/<name>` and `<owner>/<repo>` two.
 fn split_drive_project(full: &str) -> (&str, &str) {
     crate::markdown::doc_links::split_project(full)
-}
-
-fn hidden_on_hover_slot(slot: impl IntoElement, group: &'static str) -> Div {
-    ui::hidden_on_hover(div().flex_none().flex().items_center().child(slot), group)
 }
 
 #[cfg(test)]

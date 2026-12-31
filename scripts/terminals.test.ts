@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { Element } from "./element-stub";
+import { rowsModule } from "./mod-rows";
 import { shellStub } from "./shell-stub";
 import { loadUi } from "./ktrlr-ui";
 import { modFunction } from "./mod-function";
@@ -48,10 +49,9 @@ async function list() {
   const opened: unknown[] = [];
   const element = () => new Element();
   const { Rename } = await loadUi({ div: element, InputState: FakeInput, Input: { new: element } });
-  const shape = new Function("div", "shell", `${await source("rows.js", "")}\nreturn { ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection };`)(element, () => shellStub());
   const icons = new Function("shell", `${await source("icons.js", "")}\nreturn { ROW_BUTTON, ROW_ICON };`)(() => shellStub());
   const values: Record<string, unknown> = {
-    ...shape,
+    ...rowsModule(element),
     ...icons,
     div: element, svg: element, h_flex: element, Rename, appIcon: () => null, mark: element, shell: () => shellStub(),
     spaces: () => world.spaces, panes: () => world.panes, run: (...args: unknown[]) => ran.push(args),
@@ -96,10 +96,10 @@ test("a click elsewhere saves, as in Hive, and the second click does not focus t
   expect(ran.at(-1)).toEqual(["pane.focus", { pane: "p1" }]);
 });
 
-test("the X keeps its place, shows on hover and the focused row, and closes the terminal", async () => {
+test("the X keeps its place, shows on hover only, and closes the terminal", async () => {
   const { ran, rows, row } = await list();
   const opacity = (pane: string) => row(pane).findById(`plain-close-${pane}`)!.calls.opacity[0];
-  expect([opacity("p1"), opacity("p4")]).toEqual([0, 1]);
+  expect([opacity("p1"), opacity("p4")]).toEqual([0, 0]);
   (row("p1").calls.on_hover[0] as Handler)(true, cx);
   expect(opacity("p1")).toBe(1);
   click(row("p1").findById("plain-close-p1")!);

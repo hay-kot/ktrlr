@@ -22,6 +22,7 @@ export function shellStub(extra: Record<string, unknown> = {}) {
     fade: { disabled: 0.45, inactive: 0.55, held: 0.6 },
     tint: { wash: 0.08, fill: 0.16, edge: 0.32 },
     row: { tree: 30, indent: 16, sectionHeader: 30, list: 30, listTall: 44, menu: 28 },
+    section: { edge: 16, row: 26, step: 16, rowHeight: 30, rowGap: 4, partGap: 8, leaf: 28, label: 26, labelGap: 14, buttonsEnd: 13, rowsEnd: 4, hintEnd: 8, countSlot: 20 },
     icon: { row: 14, rowButton: 22, header: 14, headerButton: 24, chevron: 12 },
     motion: { micro: 80, short: 160, spin: 900, flash: 1600 },
     setting: { rowMin: 52, padX: 16, padY: 12, gap: 12, textGap: 3, aboutLine: 17, radius: 10 },

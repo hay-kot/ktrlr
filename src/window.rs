@@ -28,8 +28,6 @@ mod session_tree;
 mod share_page;
 mod start;
 mod titlebar;
-pub(crate) use row_window::{GROUP_ROW, GROUP_SPACE};
-pub(crate) use session_tree::SESSION_LEAD;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
 use crate::layout_sync;
@@ -17331,7 +17329,7 @@ mod tests {
         assert!(!at_bottom.contains(&0) && at_bottom.len() < rows.len() / 3, "and the first is not: {at_bottom:?}");
     }
 
-    /// t-8bishrsw (Hayden's D1): a session's name sits `SESSION_LEAD` in from its group's label, its colour square at the
+    /// t-8bishrsw (Hayden's D1): a session's name sits in from its group's label (`ui::section::ROW`), its colour square at the
     /// row's end, and its terminals hang from its name, with or without a colour.
     #[test]
     fn a_sessions_terminals_hang_from_its_name_with_or_without_a_colour() {
@@ -17365,7 +17363,7 @@ mod tests {
         for (i, row) in rows.iter().enumerate() {
             let NodeId::Session(_) = row.id else { continue };
             let name = left(cx, format!("sessions-label-{}", row.id.key()));
-            let lead = super::session_tree::SESSION_LEAD * crate::settings::zoom();
+            let lead = (crate::ui::section::ROW - crate::ui::section::EDGE) * crate::settings::zoom();
             assert!((name - group_name - lead).abs() < 0.5, "{:?}: the session name ({name}) sits {lead} px in from the group label ({group_name})", row.id);
             if row.color.is_some() {
                 assert!(left(cx, format!("sessions-color-{}", row.id.key())) > name, "{:?}: the colour square sits right of the name", row.id);

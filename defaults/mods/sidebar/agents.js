@@ -2,7 +2,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents as allAgents, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, setSectionEmpty, window, layoutOptions, shell, tint } from "ktrlr";
 import { scopeOf } from "./menus.js";
-import { GROUP_HEIGHT, ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
+import { EDGE, LEAF, PART_GAP, ROW_GAP, ROW_HEIGHT, ROW_INSET, groupText, labelRow, quietSelection, stem, stemPast } from "./rows.js";
 import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -152,7 +152,7 @@ export class AgentList {
     const full = byPriority;
     const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
-    return h_flex().id(`agent-${a.address}`).h(30).mt(ROW_GAP).pl(ROW_INSET).pr(ROW_RIGHT).gap(7).flex_none().items_center()
+    return h_flex().id(`agent-${a.address}`).h(ROW_HEIGHT).mt(ROW_GAP).pl(ROW_INSET).pr(EDGE).gap(PART_GAP).flex_none().items_center()
       .when(a.focused, el => quietSelection(el, t))
       .when(!a.focused, el => el.hover(s => s.bg(t.row_step))).cursor_pointer()
       .on_hover((over, cx) => {
@@ -195,14 +195,12 @@ export class AgentList {
 
   subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
     const pic = appIcon(k.program, ROW_ICON, t);
-    return h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(ROW_INSET + 20).pr(ROW_RIGHT).flex_none().items_center()
+    return h_flex().id(`helper-${parent}-${k.address}`).h(LEAF).pl(ROW_INSET).pr(EDGE).flex_none().items_center()
       .when(k.address === shown, el => quietSelection(el, t))
       .when(k.address !== shown, el => el.hover(s => s.bg(t.row_step))).cursor_pointer()
       .on_click(() => run(listed.has(k.address) ? "nav.go" : "terminal.peek", { terminal: k.address }))
-      .children(lines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
-        .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))
-        .when(line === "└" || line === "├", el => el.border_b(1.5).rounded_bl(6))))
-      .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
+      .children(lines.map(line => line === "└" || line === "├" ? stem(t, line === "└") : stemPast(t, line === "│")))
+      .when(Boolean(pic), el => el.child(div().mr(PART_GAP).child(pic)))
       .child(div().flex_1().min_w(0).truncate().text_color(k.address === shown ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
       .child(mark(t, status, byPriority));
   }
@@ -259,13 +257,11 @@ export class AgentList {
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(item);
       else groups.push({ id, label: byPriority ? sections[section] : agent.space_name, members: [item], state: byPriority ? section : null });
     }
-    return groups.flatMap(({ id, label, members, state }) => {
+    return groups.flatMap(({ id, label, members, state }, at) => {
       const idle = state === "idle";
       const open = idle ? this.idleOpen : !this.folded.has(id);
       const top = members.reduce((top, { agent }) => urgency(agent.status) > urgency(top) ? agent.status : top, null);
-      const header = h_flex().id(`agent-section-${id}`).mt(ROW_GAP).h(GROUP_HEIGHT).pl(ROW_INSET).pr(ROW_RIGHT).gap(7).flex_none().items_center().text_size(TEXT.detail)
-        .text_color(idle ? t.muted : t[state] ?? t.dim).child(div().font_medium().truncate().child(label))
-        .when(byPriority || !open, el => el.child(div().text_color(t.dim).child(String(members.length))))
+      const header = labelRow(t, `agent-section-${id}`, at > 0).child(groupText(t, label))
         .hover(s => s.bg(t.row_step)).cursor_pointer()
         .on_click((_e, cx) => {
           if (idle) {
@@ -277,7 +273,7 @@ export class AgentList {
         })
         .child(div().flex_1())
         .when(!open && !byPriority && top && top !== "idle", el => el.child(mark(t, top, true)))
-        .when(!open || idle, el => el.child(svg(`icons/ui/chevron-${open ? "down" : "right"}.svg`).size(CHEVRON).text_color(t.dim)));
+        .when(!open, el => el.child(svg("icons/ui/chevron-right.svg").size(CHEVRON).text_color(t.dim)));
       const choices = helperChoices();
       return [header, ...(open ? members.flatMap(({ agent: a }) => {
         const kids = helpers.get(a.address);

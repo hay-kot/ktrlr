@@ -5,7 +5,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { GROUP_HEIGHT, ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
+import { EDGE, LEAF, PART_GAP, ROW_GAP, ROW_HEIGHT, ROW_INSET, STEP, labelRow, machineText, quietSelection } from "./rows.js";
 import { inkOn, spaces, machines, panes, run, openOverlay, daemonCall, hc, shared, setShared, watchFolder, window, checking, layoutOptions, shell } from "ktrlr";
 import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
 
@@ -418,7 +418,7 @@ export class SpaceList {
       return layout === "loading" || (!layout && this.machines.some(k => k.name === m && k.state === "connected"))
         || sp.some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
-    const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().when(!collapsed, el => el.pl(ROW_INSET).pr(ROW_RIGHT)).items_center().when(collapsed, el => el.justify_center()).text_size(TEXT.body).text_color(t.dim).child(collapsed ? "…" : "Loading…");
+    const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().when(!collapsed, el => el.pl(ROW_INSET).pr(EDGE)).items_center().when(collapsed, el => el.justify_center()).text_size(TEXT.body).text_color(t.dim).child(collapsed ? "…" : "Loading…");
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
       this.activeAt = rows.findIndex(r => r.w.active);
@@ -435,7 +435,8 @@ export class SpaceList {
       const folded = this.folded.has(m);
       const icon = svg(`icons/ui/${m ? "server" : "monitor"}.svg`).size(ROW_ICON).flex_none();
       const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
-      const head = h_flex().id(`machine-${m ?? "local"}`).h(collapsed ? 26 : GROUP_HEIGHT).flex_none().when(!collapsed, el => el.mt(ROW_GAP).pl(ROW_INSET).pr(ROW_RIGHT)).gap(7).items_center().text_size(TEXT.caption).text_color(t.dim)
+      const id = `machine-${m ?? "local"}`;
+      const head = (collapsed ? h_flex().id(id).h(26).flex_none().items_center() : labelRow(t, id, before > 0))
         .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(RADIUS.md).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
         .cursor_pointer().hover(s => s.bg(collapsed ? t.hover : t.row_step))
         .on_click((_e, cx) => {
@@ -447,9 +448,8 @@ export class SpaceList {
         .when(machine?.keeps_running_after_logout === false, el => el.child(div().id(`machine-logout-${m}`)
           .flex_none().text_color(t.warning).tooltip("Agents stop when you disconnect. Click for the fix.")
           .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "machine-add", kind: "dialog", width: 560 }); }).child("⚠")))
-        .when(!collapsed, el => el.child(icon))
         .when(collapsed, el => el.child(div().relative().flex_none().child(icon).when(Boolean(m), el => el.child(badge))))
-        .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ?? "This computer"))
+        .when(!collapsed, el => el.child(machineText(t, m ?? "This computer")).child(div().flex_1())
           .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
           .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
             .child(div().max_w(140).truncate().child(repair?.error || "rebuilt ·"))
@@ -463,7 +463,7 @@ export class SpaceList {
             .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child(svg("icons/ui/plus.svg").size(ROW_ICON))))
           .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
           .child(svg(`icons/ui/chevron-${folded ? "right" : "down"}.svg`).size(CHEVRON).flex_none()));
-      const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().when(!collapsed, el => el.pl(ROW_INSET).pr(ROW_RIGHT)).gap(7).items_center()
+      const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().when(!collapsed, el => el.pl(ROW_INSET).pr(EDGE)).gap(PART_GAP).items_center()
         .text_size(TEXT.body).text_color(t.dim).hover(s => s.bg(collapsed ? t.hover : t.row_step).text_color(t.foreground))
         .on_click(() => run("space.new", { machine: m ?? "" }))
         .when(collapsed, el => el.w(RAIL_CELL).rounded(RADIUS.md).justify_center().tooltip(`New terminal on ${m ?? "this computer"}`)
@@ -471,7 +471,7 @@ export class SpaceList {
         .when(!collapsed, el => el.child(svg("icons/ui/plus.svg").size(ROW_ICON)).child("New terminal there"));
       if (!collapsed && rebuilt) { before += 1; return [head]; }
       const cell = collapsed ? railCell : (el) => el;
-      const guidance = !collapsed && login ? [v_flex().pl(ROW_INSET).pr(ROW_RIGHT).pb(6).gap(3).flex_none()
+      const guidance = !collapsed && login ? [v_flex().px(EDGE).pb(6).gap(3).flex_none()
         .child(div().text_size(TEXT.caption).text_color(t.blocked).child("needs a login: run"))
         .child(h_flex().gap(5).items_center()
           .child(div().flex_1().min_w(0).truncate().tooltip(login).text_size(TEXT.caption).text_color(t.muted).child(login))
@@ -524,8 +524,8 @@ export class SpaceList {
       .relative()
       .id(`space-${w.id}`)
       .pl(ROW_INSET)
-      .pr(ROW_RIGHT)
-      .h(tree ? 28 : 30)
+      .pr(EDGE)
+      .h(tree ? LEAF : ROW_HEIGHT)
       .when(!tree, (el) => el.mt(ROW_GAP))
       .flex_none()
       .justify_center()
@@ -564,11 +564,11 @@ export class SpaceList {
       .on_mouse_down("right", () => this.menu(w))
       .child(
         h_flex()
-          .gap(9)
+          .gap(PART_GAP)
           .items_center()
-          .when(Boolean(tree), el => el.pl(22).child(svg("icons/ui/branch.svg").size(ROW_ICON).flex_none().text_color(t.dim)))
+          .when(Boolean(tree), el => el.pl(STEP).child(svg("icons/ui/branch.svg").size(ROW_ICON).flex_none().text_color(t.dim)))
           .when(!tree && letters, el => el.child(letterMark(w.name, fill, 18, 10.5)))
-          .when(!tree && !letters, el => el.child(h_flex().w(15).flex_none().items_center().justify_center()
+          .when(!tree && !letters, el => el.child(h_flex().w(ROW_ICON).flex_none().items_center().justify_center()
             .child(emoji ? div().text_size(TEXT.field).child(emoji) : div().size(9).rounded(3).bg(fill))))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),

@@ -2382,7 +2382,7 @@ impl DriveView {
             })
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(c("row_step"))))
-            .when(!entry.tags.is_empty(), |row| row.child(ui::hidden_on_hover(div().flex_none().flex().items_center().child(crate::inbox_view::panel::tag_slot(&entry.tags)), ROW)))
+            .when(!entry.tags.is_empty(), |row| row.child(ui::hidden_on_hover(div().flex_none().flex().items_center().children(crate::inbox_view::panel::tag_mark(&entry.tags)), ROW)))
             .child(slot.child(more))
             .on_mouse_down(MouseButton::Right, self.context_menu(target, cx))
             .on_click(cx.listener(move |this, _, window, cx| {

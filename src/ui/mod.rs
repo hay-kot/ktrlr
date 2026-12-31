@@ -23,6 +23,7 @@ pub mod popover;
 pub mod query_field;
 pub mod row_window;
 pub mod running_light;
+pub mod section;
 pub mod section_meter;
 pub mod select;
 pub mod selection_button;
@@ -179,11 +180,12 @@ pub fn section_header(id: impl Into<ElementId>, title: impl Into<SharedString>, 
         .debug_selector(|| "section-count-slot".to_owned())
         .when_some(count.filter(|n| *n > 0), |d, n| d.text_color(c("dim")).child(n.to_string()));
     let chevron = div().w(z(sidebar_icons::CHEVRON)).flex_none().debug_selector(|| "section-chevron-slot".to_owned()).child(chevron);
+    let chevron = section::drawn(chevron, section::Drawn::HeaderEnd);
     div()
         .id(id.into())
         .h(z(tokens::size::SECTION_HEADER))
         .flex_none()
-        .px(z(16.0))
+        .px(z(section::EDGE))
         .flex()
         .items_center()
         .justify_between()
@@ -192,7 +194,7 @@ pub fn section_header(id: impl Into<ElementId>, title: impl Into<SharedString>, 
         .border_color(c("border"))
         .text_size(z(tokens::text::BODY))
         .text_color(c("foreground"))
-        .child(div().flex_1().min_w_0().truncate().child(title.into()))
+        .child(section::drawn(div().flex_1().min_w_0().truncate().child(title.into()), section::Drawn::Title))
         .child(div().flex_none().flex().items_center().gap(z(2.0)).children(actions))
         .child(div().flex_none().flex().items_center().gap(z(8.0)).ml(z(8.0)).child(count).child(chevron))
 }
@@ -364,15 +366,14 @@ pub fn empty_state(title: impl Into<SharedString>, body: Option<SharedString>) -
 /// sidebar mod's (`emptyHint` in `rows.js`), Drive's tree and the Runs list.
 pub fn empty_hint(text: impl Into<SharedString>) -> Div {
     div()
-        .mt(z(tree::SESSIONS.gap_above()))
+        .mt(z(section::ROW_GAP))
         .py(z(6.0))
-        .pl(z(tree::SESSIONS.indent(0)))
-        .pr(z(tree::SESSIONS.right()))
+        .px(z(section::EDGE))
         .text_size(z(tokens::text::BODY))
         .line_height(z(18.0))
         .text_color(c("dim"))
         .whitespace_normal()
-        .child(text.into())
+        .child(section::drawn(div().child(text.into()), section::Drawn::Hint))
 }
 
 /// The search box: a field with a magnifier.

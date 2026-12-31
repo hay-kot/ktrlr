@@ -849,6 +849,16 @@ export function shell(): {
    *  a chip's text, `edge` for a border. */
   tint: { wash: number; fill: number; edge: number };
   row: { tree: number; indent: number; sectionHeader: number; list: number; listTall: number; menu: number };
+  /** The columns of a sidebar section, so a mod's section lines up with the ones around it. Its title, labels and empty
+   *  hint start at `edge`, and the marks at a row's right end stop at `edge` from the other side. A first-level row starts
+   *  at `row` and each level below one `step` further in, with `partGap` between an icon and its name. A row is `rowHeight`
+   *  with `rowGap` above it, and a leaf on a connector is `leaf` with none. A machine's or group's label is a `label` tall
+   *  row with `labelGap` above it, or `rowGap` when it is the first. `buttonsEnd` is where a row's hover buttons end,
+   *  `rowsEnd` and `hintEnd` the room under the last row and under the hint, `countSlot` the width of a header's count. */
+  section: {
+    edge: number; row: number; step: number; rowHeight: number; rowGap: number; partGap: number; leaf: number; label: number; labelGap: number;
+    buttonsEnd: number; rowsEnd: number; hintEnd: number; countSlot: number;
+  };
   icon: { row: number; rowButton: number; header: number; headerButton: number; chevron: number };
   /** Durations in ms: `micro` for hover and focus, `short` for a state change, `spin` for one turn of
    *  a working spinner, `flash` for how long a mark stays on what a link opened before it fades. */

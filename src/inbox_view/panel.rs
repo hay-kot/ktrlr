@@ -1,4 +1,4 @@
-//! The inbox section of Code's sidebar: a tree drawn as Drive's file tree (`ui::tree::FILES`) of the inboxes with no folder and
+//! The inbox section of Code's sidebar: a tree drawn as Drive's file tree (`ui::tree::FOLDERS`) of the inboxes with no folder and
 //! the folders with their inboxes, each with its unread count, under a label per machine when more than one machine has rows. A
 //! chain of single-child folders shows as one row (`Link`). The window draws the section heading (so it looks like the others)
 //! and this draws the rows under it.
@@ -15,6 +15,7 @@ use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::settings::{self, color as c, z};
 use crate::sidebar_list::under_machines;
 use crate::ui;
+use crate::ui::section;
 use crate::ui::section_meter::{SectionMeter, SectionPart};
 
 const TAG: &[u8] = include_bytes!("../../assets/sessions/tag.svg");
@@ -434,7 +435,7 @@ impl Render for InboxDrag {
             DragKind::Inbox => ui::Icon::Inbox,
             DragKind::Folder => ui::Icon::Folder,
         };
-        let row = ui::tree::FILES
+        let row = ui::tree::FOLDERS
             .row(0, None, ui::icon(icon, ui::sidebar_icons::ROW_ICON, c("dim")), self.label.clone())
             .mt(px(0.0))
             .debug_selector(|| "inbox-drag".into())
@@ -979,25 +980,20 @@ impl InboxPanel {
         cx.notify();
     }
 
-    fn row(&self, row: PanelRow, cursor: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, at: usize, row: PanelRow, cursor: bool, cx: &mut Context<Self>) -> AnyElement {
         let label = row.label();
         match &row {
             // The machine is a label over its tree, not a level of it (t-dalo9ohv).
-            PanelRow::Machine { name, unreachable } => div()
-                .flex_none()
-                .px(z(16.0))
-                .pt(z(10.0))
-                .pb(z(4.0))
-                .when(*unreachable, |d| d.opacity(tokens::fade::INACTIVE))
-                .child(ui::section_label(machine_label(name).to_owned()))
-                .into_any_element(),
+            PanelRow::Machine { name, unreachable } => {
+                section::label(section::Label::Machine, machine_label(name).to_owned(), at > 0).when(*unreachable, |d| d.opacity(tokens::fade::INACTIVE)).into_any_element()
+            }
             PanelRow::Folder { name, id, depth, open, tags, unread, .. } => {
                 let selector = format!("inbox-panel-folder-{id}");
                 let (menu, toggle) = (id.clone(), id.clone());
                 let icon = ui::file_tree::for_folder(name, *open == Some(true));
                 // Open, its inboxes show their own counts; folded, the folder stands in for them.
                 let count = if *open == Some(false) { *unread } else { 0 };
-                let el = ui::tree::FILES
+                let el = ui::tree::FOLDERS
                     .row(*depth, *open, ui::file_tree::row_icon(icon), label)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
@@ -1024,7 +1020,7 @@ impl InboxPanel {
             PanelRow::Inbox { id, unread, depth, tags, .. } => {
                 let selected = self.selected.as_deref() == Some(id.as_str());
                 let selector = format!("inbox-panel-row-{id}");
-                let el = ui::tree::FILES
+                let el = ui::tree::FOLDERS
                     .row(*depth, None, ui::icon(ui::Icon::Inbox, ui::sidebar_icons::ROW_ICON, c("dim")), label)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
@@ -1061,7 +1057,8 @@ impl InboxPanel {
 
 /// A row's tag mark and unread count, which give way to its menu button on hover. No count shows at 0.
 fn trailing(tags: &[String], unread: u64) -> Div {
-    div().flex_none().flex().items_center().gap(z(6.0)).child(tag_slot(tags)).child(div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(ktrlr_card::unread_label(unread)))
+    let count = (unread > 0).then(|| div().text_size(z(tokens::text::DETAIL)).text_color(c("dim")).child(ktrlr_card::unread_label(unread)).into_any_element());
+    section::marks(tag_mark(tags).into_iter().chain(count))
 }
 
 impl InboxPanel {
@@ -1070,7 +1067,7 @@ impl InboxPanel {
         let anchors = self.anchors.clone();
         let anchor = format!("inbox-panel-more-{id}");
         ui::hover_only(
-            div().absolute().right(z(8.0)).top_0().bottom_0().flex().items_center().child(
+            div().absolute().right(z(section::BUTTONS_END)).top_0().bottom_0().flex().items_center().child(
                 ui::sidebar_icons::row_button(SharedString::from(anchor.clone()), ui::Icon::MoreVertical)
                     .child(self.anchors.track(anchor.clone()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1219,16 +1216,18 @@ fn in_tree_order<'a>(folders: &'a [FolderEntry], machine: &str) -> Vec<&'a Folde
         .collect()
 }
 
-/// The tag glyph's slot, as a session row has it: it keeps its width while the item has no tags, so a row does not shift when the first one is added.
-pub(crate) fn tag_slot(tags: &[String]) -> impl IntoElement {
+/// The tag glyph of an item that has tags, with their names on hover.
+pub(crate) fn tag_mark(tags: &[String]) -> Option<AnyElement> {
     let mark = crate::session_tags::tag_mark(tags);
-    div()
-        .id("inbox-panel-tags")
-        .flex_none()
-        .size(z(ui::sidebar_icons::ROW_ICON))
-        .opacity(if mark.shown { 1.0 } else { 0.0 })
-        .when_some(mark.tooltip, |d, text| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(text.clone().into())).into()))
-        .child(svg().data(TAG).size(z(ui::sidebar_icons::ROW_ICON)).flex_none().text_color(c("dim")))
+    mark.shown.then(|| {
+        div()
+            .id("inbox-panel-tags")
+            .flex_none()
+            .size(z(ui::sidebar_icons::ROW_ICON))
+            .when_some(mark.tooltip, |d, text| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(text.clone().into())).into()))
+            .child(svg().data(TAG).size(z(ui::sidebar_icons::ROW_ICON)).flex_none().text_color(c("dim")))
+            .into_any_element()
+    })
 }
 
 impl Render for InboxPanel {
@@ -1246,7 +1245,7 @@ impl Render for InboxPanel {
         let stale = self.error.is_some();
         let lines = self.strip_lines();
         let cursor = self.cursor.filter(|_| self.by_keyboard.shows() && self.focus.contains_focused(window, cx));
-        let rows: Vec<AnyElement> = rows.into_iter().enumerate().map(|(i, r)| self.row(r, cursor == Some(i), cx)).collect();
+        let rows: Vec<AnyElement> = rows.into_iter().enumerate().map(|(i, r)| self.row(i, r, cursor == Some(i), cx)).collect();
         div()
             .id("inbox-panel")
             .track_focus(&self.focus)

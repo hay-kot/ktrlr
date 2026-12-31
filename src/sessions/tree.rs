@@ -162,6 +162,8 @@ pub struct Row {
     pub scheduled: bool,
     /// A session's creation, in Unix seconds, for its age badge (`age_days`).
     pub created_at: Option<i64>,
+    /// How far the row is set in, which its depth does not say: a machine or a group is a label over its rows, not a level of them.
+    pub level: usize,
 }
 
 impl NavItem for Row {
@@ -212,6 +214,7 @@ fn terminal_row(s: &Session, t: &SessionTerminal, depth: usize, last: bool) -> R
         missing: false,
         scheduled: false,
         created_at: None,
+        level: 0,
     }
 }
 
@@ -237,6 +240,7 @@ fn missing_row(pin: &PinEntry) -> Row {
         missing: true,
         scheduled: false,
         created_at: None,
+        level: 0,
     }
 }
 
@@ -323,11 +327,28 @@ pub fn group_slots(rows: &[Row]) -> HashMap<usize, GroupSlot> {
     slots
 }
 
-/// Whether each row is a repo or workspace group that gets extra room above it (Hayden's aligned columns, option 4 of
-/// `design-docs/sidebar-hierarchy-v3-2026-12-07.html`, t-5wkczafk): every group but one at the top of the list or right
-/// under its machine's label, where the room would only push it away from what it belongs to.
+/// Whether the row is a label over the rows under it: a machine, or a repo, workspace or tag group.
+pub fn is_label(id: &NodeId) -> bool {
+    matches!(id, NodeId::Machine(_) | NodeId::Repo { .. } | NodeId::Workspace(_) | NodeId::Group(_)) && !id.is_ended_fold()
+}
+
+fn with_levels(mut rows: Vec<Row>) -> Vec<Row> {
+    let mut first = 0;
+    for row in &mut rows {
+        if is_label(&row.id) {
+            first = row.depth + 1;
+        } else {
+            row.level = row.depth - first;
+        }
+    }
+    rows
+}
+
+/// Whether each row is a label that gets extra room above it (Hayden's aligned columns, option 4 of
+/// `design-docs/sidebar-hierarchy-v3-2026-12-07.html`, t-5wkczafk): every one but the first of the list and a
+/// group right under its machine's label, where the room would only push it away from what it belongs to.
 pub fn spaced_groups(rows: &[Row]) -> Vec<bool> {
-    rows.iter().enumerate().map(|(i, row)| matches!(row.id, NodeId::Repo { .. } | NodeId::Workspace(_)) && i > 0 && !matches!(rows[i - 1].id, NodeId::Machine(_))).collect()
+    rows.iter().enumerate().map(|(i, row)| is_label(&row.id) && i > 0 && !matches!(rows[i - 1].id, NodeId::Machine(_))).collect()
 }
 
 /// The order to store after the session at `from` in `shown` is dropped on the row at `at`: it takes that row's place, and the
@@ -369,6 +390,7 @@ fn heading_row(id: NodeId, label: String, depth: usize, members: &[&Session], op
         missing: false,
         scheduled: false,
         created_at: None,
+        level: 0,
         depth,
         id,
     }
@@ -418,7 +440,7 @@ impl TreeState {
 
     /// The visible rows of `sessions` in the chosen order.
     pub fn rows(&self, sessions: &[Session]) -> Vec<Row> {
-        match self.order {
+        with_levels(match self.order {
             Order::Repo => self.repo_rows(sessions),
             Order::Priority => {
                 let mut list: Vec<&Session> = sessions.iter().collect();
@@ -453,7 +475,7 @@ impl TreeState {
                 let groups = tags.into_iter().map(|((_, key), (label, list))| (NodeId::Group(format!("tag\0{key}")), label, list));
                 self.grouped(groups.collect())
             }
-        }
+        })
     }
 
     /// The Chats library: machine (only when something is on another machine) > workspace > chat > terminal.
@@ -523,7 +545,7 @@ impl TreeState {
                 }
             }
         }
-        rows
+        with_levels(rows)
     }
 
     /// A heading row per group, then its sessions A-Z under it while it is open.
@@ -550,6 +572,7 @@ impl TreeState {
                 missing: false,
                 scheduled: false,
                 created_at: None,
+                level: 0,
                 depth: 0,
                 id,
             });
@@ -596,6 +619,7 @@ impl TreeState {
                     missing: false,
                     scheduled: false,
                     created_at: None,
+                    level: 0,
                     depth,
                     id,
                 });
@@ -629,6 +653,7 @@ impl TreeState {
                     missing: false,
                     scheduled: false,
                     created_at: None,
+                    level: 0,
                     depth,
                     id,
                 });
@@ -663,6 +688,7 @@ impl TreeState {
             missing: false,
             scheduled: s.scheduled,
             created_at: (!s.chat).then_some(s.created_at).flatten(),
+            level: 0,
             depth,
             id,
         });
@@ -707,7 +733,7 @@ impl TreeState {
             }
             rows[first].machine = (pin.machine != crate::daemon::LOCAL_MACHINE && !crate::machine_scope::one_machine()).then(|| pin.machine.clone());
         }
-        rows
+        with_levels(rows)
     }
 
     /// Where the cursor is among `rows`: its node, else the selected row.
@@ -1062,7 +1088,8 @@ mod tests {
         let rows = TreeState::default().rows(&two);
         assert!(rows.iter().any(|r| matches!(r.id, NodeId::Machine(_))), "two machines label their groups: {:?}", outline(&rows));
         for (i, spaced) in spaced_groups(&rows).into_iter().enumerate() {
-            assert!(!spaced, "a group right under its machine's label sits close to it: {i} in {:?}", outline(&rows));
+            let second_machine = i > 0 && matches!(rows[i].id, NodeId::Machine(_));
+            assert_eq!(spaced, second_machine, "a machine stands apart from the rows above it, and a group sits close to its machine's label: {i} in {:?}", outline(&rows));
         }
         assert!(spaced_groups(&TreeState::new(Order::Priority).rows(&two)).iter().all(|s| !s), "a flat list has no groups");
     }

@@ -1,26 +1,47 @@
 import { div } from "gpui-kit";
+import { h_flex } from "gpui-base";
 import { shell } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
 
-// One row shape for every sidebar section, the Rust tree's (`session_row` in
-// src/window/session_tree.rs): square, full bleed, 4 px above each row, text
-// inset 14 px. Keep the two in step.
-export const ROW_GAP = 4;
-// Under a section's last row, ROW_GAP mirrored; under an empty section's help line, more room
-// (tokens::size::SECTION_ROWS_END and SECTION_HINT_END in src/ui/tokens.rs; Hayden, t-cr34cek8).
-export const ROWS_END = 4;
-export const HINT_END = 8;
-export const ROW_INSET = 14;
-export const ROW_RIGHT = 12;
-export const GROUP_HEIGHT = 30;
+// The columns every sidebar section draws in (src/ui/section.rs), the Rust ones and these: titles, labels
+// and hints start at EDGE, a first-level row at ROW_INSET, each level below one STEP further in, and the
+// marks at a row's right end stop at EDGE. Never write an inset of your own.
+const SECTION = shell().section;
+export const EDGE = SECTION.edge;
+export const ROW_INSET = SECTION.row;
+export const STEP = SECTION.step;
+export const ROW_HEIGHT = SECTION.rowHeight;
+export const ROW_GAP = SECTION.rowGap;
+export const PART_GAP = SECTION.partGap;
+export const LEAF = SECTION.leaf;
+export const BUTTONS_END = SECTION.buttonsEnd;
+export const COUNT_SLOT = SECTION.countSlot;
+// Under a section's last row, ROW_GAP mirrored; under an empty section's help line, more room (Hayden, t-cr34cek8).
+export const ROWS_END = SECTION.rowsEnd;
+export const HINT_END = SECTION.hintEnd;
+
+// `section::label_row`: the box of a machine's or group's label. `spaced`: it follows rows, so it stands apart from them.
+export const labelRow = (t, id, spaced) => h_flex().id(id).relative().mt(spaced ? SECTION.labelGap : ROW_GAP).h(SECTION.label)
+  .px(EDGE).gap(PART_GAP).flex_none().items_center().text_size(TEXT.detail).text_color(t.dim);
+// `section::label_text`: one look per kind, with no count, colour or tile.
+export const groupText = (t, text) => div().min_w(0).truncate().font_semibold().text_color(t.muted).child(text);
+export const machineText = (t, text) => div().min_w(0).truncate().text_color(t.label).child(text);
+
+// `Tree::stem`: a leaf's L connector. It takes one STEP, so the leaf's icon follows one level in from the name it hangs from.
+export const stem = (t, last) => div().relative().w(STEP).h(LEAF).flex_none()
+  .child(div().absolute().left(4).top(0).w(1).h(last ? LEAF / 2 : LEAF).bg(t.dim))
+  .child(div().absolute().left(4).top(LEAF / 2).w(6).h(1).bg(t.dim));
+// A level that a deeper leaf passes: the line of a parent with more leaves to come, or nothing.
+export const stemPast = (t, more) => div().relative().w(STEP).h(LEAF).flex_none()
+  .when(more, el => el.child(div().absolute().left(4).top(0).w(1).h(LEAF).bg(t.dim)));
 
 // A section with nothing in it says so where its first row would be: the row's
-// gap, height and inset, quiet text that wraps. Not a flex row: that would stop
+// gap and height, quiet text that wraps. Not a flex row: that would stop
 // the wrap. The padding around one 18 px line makes the row's 30 px. `ui::empty_hint` in
 // src/ui/mod.rs draws the Rust sections' copy; keep the two in step.
-export const emptyHint = (t, id, text) => div().id(id).mt(ROW_GAP).py(6).pl(ROW_INSET).pr(ROW_RIGHT)
+export const emptyHint = (t, id, text) => div().id(id).mt(ROW_GAP).py(6).px(EDGE)
   .text_size(TEXT.body).line_height("18px").text_color(t.dim).child(text);
 
 // `ui::quiet_selection` in src/ui/mod.rs: one tint across the row, the text in its normal colour. Give a row its hover

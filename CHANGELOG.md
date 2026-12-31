@@ -10,6 +10,11 @@
 - Every sidebar section now has the same smallest height when you drag its edge. A list of up to three rows shows whole, with no empty space under it, a longer one keeps room for three rows and scrolls, and an empty section keeps its line. Before, a section could stop with a gap under its rows or cut a row in half.
 - Workflows, Tasks, Schedules, Runs and Drive in the sidebar no longer show **This computer** over the rows when only one machine has any, as Inbox already did. A machine that does not answer shows in the strip at the bottom of its section.
 
+#### Improvements
+
+- Every section in the sidebar now lines up. Titles, machine names, group names and the text of an empty section share one left edge, rows share the next one, and counts, tags and marks end at one right edge. **This computer** no longer pushes the sessions and chats under it further in, a machine and a group each look the same in every section, and Inbox rows are as tall as the others. The X of a terminal in **Terminals** now shows on hover only, as in Sessions.
+- A mod's sidebar section can line up with the app's own: `shell().section` has the columns.
+
 ## [0.1.369] - 2026-12-31
 
 ### Sessions

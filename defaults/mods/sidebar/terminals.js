@@ -3,7 +3,7 @@ import { h_flex } from "gpui-base";
 import { openOverlay, panes, spaces, run, theme, shell } from "ktrlr";
 import { Rename } from "ktrlr-ui";
 import { appIcon, mark } from "./agents.js";
-import { ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
+import { BUTTONS_END, EDGE, PART_GAP, ROW_GAP, ROW_INSET, quietSelection } from "./rows.js";
 import { ROW_BUTTON, ROW_ICON } from "./icons.js";
 import { scopeOf } from "./menus.js";
 
@@ -108,7 +108,7 @@ export class TerminalRows {
 
   close(t, p, shown) {
     // Hidden by opacity, not removed, so hovering never shifts the row.
-    return div().id(`plain-close-${p.pane}`).size(ROW_BUTTON).flex_none().flex().items_center().justify_center().rounded(RADIUS.controlSm)
+    return div().id(`plain-close-${p.pane}`).absolute().right(BUTTONS_END).size(ROW_BUTTON).flex_none().flex().items_center().justify_center().rounded(RADIUS.controlSm)
       .text_color(t.dim).opacity(shown ? 1 : 0).hover(s => s.bg(t.hover).text_color(t.foreground))
       .tooltip("Close terminal")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -149,14 +149,17 @@ export class TerminalRows {
             .when(drop.from > drop.to, line => line.top(0))));
       if (rail) return row.justify_center().child(pic);
       // The name keeps its width and the detail gives way first, so a long parent path never hides the name.
-      return row.pl(ROW_INSET).pr(ROW_RIGHT).gap(7).child(pic)
+      // The marks give their place to the X while the row is hovered, as in the Sessions rows, so they end at EDGE.
+      const hovered = this.hovered === p.pane;
+      return row.pl(ROW_INSET).pr(EDGE).gap(PART_GAP).child(pic)
         .child(div().min_w(0).truncate().text_color(!p.focused && p.status === "idle" ? t.muted : t.foreground)
           .child(editing ? this.rename.field(t) : label(p)))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_size(TEXT.caption).text_color(t.dim).child(p.detail ?? ""))
-        // Under a one-machine scope every row is on that machine: the picker names it.
-        .when(Boolean(p.machine) && scopeOf().length === 0, el => el.child(div().text_size(TEXT.caption).text_color(t.dim).child(p.machine)))
-        .when(Boolean(p.status), el => el.child(mark(t, p.status, true)))
-        .child(this.close(t, p, p.focused || this.hovered === p.pane));
+        .child(h_flex().flex_1().min_w(0).items_center().gap(PART_GAP).opacity(hovered ? 0 : 1)
+          .child(div().flex_1().min_w(0).truncate().text_right().text_size(TEXT.caption).text_color(t.dim).child(p.detail ?? ""))
+          // Under a one-machine scope every row is on that machine: the picker names it.
+          .when(Boolean(p.machine) && scopeOf().length === 0, el => el.child(div().text_size(TEXT.caption).text_color(t.dim).child(p.machine)))
+          .when(Boolean(p.status), el => el.child(mark(t, p.status, true))))
+        .child(this.close(t, p, hovered));
     });
   }
 }

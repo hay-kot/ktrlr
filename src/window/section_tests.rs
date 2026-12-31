@@ -232,3 +232,158 @@ fn smallest_sections(cx: &mut gpui::TestAppContext) {
     drag_smallest(&view, cx, "probe");
     assert!((tall(cx, "probe") - 90.0).abs() <= 1.0, "a section that reports nothing keeps the layout's min: {}", tall(cx, "probe"));
 }
+
+/// Rows for every native section on each of `machines`: groups, terminals, a folder, tags, counts and an alert among them.
+fn fill_sections(view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, machines: &[&str]) {
+    use serde_json::{Value, json};
+    let on = |machine: &str, id: &str| if machine == "local" { id.to_owned() } else { format!("{machine}/{id}") };
+    let each = |make: &dyn Fn(&str) -> Vec<Value>| machines.iter().flat_map(|m| make(m)).collect::<Vec<Value>>();
+    let terminals = |m: &str, id: &str| json!([{ "name": "agent", "role": "agent", "address": on(m, &format!("{id}a")) }, { "name": "shell", "role": "shell", "address": on(m, &format!("{id}b")) }]);
+    let session = |m: &str, id: &str, extra: Value| {
+        let mut row = json!({ "id": on(m, id), "machine": m, "name": id, "state": "active", "path": format!("/r/{id}"), "props": { "ktrlr.color": "swatch_red" }, "terminals": terminals(m, id) });
+        row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        row
+    };
+    crate::daemon::set_machines_for_test(machines.iter().map(|m| json!({ "name": m, "link": "connected" })).collect());
+    crate::daemon::set_workspaces_for_test(each(&|m| {
+        let schedule = json!({ "id": "daily", "name": "Daily", "cron": "0 8 * * *", "prompt": "p", "disabled": false, "on_missed": "run", "tags": ["ops"] });
+        vec![json!({ "id": format!("{m}/workspace/home"), "machine": m, "key": "home", "name": "Home", "tags": [], "schedules": [schedule] })]
+    }));
+    crate::daemon::set_sessions_for_test(each(&|m| {
+        let chat = |id: &str, state: &str| session(m, id, json!({ "kind": "chat", "workspace": format!("{m}/workspace/home"), "state": state }));
+        vec![session(m, "web", json!({ "kind": "code", "repo": "acme/web" })), session(m, "api", json!({ "kind": "code", "repo": "acme/api" })), chat("dns", "active"), chat("old", "stopped")]
+    }));
+    crate::daemon::set_pins_for_test(each(&|m| vec![json!({ "machine": m, "kind": "session", "target": "web", "pinned_at": "2026-12-05T10:00:00Z" }), json!({ "machine": m, "kind": "terminal", "target": "apib", "pinned_at": "2026-12-05T10:00:00Z" })]));
+    crate::daemon::set_tasks_for_test(each(&|m| vec![json!({ "id": on(m, "t-1"), "machine": m, "title": "Plan", "status": "open", "tags": ["ops"] })]));
+    crate::daemon::set_runs_for_test(each(&|m| {
+        vec![json!({ "run": { "id": on(m, "r-1"), "machine": m, "kind": "command", "title": "Build", "status": "failed", "links": {}, "created_at": 1, "tags": ["ops"] }, "steps": [] })]
+    }));
+    crate::daemon::set_drive_tags_for_test(&each(&|m| vec![json!({ "kind": "drive", "id": format!("{m}/drive/shared/notes.md"), "machine": m, "project": format!("{m}/drive/shared"), "path": "notes.md", "tags": ["ops"] })]));
+    crate::daemon::replace_shares_for_test(json!({ "shares": each(&|m| vec![json!({ "id": "sh-1", "machine": m, "session": on(m, "web"), "agent": "claude", "state": "live", "created_at": 1 })]), "machines": [] }));
+    crate::daemon::apply_joined_for_test("local", json!({ "id": "sj-1", "machine": "local", "state": "live", "host": "Sam", "agent": "claude", "name": "Me", "revision": 1, "created_at": 1 }));
+    crate::daemon::mark_joined_listed_for_test();
+    let listed: Vec<Value> = machines.iter().map(|m| json!({ "name": m, "state": "connected" })).collect();
+    let inbox = |m: &str, id: &str, folder: Value, unread: u64| json!({ "id": format!("{m}/{id}"), "machine": m, "title": id, "position": 1, "folder": folder, "unread": unread, "tags": ["ops"] });
+    show_inboxes(
+        view,
+        cx,
+        Ok(json!({
+            "machines": listed,
+            "folders": each(&|m| vec![json!({ "id": format!("{m}/f-1"), "machine": m, "name": "Work", "position": 0, "collapsed": false })]),
+            "inboxes": each(&|m| vec![inbox(m, "in-a", json!(format!("{m}/f-1")), 2), inbox(m, "in-b", json!(format!("{m}/f-1")), 0), inbox(m, "in-c", json!(null), 3)]),
+        })),
+    );
+    let workflow = |m: &str, id: &str, error: Value| json!({ "id": format!("{m}/{id}"), "machine": m, "title": id, "error": error, "tags": ["ops"] });
+    show_workflows(view, cx, Ok(json!({ "machines": listed, "sources": [], "workflows": each(&|m| vec![workflow(m, "wf-a", json!(null)), workflow(m, "wf-b", json!("bad wire"))]) })));
+}
+
+#[test]
+fn every_section_draws_in_the_same_columns() {
+    in_own_process("sections_line_up");
+}
+
+/// t-0lrz0fvx: titles, labels, hints, rows, names, marks and row heights line up across the sidebar, with rows of one machine, of
+/// two, and with none.
+#[gpui::test]
+fn sections_line_up(cx: &mut gpui::TestAppContext) {
+    use super::session_tree::{DRIVE_SECTION_VIEW, RUNS_SECTION_VIEW, SCHEDULES_SECTION_VIEW, TASKS_SECTION_VIEW};
+    use crate::sharing::tree::{HOSTING_VIEW, JOINED_VIEW};
+    use crate::ui::section::{self, Drawn, probe};
+    use crate::ui::sidebar_icons::ROW_ICON;
+    use crate::ui::tree::{ROW_HEIGHT, STEP};
+    if !running_alone("sections_line_up") {
+        return;
+    }
+    let views = [
+        ("pinned", "pinned"),
+        ("inbox", crate::inbox_view::PANEL_VIEW),
+        ("workflows", crate::flow_view::PANEL_VIEW),
+        ("tasks", TASKS_SECTION_VIEW),
+        ("schedules", SCHEDULES_SECTION_VIEW),
+        ("runs", RUNS_SECTION_VIEW),
+        ("drive", DRIVE_SECTION_VIEW),
+        ("shares-hosting", HOSTING_VIEW),
+        ("shares-joined", JOINED_VIEW),
+        ("chats", "chats"),
+        ("sessions", "sessions"),
+    ];
+    let (view, cx) = sidebar(cx, &views.map(|(id, v)| (id, v, true)), 4000.0);
+    let zoom = crate::settings::zoom();
+    let mut wrong: Vec<String> = Vec::new();
+    for state in ["empty", "one machine", "two machines"] {
+        match state {
+            "empty" => {
+                crate::daemon::set_sessions_for_test(vec![]);
+                crate::daemon::set_pins_for_test(vec![]);
+                crate::daemon::set_tasks_for_test(vec![]);
+                crate::daemon::set_runs_for_test(vec![]);
+                show_inboxes(&view, cx, Ok(inboxes(0)));
+                show_workflows(&view, cx, Ok(workflows(0)));
+            }
+            "one machine" => fill_sections(&view, cx, &["local"]),
+            _ => fill_sections(&view, cx, &["local", "box"]),
+        }
+        view.update(cx, |_, cx| cx.notify());
+        settle(cx);
+        probe::take();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let all = probe::take();
+        for (id, _) in views {
+            let section = section_bounds(&view, cx, id);
+            let mut here: Vec<_> = all.iter().filter(|(_, b)| section.contains(&b.center())).copied().collect();
+            here.sort_by(|a, b| a.1.top().partial_cmp(&b.1.top()).unwrap());
+            let has = |what: Drawn| here.iter().any(|(d, _)| *d == what);
+            let mut expected = vec![Drawn::Title, Drawn::HeaderEnd];
+            if state == "empty" {
+                expected.push(Drawn::Hint);
+            } else {
+                expected.push(Drawn::Lead(0));
+            }
+            // Pinned names a row's machine on the row, and the two share sections in the group.
+            if state == "two machines" && !["pinned", "shares-hosting", "shares-joined"].contains(&id) {
+                expected.push(Drawn::Machine);
+            }
+            wrong.extend(expected.into_iter().filter(|what| !has(*what)).map(|what| format!("{state}: {id} draws no {what:?}")));
+            let left = |b: &gpui::Bounds<gpui::Pixels>| f32::from(b.left() - section.left()) / zoom;
+            let right = |b: &gpui::Bounds<gpui::Pixels>| f32::from(section.right() - b.right()) / zoom;
+            let mut check = |what: Drawn, is: f32, want: f32| {
+                if (is - want).abs() > 0.6 {
+                    wrong.push(format!("{state}: {id} {what:?} is at {is}, not {want}"));
+                }
+            };
+            for (what, b) in &here {
+                match what {
+                    Drawn::Title | Drawn::Machine | Drawn::Group | Drawn::Hint => check(*what, left(b), section::EDGE),
+                    Drawn::HeaderEnd => check(*what, right(b), section::EDGE),
+                    Drawn::Lead(level) => check(*what, left(b), section::ROW + STEP * *level as f32),
+                    Drawn::Text(level) => check(*what, left(b), section::ROW + ROW_ICON + section::PART_GAP + STEP * *level as f32),
+                    Drawn::Row(level) => {
+                        if *level == 0 {
+                            check(*what, f32::from(b.size.height) / zoom, ROW_HEIGHT);
+                        }
+                        let marks = here.iter().filter(|(d, m)| *d == Drawn::Mark && b.contains(&m.center())).map(|(_, m)| right(m));
+                        if let Some(last) = marks.min_by(|a, b| a.partial_cmp(b).unwrap()) {
+                            check(Drawn::Mark, last, section::EDGE);
+                        }
+                    }
+                    Drawn::Mark => {}
+                }
+            }
+            let rows: Vec<_> = here.iter().filter(|(d, _)| matches!(d, Drawn::Row(_))).collect();
+            for pair in rows.windows(2) {
+                let ((a, above), (b, below)) = (pair[0], pair[1]);
+                let gap = f32::from(below.top() - above.bottom()) / zoom;
+                let labelled = here.iter().any(|(d, l)| matches!(d, Drawn::Machine | Drawn::Group) && l.top() >= above.bottom() && l.bottom() <= below.top());
+                if a == b && !labelled {
+                    let want = if f32::from(below.size.height) / zoom > 29.0 { section::ROW_GAP } else { 0.0 };
+                    check(*b, gap, want);
+                }
+            }
+        }
+    }
+    wrong.dedup();
+    assert!(wrong.is_empty(), "{} things are out of line:\n{}", wrong.len(), wrong.join("\n"));
+}

@@ -117,7 +117,7 @@ pub mod size {
     /// The slot for a section header's count, right-aligned: two digits. It stays when there is no count.
     pub const SECTION_COUNT_SLOT: f32 = 20.0;
     /// The box a terminal row's mark sits in, a shell's `>_` or an agent's icon, so labels line up.
-    pub const TERMINAL_MARK_BOX: f32 = 16.0;
+    pub const TERMINAL_MARK_BOX: f32 = ROW_ICON;
     /// A flat list's row with one line (the tasks list).
     pub const LIST_ROW: f32 = 40.0;
     /// A flat list's row with a title and a second line (Runs, the Inbox list).
@@ -175,6 +175,7 @@ pub fn spec() -> Value {
             "tree": size::ROW, "indent": size::INDENT, "sectionHeader": size::SECTION_HEADER,
             "list": size::LIST_ROW, "listTall": size::LIST_ROW_TALL, "menu": size::MENU_ROW,
         },
+        "section": super::section::spec(),
         "icon": {
             "row": size::ROW_ICON, "rowButton": size::ROW_BUTTON, "header": size::HEADER_ICON,
             "headerButton": size::HEADER_BUTTON, "chevron": size::CHEVRON,

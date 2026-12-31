@@ -8,12 +8,13 @@ use gpui::*;
 use serde_json::{Value, json};
 
 use crate::daemon;
-use crate::inbox_view::panel::{MachineEntry, tag_slot};
+use crate::inbox_view::panel::{MachineEntry, tag_mark};
 use crate::new_session::machine_label;
 use crate::run_view::text;
 use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::settings::{color as c, z};
 use crate::sidebar_list::under_machines;
+use crate::ui::section;
 use crate::ui::section_meter::{SectionMeter, SectionPart};
 use crate::ui::{self, time};
 
@@ -317,23 +318,19 @@ impl WorkflowsPanel {
         self.listing.as_ref().map(Listing::strip_lines).unwrap_or_default()
     }
 
-    fn row(&self, row: PanelRow, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, at: usize, row: PanelRow, cx: &mut Context<Self>) -> AnyElement {
         match row {
             // The machine is a label over its tree, not a level of it (t-dalo9ohv).
-            PanelRow::Machine { name, unreachable } => div()
-                .flex_none()
-                .px(z(16.0))
-                .pt(z(10.0))
-                .pb(z(4.0))
-                .when(unreachable, |d| d.opacity(tokens::fade::INACTIVE))
-                .child(ui::section_label(machine_label(&name).to_owned()))
-                .into_any_element(),
+            PanelRow::Machine { name, unreachable } => {
+                section::label(section::Label::Machine, machine_label(&name).to_owned(), at > 0).when(unreachable, |d| d.opacity(tokens::fade::INACTIVE)).into_any_element()
+            }
             PanelRow::Workflow(workflow) => {
                 let selected = self.selected.as_deref() == Some(workflow.id.as_str());
                 let selector = format!("workflows-panel-row-{}", workflow.id);
                 let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
                 let note = workflow.note(now_ms);
                 let id = workflow.id.clone();
+                let alert = workflow.problem().is_some().then(|| ui::icon(ui::Icon::Alert, ui::sidebar_icons::ROW_ICON, c("danger")).into_any_element());
                 let el = ui::tree::SESSIONS
                     .row(0, None, ui::icon(ui::Icon::GitBranch, ui::sidebar_icons::ROW_ICON, c("dim")), workflow.title.clone())
                     .id(SharedString::from(selector.clone()))
@@ -342,7 +339,7 @@ impl WorkflowsPanel {
                     .cursor_pointer()
                     .when(workflow.off.is_some(), |d| d.opacity(tokens::fade::INACTIVE))
                     .when_some(note, |d, note| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(note.clone().into())).into()));
-                let el = if selected { ui::quiet_selection(el) } else { el.hover(|s| s.bg(c("hover"))) };
+                let el = if selected { ui::quiet_selection(el) } else { el.hover(|s| s.bg(c("row_step"))) };
                 let (open, menu, button) = (id.clone(), id.clone(), id.clone());
                 let anchors = self.anchors.clone();
                 let anchor = format!("workflows-more-{id}");
@@ -358,15 +355,9 @@ impl WorkflowsPanel {
                         cx.emit(PanelEvent::Menu { workflow: menu.clone(), anchor: None });
                     }),
                 )
-                // The marks keep their places whether or not there are tags or an error, and give them to the menu button while the row is hovered.
-                .child(ui::hidden_on_hover(
-                    div().flex_none().flex().items_center().gap(z(6.0)).child(tag_slot(&workflow.tags)).child(
-                        div().flex_none().size(z(ui::sidebar_icons::ROW_ICON)).when(workflow.problem().is_some(), |d| d.child(ui::icon(ui::Icon::Alert, ui::sidebar_icons::ROW_ICON, c("danger")))),
-                    ),
-                    ROW,
-                ))
+                .child(ui::hidden_on_hover(section::marks(tag_mark(&workflow.tags).into_iter().chain(alert)), ROW))
                 .child(ui::hover_only(
-                    div().absolute().right(z(8.0)).top_0().bottom_0().flex().items_center().child(
+                    div().absolute().right(z(section::BUTTONS_END)).top_0().bottom_0().flex().items_center().child(
                         ui::sidebar_icons::row_button(SharedString::from(anchor.clone()), ui::Icon::MoreVertical)
                             .child(self.anchors.track(anchor.clone()))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -394,7 +385,7 @@ impl Render for WorkflowsPanel {
         };
         let stale = self.error.is_some();
         let lines = self.strip_lines();
-        let rows: Vec<AnyElement> = rows.into_iter().map(|r| self.row(r, cx)).collect();
+        let rows: Vec<AnyElement> = rows.into_iter().enumerate().map(|(at, r)| self.row(at, r, cx)).collect();
         div()
             .id("workflows-panel")
             .size_full()

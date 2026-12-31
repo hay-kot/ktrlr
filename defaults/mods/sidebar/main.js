@@ -4,7 +4,7 @@ import { checking, keys, layout, openOverlay, props, run, shell, spaces, theme, 
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, formatShortcut, sidebarMode, rememberWidth, toggleSidebar } from "ktrlr-ui";
 import { AgentList, agents, groupedBySpace } from "./agents.js";
 import { SidebarMenu, icon } from "./menus.js";
-import { emptyHint, HINT_END, ROWS_END } from "./rows.js";
+import { COUNT_SLOT, EDGE, emptyHint, HINT_END, ROWS_END } from "./rows.js";
 import { SpaceList } from "./spaces.js";
 import { TerminalRows, newPlainTerminal, plainTerminals } from "./terminals.js";
 import { SectionHeight, footerDrawsRule, isCollapsed, openSectionsMenu, toggleCollapsed } from "./sections.js";
@@ -17,8 +17,6 @@ const RADIUS = shell().radius;
 
 // `ui::section_header`'s band (`tokens::size::SECTION_HEADER`), so both sidebars' headers are one height.
 const HEADER_HEIGHT = shell().row.sectionHeader;
-// Keep equal to `SECTION_COUNT_SLOT` in src/ui/tokens.rs.
-const COUNT_SLOT = 20;
 
 export default class SheetSide extends View {
   init(_props, cx) {
@@ -100,7 +98,7 @@ export default class SheetSide extends View {
   heading(t, title, id = "sidebar-heading", section = null, count = 0, ...buttons) {
     const folded = section ? isCollapsed(section) : false;
     // Same band as the Rust sections' `tree_heading`: keep HEADER_HEIGHT equal to `SECTION_HEADER` in src/ui/tokens.rs.
-    return h_flex().id(id).h(HEADER_HEIGHT).flex_none().px(16).items_center().justify_between()
+    return h_flex().id(id).h(HEADER_HEIGHT).flex_none().px(EDGE).items_center().justify_between()
       .bg(t.section_header).border_b(1).border_color(t.border).text_size(TEXT.body).text_color(t.foreground)
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openSectionsMenu(section); })
       .when(Boolean(section), el => el.cursor_pointer().on_click(() => toggleCollapsed(section)))
