@@ -10030,6 +10030,43 @@ fn memory_recall_ranks_by_the_sessions_changed_files_and_checks_cites_in_its_che
     assert_eq!((nothing["memories"].as_array().unwrap().len(), nothing["repo"].as_str(), nothing["scopes"].clone()), (0, Some(""), json!(["global"])), "recall with no repo is no error: {nothing}");
 }
 
+#[test]
+fn memory_recall_checks_cites_from_the_root_in_a_session_below_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let root = review_checkout_with(&h, &[], |work| {
+        std::fs::create_dir(work.join("sub")).unwrap();
+        std::fs::write(work.join("sub/a.txt"), "tracked\n").unwrap();
+    });
+    let folder = Path::new(&root).join("sub");
+    // A file at the wrong join must not be the one read.
+    std::fs::create_dir(folder.join("sub")).unwrap();
+    std::fs::write(folder.join("sub/a.txt"), "another file\n").unwrap();
+    let session = create_id(&mut conn, json!({"name": "Below", "path": folder, "agent": "claude"}));
+    let mut add = |title: &str, quote: &str| {
+        let memory = json!({"title": title, "scope": "global", "cites": [{"path": "sub/a.txt", "quote": quote}]});
+        conn.call("memory.add", memory).unwrap()["id"].as_str().unwrap().to_owned()
+    };
+    let (kept, gone) = (add("the quote is there", "tracked"), add("the quote is gone", "another file"));
+    let recalled = conn.call("memory.recall", json!({"session": session})).unwrap();
+    let stale = |id: &str| recalled["memories"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["stale"].clone();
+    assert_eq!((stale(&kept), stale(&gone)), (json!(false), json!(true)), "{recalled}");
+}
+
+#[test]
+fn memory_recall_checks_cites_from_a_folder_that_is_no_repository() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.dir.path().canonicalize().unwrap().join("plain");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "here\n").unwrap();
+    let session = create_id(&mut conn, json!({"name": "Plain", "path": folder, "agent": "claude"}));
+    let memory = json!({"title": "cited", "scope": "global", "cites": [{"path": "a.txt", "quote": "here"}]});
+    conn.call("memory.add", memory).unwrap();
+    let recalled = conn.call("memory.recall", json!({"session": session})).unwrap();
+    assert_eq!(recalled["memories"][0]["stale"], json!(false), "{recalled}");
+}
+
 /// Each recall, search and show that returns a memory records a use on its machine, and show and list answer the counts. A session
 /// that shows one memory again within the window counts once.
 #[test]

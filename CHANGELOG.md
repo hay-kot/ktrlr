@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Memory
+
+#### Fixes
+
+- A memory recalled in a session whose folder is below the root of its repository is now checked against the right files. Before, `ktrl memory recall` could call it out of date (`stale`) when the code it cites was still there, and rank it lower.
+
 ## [0.1.372] - 2026-12-31
 
 ### Sessions

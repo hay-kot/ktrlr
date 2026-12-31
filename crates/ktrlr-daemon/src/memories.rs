@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gitdiff::{Base, Repo, Target};
+use gitdiff::{Base, GitError, Repo, Target};
 use sessions::Kind;
 
 use crate::{Caller, Ctx, EventHub, Inner, Router, State};
@@ -481,13 +481,26 @@ fn changed_files(checkout: &Path) -> Vec<String> {
     }
 }
 
-/// Whether a quote a memory cites is gone from its file. None when nothing can be checked.
-fn stale(checkout: Option<&Path>, memory: &Memory) -> Option<bool> {
-    let checkout = checkout?;
+/// The folder the cites of a recall start from: the root of the checkout, which the session's folder may be below. A folder
+/// that is no repository is its own root. None when git cannot tell: a cite read from the wrong folder looks stale.
+fn cite_root(checkout: &Path) -> Option<PathBuf> {
+    match Repo::new(checkout).root() {
+        Ok(root) => Some(root),
+        Err(GitError::NotARepository) => Some(checkout.to_owned()),
+        Err(e) => {
+            tracing::warn!(error = ?e, dir = %checkout.display(), "recall cannot find the root of the session's checkout");
+            None
+        }
+    }
+}
+
+/// Whether a quote a memory cites is gone from its file below `root`. None when nothing can be checked.
+fn stale(root: Option<&Path>, memory: &Memory) -> Option<bool> {
+    let root = root?;
     if memory.cites.is_empty() {
         return None;
     }
-    Some(memory.cites.iter().any(|cite| std::fs::read_to_string(checkout.join(&cite.path)).map_or(true, |text| !text.contains(&cite.quote))))
+    Some(memory.cites.iter().any(|cite| std::fs::read_to_string(root.join(&cite.path)).map_or(true, |text| !text.contains(&cite.quote))))
 }
 
 /// The scopes a recall reads, narrowest first: a chat's workspace, or a repo with the projects its tags on this machine
@@ -591,11 +604,12 @@ fn recall(inner: &Arc<Inner>, caller: Option<&Caller>, input: &MemoryRecallIn) -
             paths.push(path.clone());
         }
     }
+    let root = ask.checkout.as_deref().and_then(cite_root);
     let mut rows: Vec<(RecallRow, Timestamp)> = ask
         .candidates
         .into_iter()
         .map(|memory| {
-            let stale = stale(ask.checkout.as_deref(), &memory);
+            let stale = stale(root.as_deref(), &memory);
             let position = ask.chain.iter().position(|scope| *scope == memory.scope).unwrap_or(ask.chain.len());
             let (rank, hits) = rank(&memory, position, &paths, &input.tags, ask.text_hits.contains(&memory.id), stale);
             let updated = memory.updated_at.clone();
