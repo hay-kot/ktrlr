@@ -159,6 +159,8 @@ fn daemon_stop_answers_when_a_new_daemon_takes_over_the_socket_at_once() {
             }
         }
     });
+    // macOS checks a newly linked program the first time it runs, which took ktrl 3.3 to 4.0 s.
+    assert!(s.run(&["--version"]).status.success());
     let started = std::time::Instant::now();
     assert_eq!(s.json(&["daemon", "stop"])["stopped"], true);
     assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
