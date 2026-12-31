@@ -130,10 +130,26 @@ fn run_later(dir: PathBuf, request: Value) {
         while dir.join("run-holds").exists() {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let terminal = json!({"address": "t-late", "state": "live", "labels": request["params"]["labels"]});
-        std::fs::write(dir.join("terminals.json"), json!([terminal]).to_string()).unwrap();
+        hold(&dir, "t-late", &request);
         write_reply(&json!({"jsonrpc": "2.0", "id": request["id"], "result": {"address": "t-late"}}));
     });
+}
+
+fn held_terminals(dir: &Path) -> Vec<Value> {
+    std::fs::read_to_string(dir.join("terminals.json")).map_or_else(|_| Vec::new(), |text| serde_json::from_str(&text).expect("terminals.json holds a list"))
+}
+
+/// Each connection is a fake of its own, so the file is replaced whole: another one can read it at any time.
+fn write_terminals(dir: &Path, held: &[Value]) {
+    let next = dir.join(format!("terminals.json.{}", std::process::id()));
+    std::fs::write(&next, json!(held).to_string()).unwrap();
+    std::fs::rename(next, dir.join("terminals.json")).unwrap();
+}
+
+fn hold(dir: &Path, address: &str, run: &Value) {
+    let mut held = held_terminals(dir);
+    held.push(json!({"address": address, "state": "live", "labels": run["params"]["labels"]}));
+    write_terminals(dir, &held);
 }
 
 fn fake_core(dir: &Path) {
@@ -170,10 +186,7 @@ fn core_reply(dir: &Path, request: &Value) -> Value {
     let id = &request["id"];
     match request["method"].as_str() {
         Some("terminal.list") => {
-            let mut held: Vec<Value> = match std::fs::read_to_string(dir.join("terminals.json")) {
-                Ok(text) => serde_json::from_str(&text).expect("terminals.json holds a list"),
-                Err(_) => Vec::new(),
-            };
+            let mut held = held_terminals(dir);
             if let Some(wanted) = request["params"]["labels"].as_object() {
                 held.retain(|terminal| wanted.iter().all(|(key, value)| &terminal["labels"][key] == value));
             }
@@ -181,11 +194,17 @@ fn core_reply(dir: &Path, request: &Value) -> Value {
         }
         Some("terminal.run") if dir.join("allow-run").exists() => {
             append(&dir.join("runs.log"), &format!("{}\n", request["params"]));
-            json!({"jsonrpc": "2.0", "id": id, "result": {"address": "t1"}})
+            let runs = std::fs::read_to_string(dir.join("runs.log")).unwrap().lines().count();
+            let address = format!("t{runs}");
+            hold(dir, &address, request);
+            json!({"jsonrpc": "2.0", "id": id, "result": {"address": address}})
         }
-        Some("terminal.kill") if request["params"].to_string().contains("t-late") => {
-            std::fs::write(dir.join("terminals.json"), "[]").unwrap();
-            append(&dir.join("kills.log"), "t-late\n");
+        Some("terminal.kill") if held_terminals(dir).iter().any(|terminal| terminal["address"] == request["params"]["terminal"]) => {
+            let address = &request["params"]["terminal"];
+            let mut held = held_terminals(dir);
+            held.retain(|terminal| terminal["address"] != *address);
+            write_terminals(dir, &held);
+            append(&dir.join("kills.log"), &format!("{}\n", address.as_str().unwrap()));
             json!({"jsonrpc": "2.0", "id": id, "result": {}})
         }
         _ => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "the fake core holds no terminals"}}),
