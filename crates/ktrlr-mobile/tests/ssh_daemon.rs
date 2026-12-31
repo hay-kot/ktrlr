@@ -14,6 +14,7 @@ use russh::kex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 /// Answers every exec with an exit status, as a shell does when the program is missing.
 struct NoKtrl;
@@ -70,9 +71,34 @@ fn hub(links: Arc<SshLinks>) -> (Arc<Hub>, Listened) {
     (Hub::over_ssh_with(links, listener, None, options), heard)
 }
 
-/// A port nothing listens on.
-fn closed_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+/// A port that refuses every dial and that no test beside this one can be given. A port only found free and let go can be
+/// handed to such a test, which then answers the dial. The socket that keeps it is connected to `_peer`, because macOS leaves
+/// a dial to a port that is bound and nothing more without an answer.
+struct ClosedPort {
+    port: u16,
+    _held: TcpStream,
+    _peer: TcpListener,
+}
+
+impl ClosedPort {
+    async fn new() -> ClosedPort {
+        let peer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket = ClosedPort::socket(0);
+        let port = socket.local_addr().unwrap().port();
+        ClosedPort { port, _held: socket.connect(peer.local_addr().unwrap()).await.unwrap(), _peer: peer }
+    }
+
+    /// Opens the port without letting go of it first.
+    fn listen(&self) -> TcpListener {
+        ClosedPort::socket(self.port).listen(16).unwrap()
+    }
+
+    fn socket(port: u16) -> TcpSocket {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_reuseport(true).unwrap();
+        socket.bind(([127, 0, 0, 1], port).into()).unwrap();
+        socket
+    }
 }
 
 #[tokio::test]
@@ -231,9 +257,9 @@ async fn a_hub_without_ktrl_is_incompatible_and_says_so() {
 #[tokio::test]
 async fn a_closed_port_is_unreachable_at_the_tcp_step() {
     let rig = rig().await;
-    let port = closed_port();
+    let closed = ClosedPort::new().await;
     let mut target = rig.target(rig.pinned());
-    target.port = port;
+    target.port = closed.port;
     let links = Arc::new(SshLinks::new(target, rig.signer.clone() as Arc<dyn KeySigner>));
     let (hub, _heard) = hub(links);
     let outcome = hub.connect().await;
@@ -243,9 +269,9 @@ async fn a_closed_port_is_unreachable_at_the_tcp_step() {
 #[tokio::test]
 async fn a_trusted_hub_that_cannot_be_reached_is_tried_again_until_it_answers() {
     let (spec, signer) = spec(None, Arc::new(ScriptedDaemon), true);
-    let port = closed_port();
+    let closed = ClosedPort::new().await;
     let pinned = Some(ssh_server::openssh(&ssh_server::host_key(HOST_SEED)));
-    let target = SshTarget { host: "127.0.0.1".into(), port, user: "can".into(), pinned, key_comment: "ktrlr-ios test".into() };
+    let target = SshTarget { host: "127.0.0.1".into(), port: closed.port, user: "can".into(), pinned, key_comment: "ktrlr-ios test".into() };
     let (hub, mut heard) = hub(Arc::new(SshLinks::new(target, signer as Arc<dyn KeySigner>)));
 
     let outcome = hub.connect_and_retry().await;
@@ -253,7 +279,7 @@ async fn a_trusted_hub_that_cannot_be_reached_is_tried_again_until_it_answers() 
     heard.link(|l| matches!(l, LinkState::Offline { .. })).await;
 
     // The hub wakes up: nothing calls connect again.
-    let _server = ssh_server::start(spec, &format!("127.0.0.1:{port}")).await;
+    let _server = ssh_server::serve(spec, closed.listen());
     heard.link(|l| matches!(l, LinkState::Connected { .. })).await;
     assert_eq!(hub.snapshot().sessions.len(), 1);
     hub.disconnect().await;
@@ -261,9 +287,9 @@ async fn a_trusted_hub_that_cannot_be_reached_is_tried_again_until_it_answers() 
 
 #[tokio::test]
 async fn a_hub_that_is_not_trusted_yet_or_was_asked_once_is_not_tried_again() {
-    let port = closed_port();
+    let closed = ClosedPort::new().await;
     let (_, signer) = spec(None, Arc::new(ScriptedDaemon), true);
-    let target = |pinned| SshTarget { host: "127.0.0.1".into(), port, user: "can".into(), pinned, key_comment: "ktrlr-ios test".into() };
+    let target = |pinned| SshTarget { host: "127.0.0.1".into(), port: closed.port, user: "can".into(), pinned, key_comment: "ktrlr-ios test".into() };
     let pin = Some(ssh_server::openssh(&ssh_server::host_key(HOST_SEED)));
 
     // The form's probe: one attempt, whatever it holds.

@@ -110,7 +110,10 @@ struct Listener {
 }
 
 pub async fn start(spec: Spec, bind: &str) -> Running {
-    let listener = TcpListener::bind(bind).await.expect("the test server binds");
+    serve(spec, TcpListener::bind(bind).await.expect("the test server binds"))
+}
+
+pub fn serve(spec: Spec, listener: TcpListener) -> Running {
     let addr = listener.local_addr().unwrap();
     let mut preferred = Preferred::default();
     if let Some(order) = &spec.kex {
