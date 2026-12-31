@@ -4574,7 +4574,7 @@ unavailable (exit 5) with the reason and both paths.
   `{session, run_id}`; a second call in the minute of the schedule's last fire fails
   with `conflict`. Set a schedule through
   `workspace update` (`schedules`). `schedule.changed` is sent on the
-  `workspaces` topic when a schedule is paused, resumed or fires.
+  `workspaces` topic when a schedule is paused, resumed, switched on or off, or fires.
 - `ktrl drive projects [--machine box]` lists the Drive projects of every
   machine: `shared`, `personal`, `workspaces/<name>` and `<owner>/<repo>` folders under the
   machine's Drive root, each with its `id` (`<machine>/drive/<project>`, for
@@ -4979,7 +4979,8 @@ the workflow, which can be read-only or synced; a plugin's is
 `workflows/<id>.yaml` (a plugin's file by its path); a plugin's bad file also
 shows as a `piece` problem on the plugin in `plugin list`. A good file removes the `.error`
 file and sends `workflow.changed`. `workflow.list` shows the same reason as
-the workflow's `error`.
+the workflow's `error`. A switch of the workflow (`plugin job set`) or of its plugin
+sends `workflow.changed` too.
 
 A `script` node sits between a source and a deliver node and decides where each item
 goes. Its `code` is the body of `function (msg, node, state, kv) { ... }`, run

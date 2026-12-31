@@ -296,7 +296,7 @@ fn record_run(inner: &Arc<Inner>, title: String, session: Option<&str>, outcome:
     unattended::record_run(inner, StartRun { title, step: "Start chat".to_owned(), session, task: None }, outcome)
 }
 
-fn publish_changed(inner: &Arc<Inner>, key: &str, schedule: &str) {
+pub(crate) fn publish_changed(inner: &Arc<Inner>, key: &str, schedule: &str) {
     inner.state().hub.publish(Topic::Workspaces, "schedule.changed", json!({ "machine": LOCAL, "workspace": WorkspaceId::new(LOCAL, key).to_string(), "schedule": schedule }));
 }
 

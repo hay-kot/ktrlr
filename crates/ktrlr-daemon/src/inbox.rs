@@ -366,6 +366,19 @@ pub(crate) fn workflow_triggers(state: &State) -> Vec<(String, String, Option<St
         .collect()
 }
 
+pub(crate) fn workflow_ids(state: &State) -> Vec<String> {
+    state.inbox.workflows.keys().cloned().collect()
+}
+
+/// Tells subscribers to list workflow `id` again, with the error its file has now. Nothing goes out for one that left meanwhile: its
+/// removal sent an event.
+pub(crate) fn publish_workflow(state: &mut State, id: &str) {
+    if state.inbox.workflows.contains_key(id) {
+        let error = state.inbox.errors.get(id).cloned();
+        state.hub.publish(Topic::Inbox, "workflow.changed", json!({ "machine": LOCAL, "workflow": id, "error": error }));
+    }
+}
+
 fn no_inbox(inbox: &str) -> RpcError {
     RpcError::new(ErrorKind::NotFound, format!("no inbox {inbox:?}")).hint("inbox.list shows the inboxes")
 }
@@ -1692,7 +1705,7 @@ fn run_now(inner: &Arc<Inner>, input: &WorkflowRunIn) -> Result<WorkflowRunOut, 
 }
 
 /// Switches a workflow that an op makes on here, then runs `write`, which makes its file. In the other order the loader can publish
-/// `workflow.changed` first, and a switch sends no event, so a client that lists at once would keep showing the workflow as off.
+/// `workflow.changed` first, and a client that lists at once would show the workflow as off until the switch's own event.
 fn write_switched_on(inner: &Arc<Inner>, id: &str, write: impl FnOnce() -> Result<(), RpcError>) -> Result<(), RpcError> {
     let switched_on = plugins::made_here(inner, &[Piece::Workflow(id)]);
     write().inspect_err(|_| plugins::forget_jobs(inner, |job| switched_on.iter().any(|made| made == job)))

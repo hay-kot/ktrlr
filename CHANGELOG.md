@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Workflows
+
+#### Fixes
+
+- A workflow that is switched on or off now shows that in the Workflows section by itself, on this computer and on a linked machine, whoever switched it: you, `ktrl plugin job set` or an agent. The same goes when you turn its whole plugin on or off, and for the workflows of a plugin you just installed. Before, the section kept the old state until something else changed. The list of schedules on a workspace's page and the plugins in Settings follow the same way. A linked machine needs this version too.
+
 ### Memory
 
 #### Fixes

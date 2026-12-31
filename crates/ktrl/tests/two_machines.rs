@@ -4758,7 +4758,74 @@ fn a_workflow_made_edited_renamed_or_deleted_on_a_linked_machine_is_an_event_her
     assert_eq!(from_box("inbox.changed", "an inbox create")["inbox"], inbox.as_str());
 }
 
-/// The switch sends no event of its own, so a view that lists on `workflow.changed` would keep a new workflow as off.
+/// The next `kind` event of `machine` whose data has `value` under `field`.
+fn event_naming(events: &mut Relay, machine: &'static str, kind: &str, field: &str, value: &str) -> Value {
+    let line = events.next_line(Duration::from_secs(30), |line| is_event_of(machine)(line) && line["params"]["type"] == kind && line["params"]["data"][field] == value);
+    line.unwrap_or_else(|| panic!("no {kind} of {machine} for {value}"))["params"]["data"].clone()
+}
+
+fn workflow_row(scratch: &Scratch, id: &str) -> Value {
+    let listed = scratch.json(&["workflow", "list"]);
+    listed["workflows"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("{id} does not list: {listed}")).clone()
+}
+
+/// A switch made here, through the hub, or on the linked machine itself reaches a client of the hub, which lists again on these events.
+#[test]
+fn a_workflow_switched_on_or_off_is_an_event_on_every_machine() {
+    let machines = inbox_machines();
+    let (local, remote) = (&machines.local, &machines.remote);
+    let (mut events, _) = subscribe_to(local, &["inbox", "plugins"]);
+    let job = "workflow:personal:work";
+    for (by, target, machine) in [(local, "local", "local"), (local, REMOTE, REMOTE), (remote, "local", REMOTE)] {
+        let id = format!("{machine}/personal:work");
+        for on in [false, true] {
+            by.json(&["plugin", "job", "set", job, "--on", &on.to_string(), "--machine", target]);
+            event_naming(&mut events, machine, "plugin.changed", "machine", machine);
+            let changed = event_naming(&mut events, machine, "workflow.changed", "workflow", &id);
+            assert_eq!(changed, json!({"machine": machine, "workflow": id, "error": null}));
+            assert_eq!(workflow_row(local, &id)["on"], on, "{id}");
+        }
+        for (switch, runs) in [("disable", false), ("enable", true)] {
+            by.json(&["plugin", switch, "personal", "--machine", target]);
+            event_naming(&mut events, machine, "workflow.changed", "workflow", &id);
+            assert_eq!(workflow_row(local, &id)["stopped"].is_null(), runs, "{id} after plugin {switch}");
+        }
+    }
+}
+
+#[test]
+fn a_schedule_switched_on_or_off_is_an_event_on_every_machine() {
+    let f = Scheduled::new();
+    let local = &f.machines.local;
+    let (mut events, _) = subscribe_to(local, &["workspaces"]);
+    for machine in ["local", REMOTE] {
+        let workspace = format!("{machine}/workspace/personal:same");
+        for on in [true, false] {
+            local.json(&["plugin", "job", "set", "schedule:personal:same#daily", "--on", &on.to_string(), "--machine", machine]);
+            let changed = event_naming(&mut events, machine, "schedule.changed", "workspace", &workspace);
+            assert_eq!(changed["schedule"], "daily", "{changed}");
+            assert_eq!(local.json(&["schedule", "list", "--machine", machine])["schedules"][0]["on"], on, "{workspace}");
+        }
+    }
+}
+
+/// An install loads the workflow first and switches it on after, so the event of the load alone leaves a client with an off row.
+#[test]
+fn an_installed_plugins_workflow_is_an_event_again_once_it_is_switched_on() {
+    let g = Graveyard::new();
+    let local = &g.f.machines.local;
+    let (mut events, _) = subscribe_to(local, &["inbox"]);
+    for machine in ["local", REMOTE] {
+        local.json(&["plugin", "install", &format!("graveyard@{}:0.1.0", g.url), "--trust", "--machine", machine]);
+        let id = format!("{machine}/graveyard:sweep");
+        for _ in ["loaded", "switched on"] {
+            event_naming(&mut events, machine, "workflow.changed", "workflow", &id);
+        }
+        assert_eq!(workflow_row(local, &id)["on"], true, "{id}");
+    }
+}
+
+/// The load of a new workflow is its first event, so a view that lists on it must not read the workflow as off.
 #[test]
 fn a_new_workflow_is_already_on_when_its_event_comes() {
     let machines = inbox_machines();

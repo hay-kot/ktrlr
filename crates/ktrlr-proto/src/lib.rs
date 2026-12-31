@@ -376,13 +376,13 @@ pub enum Topic {
     /// Reviews of sessions' diffs: `review.changed {machine, session, review, open, unseen}` after any review write, with the counts the session tree shows.
     Reviews,
     /// The inbox of the home machine: `inbox.changed {machine, inbox, unread, open}` after an inbox's items or their read marks change or the inbox is made or changed (then also `title` and `folder`),
-    /// `inbox.item {machine, item, inboxes}` after an item is made or changes, `inbox.deleted {machine, inbox}`, `inbox.folder.changed {machine, folder, name, parent, collapsed}` and `inbox.folder.deleted {machine, folder, moved, moved_folders}` after an inbox or folder is made, changed or deleted, `workflow.changed {machine, workflow, error}` after a workflow file is read, and `action.changed {machine, error}` after `actions.yml` is read.
+    /// `inbox.item {machine, item, inboxes}` after an item is made or changes, `inbox.deleted {machine, inbox}`, `inbox.folder.changed {machine, folder, name, parent, collapsed}` and `inbox.folder.deleted {machine, folder, moved, moved_folders}` after an inbox or folder is made, changed or deleted, `workflow.changed {machine, workflow, error}` after a workflow file is read or the workflow is switched on or off, and `action.changed {machine, error}` after `actions.yml` is read.
     Inbox,
     /// Repository memories: `memory.created`, `memory.updated` and `memory.deleted` with `{machine, id, project, repo, kind, status, author_kind}` after a write.
     Memories,
     /// Key/value records: `kv.changed {machine, ns, key, value}` after `kv.set` or after a `kv.delete` that removed a value (`value` is null then).
     Kv,
-    /// Plugins: `plugin.changed {machine}` after a collection, an index, a `plugin.yaml`, `plugins.json` or a plugin's problems change what `plugin.list` answers. It only says the list changed; a client reads `plugin.list` again.
+    /// Plugins: `plugin.changed {machine}` after a collection, an index, a `plugin.yaml`, `plugins.json` or a plugin's problems change what `plugin.list` or `plugin_job.list` answers. It only says a list changed; a client reads them again.
     Plugins,
     /// Shared conversations this machine hosts: `share.changed {machine, share}` after a share is made or changes (a guest asks to join or is let in or out, the code is used up or expires, the share ends). `share` is a `ShareView`, as `share.show` has it.
     Shares,

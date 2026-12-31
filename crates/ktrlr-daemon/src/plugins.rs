@@ -325,6 +325,7 @@ pub(crate) fn workflow_folders(inner: &Inner) -> Vec<WorkflowFolder> {
 }
 
 /// Where a job stands on this machine.
+#[derive(PartialEq)]
 pub(crate) struct JobState {
     /// The job's own switch.
     pub on: bool,
@@ -351,9 +352,12 @@ impl JobState {
 }
 
 pub(crate) fn job_state(inner: &Inner, piece: Piece) -> JobState {
+    job_state_in(&lock(&inner.plugins.view), piece)
+}
+
+fn job_state_in(view: &View, piece: Piece) -> JobState {
     let owner = owner_of(piece);
-    let plugin_off = owner.as_deref().filter(|plugin| switched_off(inner, plugin)).map(|plugin| format!("plugin {plugin} is disabled on this machine"));
-    let view = lock(&inner.plugins.view);
+    let plugin_off = owner.as_deref().filter(|plugin| switched_off(view, plugin)).map(|plugin| format!("plugin {plugin} is disabled on this machine"));
     let switch = find_job(&view.switches, owner.as_deref(), &piece.job());
     let new_reason = switch.is_none().then(|| new_job_reason(&view.switches, owner.as_deref()));
     JobState { on: switch == Some(true), new: switch.is_none(), new_reason, plugin_off }
@@ -379,9 +383,8 @@ fn find_job(file: &StateFile, owner: Option<&str>, job: &str) -> Option<bool> {
 
 /// Only the person's switch stops a plugin's pieces, never a problem on it: an index that has not synced yet, or lost its entry, must
 /// not stop every workflow and schedule of the plugin.
-fn switched_off(inner: &Inner, plugin: &str) -> bool {
-    let view = lock(&inner.plugins.view);
-    view.registry.plugin(plugin).is_some_and(|found| explicit(&view, &found.name).or_else(|| default_enabled(&view, found)) == Some(false))
+fn switched_off(view: &View, plugin: &str) -> bool {
+    view.registry.plugin(plugin).is_some_and(|found| explicit(view, &found.name).or_else(|| default_enabled(view, found)) == Some(false))
 }
 
 /// Records how one run of a piece ended: its panic as the piece's job problem, a run without one as the end of that problem.
@@ -827,18 +830,23 @@ fn read_again(inner: &Arc<Inner>) {
         })
     };
     let watched = watch_targets(&sources, &registry);
-    let (changed, inputs_changed) = {
+    let (changed, inputs_changed, before) = {
         let mut view = lock(&runtime.view);
         let inputs_changed = view.published.is_some() && (view.switches != switches || view.registry != registry);
         view.last_good = last_good;
-        view.registry = registry;
-        view.switches = switches;
+        // Only what `job_state_in` reads.
+        let before = View {
+            registry: std::mem::replace(&mut view.registry, registry),
+            switches: std::mem::replace(&mut view.switches, switches),
+            defaults: std::mem::replace(&mut view.defaults, defaults),
+            ..View::default()
+        };
+        let before = view.published.is_some().then_some(before);
         view.switches_error = switches_error;
-        view.defaults = defaults;
         view.installs = installs;
         view.trusted_sources = trusted_sources;
         view.built_in_folder = path_text(&crate::built_in::folder_in(&inner.options.paths.data_home));
-        (note_view(&mut view), inputs_changed)
+        (note_view(&mut view), inputs_changed, before)
     };
     rewatch(inner, watched);
     crate::plugin_bindings::reconcile(inner);
@@ -848,10 +856,43 @@ fn read_again(inner: &Arc<Inner>) {
     } else if inputs_changed {
         reread_workspaces(inner);
     }
+    if let Some(before) = before {
+        publish_moved_jobs(inner, &before, changed);
+    }
     if inputs_changed {
         // An input value or a plugin.yaml can change what a workflow reads (a `$inputs.<key>` schedule), and the poller reads the files
         // again only when its folders change.
         crate::inbox::reread(inner);
+    }
+}
+
+/// Sends the event of each workflow and schedule whose switch, or whose plugin's switch, is not what it was `before`: their lists carry
+/// that state. `plugin.changed` goes first, for the job list, unless the reload `announced` it already. It goes out bare, not through
+/// `publish_changed`, whose read of the workspaces would wait on itself under a workspace op (`reread_workspaces`).
+///
+/// The jobs are listed after the new switches are in force: one that loads later is read with them, and its own event says so.
+fn publish_moved_jobs(inner: &Arc<Inner>, before: &View, announced: bool) {
+    let workflows = crate::inbox::workflow_ids(&inner.state());
+    let schedules: Vec<(String, String)> =
+        crate::agent_workspaces::schedule_sources(inner).into_iter().flat_map(|source| source.schedules.into_iter().map(move |schedule| (source.key.clone(), schedule.id))).collect();
+    let (workflows, schedules) = {
+        let view = lock(&inner.plugins.view);
+        let moved = |piece: Piece| job_state_in(before, piece) != job_state_in(&view, piece);
+        let workflows: Vec<String> = workflows.into_iter().filter(|id| moved(Piece::Workflow(id))).collect();
+        let schedules: Vec<(String, String)> = schedules.into_iter().filter(|(workspace, id)| moved(Piece::Schedule { workspace, id })).collect();
+        (workflows, schedules)
+    };
+    if workflows.is_empty() && schedules.is_empty() {
+        return;
+    }
+    if !announced {
+        inner.state().hub.publish(Topic::Plugins, "plugin.changed", json!({ "machine": LOCAL }));
+    }
+    for id in &workflows {
+        crate::inbox::publish_workflow(&mut inner.state(), id);
+    }
+    for (workspace, id) in &schedules {
+        crate::scheduler::publish_changed(inner, workspace, id);
     }
 }
 
@@ -1674,14 +1715,15 @@ mod tests {
         std::fs::write(collection.path().join(INDEX_FILE), "schema: 1\nname: c\nplugins:\n  - {name: lab, folder: lab, description: d}\n  - {name: gone, folder: gone, description: d}\n").unwrap();
         let (_dir, daemon) = open_daemon(json!({}), collection.path());
         let inner = &daemon.inner;
-        assert_eq!((switched_off(inner, "lab"), switched_off(inner, "gone"), switched_off(inner, "nothing")), (false, false, false), "a missing folder or an unknown id stops nothing");
+        let off = |plugin: &str| switched_off(&lock(&inner.plugins.view), plugin);
+        assert_eq!((off("lab"), off("gone"), off("nothing")), (false, false, false), "a missing folder or an unknown id stops nothing");
         assert_eq!(owner_of(Piece::Workflow("lab:sweep")).as_deref(), Some("lab"));
 
         set_job_problem(inner, "lab", "workflow:lab:sweep", Some("panicked: boom".into()));
         let rows = plugin_rows(&lock(&inner.plugins.view));
         let lab = rows.iter().find(|row| row.name == "lab").unwrap();
         assert_eq!((lab.state, lab.problems.len(), lab.problems[0].kind.as_str(), lab.problems[0].piece.as_deref()), (PluginState::Problem, 1, "job", Some("workflow:lab:sweep")));
-        assert!(!switched_off(inner, "lab"), "a failed job does not switch its plugin off");
+        assert!(!off("lab"), "a failed job does not switch its plugin off");
         set_job_problem(inner, "lab", "workflow:lab:sweep", None);
         let rows = plugin_rows(&lock(&inner.plugins.view));
         assert_eq!(rows.iter().find(|row| row.name == "lab").unwrap().state, PluginState::Ok);
