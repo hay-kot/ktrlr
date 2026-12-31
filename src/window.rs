@@ -3302,9 +3302,15 @@ impl AppWindow {
         Ok((view, project, Self::owned(args, "path")))
     }
 
-    /// A command that names a Drive pane nobody has seen yet makes it read, as showing it does.
-    fn start_named_drive_pane(&self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((view, _)) = Self::arg(args, "pane").and_then(|pane| self.drive_views.get(pane)) {
+    /// A command makes the Drive views it can act on read, as showing them does. The ones of the open tab are not always drawn:
+    /// another pane can be zoomed over them, and a covered window draws nothing.
+    fn start_drive_views_for(&self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let views = match Self::arg(args, "pane") {
+            Some(DRIVE_PAGE) => self.drive_page.iter().map(|(view, _)| view.clone()).collect(),
+            Some(pane) => self.drive_views.get(pane).iter().map(|(view, _)| view.clone()).collect(),
+            None => self.drive_views_on_screen(),
+        };
+        for view in views {
             view.update(cx, |view, cx| view.start(window, cx));
         }
     }
@@ -3378,7 +3384,7 @@ impl AppWindow {
     /// The Drive commands that answer after a call: `done` gets the reply once, now or when the daemon has answered.
     /// A person's call with the name missing opens the dialog and answers `{ asked }`; `drive.delete` asks first.
     fn drive_command(&mut self, name: &str, args: &Value, person: bool, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_named_drive_pane(args, window, cx);
+        self.start_drive_views_for(args, window, cx);
         if name == "drive.snapshot" {
             return self.drive_snapshot(args, cx, done);
         }
@@ -9918,7 +9924,7 @@ impl AppWindow {
     fn dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
         let active_ctx = self.model.active_tab().map(|c| c.id.clone());
         if name.starts_with("drive.") {
-            self.start_named_drive_pane(a, window, cx);
+            self.start_drive_views_for(a, window, cx);
         }
         match name {
             // ---- spaces
@@ -12900,8 +12906,8 @@ impl AppWindow {
     }
 
     /// `handle`, after the first read of the diff pane the request acts on: a pane nobody has seen yet has no rows to answer from.
-    fn take_request(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(read) = self.first_diff_read(&req, cx) else { return self.handle(req, window, cx) };
+    fn take_request(&mut self, mut req: Request, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(read) = self.first_diff_read(&mut req, cx) else { return self.handle(req, window, cx) };
         cx.spawn_in(window, async move |this, cx| {
             let _ = read.recv().await;
             let _ = this.update_in(cx, |this, window, cx| this.handle(req, window, cx));
@@ -12909,10 +12915,21 @@ impl AppWindow {
         .detach();
     }
 
-    fn first_diff_read(&self, req: &Request, cx: &mut Context<Self>) -> Option<async_channel::Receiver<()>> {
-        let Request::Control { cmd, .. } = req else { return None };
-        cmd["do"].as_str().filter(|name| crate::commands::waits_for_diff_read(name))?;
-        self.diff_view_for(&cmd["args"]).ok()?.update(cx, |view, cx| view.first_read(cx))
+    /// Names the pane in the request, so that it acts on the one it came for when another has the keyboard after the wait.
+    fn first_diff_read(&self, req: &mut Request, cx: &mut Context<Self>) -> Option<async_channel::Receiver<()>> {
+        let args = match req {
+            Request::Control { cmd, .. } if cmd["do"].as_str().is_some_and(crate::commands::waits_for_diff_read) => &mut cmd["args"],
+            Request::Run { name, args } if crate::commands::waits_for_diff_read(name) => args,
+            _ => return None,
+        };
+        let view = self.diff_view_for(args).ok()?;
+        let read = view.update(cx, |view, cx| view.first_read(cx))?;
+        let pane = self.diff_views.iter().find(|(_, (v, _))| *v == view).map(|(pane, _)| pane.clone())?;
+        if args.is_null() {
+            *args = json!({});
+        }
+        args.as_object_mut()?.insert("pane".to_owned(), json!(pane));
+        Some(read)
     }
 
     fn handle(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
@@ -19806,6 +19823,73 @@ mod tests {
         assert!(answer.try_recv().expect("the answer comes once the read ended")["target"].is_object());
 
         view.read_with(cx, |this, _| assert_eq!(this.model.tab(&drives[5].0).unwrap().name, "My plan", "a tab that waits keeps its name"));
+    }
+
+    #[test]
+    fn a_command_starts_the_pane_it_acts_on_and_stays_on_it() {
+        in_own_process("commands_on_waiting_panes");
+    }
+
+    #[gpui::test]
+    fn commands_on_waiting_panes(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("commands_on_waiting_panes") {
+            return;
+        }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let ids = ["s-0", "s-1"];
+        crate::daemon::set_sessions_for_test(ids.iter().map(|id| json!({"id": id, "name": id, "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})).collect());
+        // Nothing is drawn inside one update, as in a covered window.
+        let diffs = view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            let mut diffs = Vec::new();
+            let mut drives = Vec::new();
+            for id in ids {
+                this.model.add_space(id, "", "/r/app", crate::model::Tab::new(&format!("tab-{id}"), "", &format!("pane-{id}"), &format!("t-{id}")));
+                let mut open = |kind: &str, props: serde_json::Value| {
+                    let added = this.new_view_tab(Some(id.to_owned()), "View", kind, props, false).unwrap();
+                    (added["tab"].as_str().unwrap().to_owned(), added["pane"].as_str().unwrap().to_owned())
+                };
+                diffs.push(open(crate::diff_view::VIEW, json!({})));
+                drives.push(open(crate::drive_view::VIEW, json!({ "project": "local/drive/a/app", "path": "plan.md" })));
+            }
+            this.model.select_tab(&drives[0].0);
+            this.sync(window, cx);
+            this.sync_pane_views(window, cx);
+            let waiting = |this: &super::AppWindow, pane: &str, cx: &gpui::App| this.drive_views[pane].0.read(cx).is_waiting();
+            assert!(waiting(this, &drives[0].1, cx) && waiting(this, &drives[1].1, cx));
+            this.run_as("drive.collapse_all", json!({}), false, window, cx);
+            assert!(!waiting(this, &drives[0].1, cx), "a command without a pane acts on the one on screen");
+            assert!(waiting(this, &drives[1].1, cx));
+            this.drive_command("drive.move", &json!({ "pane": drives[1].1, "path": "plan.md", "to": "b.md" }), false, false, Box::new(|_| {}), window, cx);
+            assert!(!waiting(this, &drives[1].1, cx), "a command that answers later starts its pane too");
+            let page = this.ensure_drive_page(window, cx);
+            this.run_as("drive.collapse_all", json!({ "pane": super::DRIVE_PAGE }), false, window, cx);
+            assert!(!page.read(cx).is_waiting(), "the Drive page is named page");
+            this.run_as("diff.target", json!({ "pane": diffs[1].1, "base": "staged" }), false, window, cx);
+            diffs
+        });
+        cx.run_until_parked();
+
+        let (reply, answer) = std::sync::mpsc::channel();
+        view.update_in(cx, |this, window, cx| {
+            this.model.select_tab(&diffs[0].0);
+            this.sync(window, cx);
+            assert_eq!(this.model.focused_pane().as_deref(), Some(diffs[0].1.as_str()));
+            let mut from_mod = crate::mods::Request::Run { name: "diff.viewed".into(), args: json!(null) };
+            assert!(this.first_diff_read(&mut from_mod, cx).is_some(), "a mod's command waits for the rows too");
+            this.take_request(crate::mods::Request::Control { cmd: json!({ "do": "diff.fold" }), reply }, window, cx);
+            assert!(answer.try_recv().is_err(), "the command waits");
+            this.model.select_tab(&diffs[1].0);
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        let target = answer.try_recv().expect("an answer")["target"].clone();
+        assert_ne!(target["base"], json!("staged"), "the command came for the pane that had the keyboard then: {target}");
     }
 
     #[test]

@@ -333,7 +333,7 @@ mod tests {
     fn a_command_that_waits_for_a_diff_panes_first_read_gets_the_long_timeout() {
         let secs = |name: &str| answer_timeout(&json!({ "do": name })).as_secs();
         assert_eq!((secs("diff.comment"), secs("tab.new"), secs("drive.move")), (30, 30, 30));
-        assert_eq!((secs("diff.target"), secs("tab.select")), (5, 5), "these answer at once");
+        assert_eq!((secs("diff.target"), secs("diff.target:staged"), secs("tab.select")), (5, 5, 5), "these answer at once");
     }
 
     #[test]

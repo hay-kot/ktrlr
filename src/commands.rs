@@ -1065,6 +1065,8 @@ pub fn replies_later(name: &str) -> bool {
 /// Commands that act on what a diff pane shows, so on a pane nobody has seen yet the answer waits for its first read.
 /// `diff.open` and `diff.target` pick what is read, so they have nothing to wait for.
 pub fn waits_for_diff_read(name: &str) -> bool {
+    // `diff.target:staged` is `diff.target` too.
+    let name = name.split(':').next().unwrap_or_default();
     name.starts_with("diff.") && !matches!(name, "diff.open" | "diff.target")
 }
 

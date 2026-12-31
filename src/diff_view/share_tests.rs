@@ -302,3 +302,46 @@ fn the_host_comments_on_its_own_diff_by_path_with_the_version_it_read(cx: &mut T
     let acts = std::mem::take(&mut *calls.acts.lock().unwrap());
     assert_eq!(acts, [("share.send_threads".to_owned(), json!({ "share": "local/sh-dv", "diff": true, "seen": 2 }))], "one Send takes the threads of the whole diff");
 }
+
+#[derive(Default)]
+struct Asked(Mutex<Vec<String>>);
+
+impl SessionCalls for Asked {
+    fn risk(&self, _: &str) -> Result<crate::session_risk::Risk, String> {
+        Err("not a session".to_owned())
+    }
+
+    fn lifecycle(&self, command: &str, _: Value) -> Result<Value, RpcError> {
+        self.0.lock().unwrap().push(command.to_owned());
+        Ok(json!({}))
+    }
+}
+
+struct Tab {
+    view: Entity<DiffView>,
+    shown: bool,
+}
+
+impl Render for Tab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().children(self.shown.then(|| self.view.clone()))
+    }
+}
+
+#[gpui::test]
+fn a_share_pane_reads_its_threads_once_it_is_drawn(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let calls = Arc::new(Asked::default());
+    let asked = calls.clone();
+    let (tab, cx) =
+        cx.add_window_view(move |window, cx| Tab { view: cx.new(|cx| DiffView::shared("s-1".into(), Arc::new(HostDiff), Source::Hosted("sh-hidden".into()), asked, None, window, cx)), shown: false });
+    cx.run_until_parked();
+    assert_eq!(*calls.0.lock().unwrap(), Vec::<String>::new(), "nobody has seen the pane");
+    tab.update(cx, |tab, cx| {
+        tab.shown = true;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    assert!(calls.0.lock().unwrap().iter().any(|call| call == "share.threads"));
+}

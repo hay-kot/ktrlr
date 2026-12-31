@@ -147,8 +147,9 @@ pub struct DriveView {
     file_seen: u64,
     /// Renews the linked file's watch on its machine while the view is open.
     _file_lease: Option<Task<()>>,
-    /// Set until the view is first drawn, with the `drive_document_named` count of its document. It reads nothing until then: a
-    /// relaunch restores every session's documents, and the ones nobody looks at filled the queue the shown one waits in (t-04bkriaq).
+    /// Set until the view's first draw or until something needs it sooner, with the `drive_document_named` count of its document.
+    /// It reads nothing until then: a relaunch restores every session's documents, and the ones nobody looks at filled the queue
+    /// the shown one waits in (t-04bkriaq).
     waiting: Option<u64>,
     backend: Arc<dyn Backend>,
     projects: Load<Projects>,
@@ -571,7 +572,8 @@ impl DriveView {
     /// A linked file outside Drive keeps showing: someone opened that file.
     fn follow_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let scope = crate::machine_scope::get();
-        if scope == self.scope_seen || self.file.is_some() {
+        // Until the projects are listed there is no machine to compare with: the change counts once they are.
+        if scope == self.scope_seen || self.file.is_some() || !matches!(self.projects, Load::Ready(_)) {
             return;
         }
         self.scope_seen = scope.clone();
@@ -4546,6 +4548,28 @@ mod tests {
             assert_eq!(v.listed_memories(), ["mem-a"]);
         });
         assert_eq!(opened_path(&events), Some(Some("plans/plan.md".to_owned())));
+    }
+
+    #[gpui::test]
+    fn a_reconnect_before_the_first_draw_reads_nothing_twice(cx: &mut gpui::TestAppContext) {
+        let flaky = flaky();
+        let (tab, view, _, cx) = hidden(cx, flaky.clone(), json!({ "project": LOCAL, "path": "plans/plan.md" }));
+        crate::daemon::count_connect_for_test();
+        show(&tab, cx);
+        news(&view, cx);
+        assert_eq!(flaky.asked.lock().unwrap().iter().filter(|op| **op == "drive.read").count(), 1);
+    }
+
+    #[gpui::test]
+    fn a_machine_picked_while_a_pane_is_hidden_counts_once_it_is_drawn(cx: &mut gpui::TestAppContext) {
+        crate::machine_scope::set(None);
+        let (tab, view, _, cx) = hidden(cx, flaky(), json!({ "project": LOCAL, "path": "plans/plan.md" }));
+        crate::machine_scope::set(Some("box"));
+        show(&tab, cx);
+        draw(cx);
+        let project = view.read_with(cx, |v, _| v.project().map(str::to_owned));
+        crate::machine_scope::set(None);
+        assert_eq!(project, None, "box has no project here, and the pane leaves this computer's");
     }
 
     #[gpui::test]
