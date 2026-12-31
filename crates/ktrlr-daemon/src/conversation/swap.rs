@@ -171,11 +171,8 @@ pub(crate) fn switch_agent(inner: &Arc<Inner>, input: SessionSwitchIn, agent: Op
             notes.push(format!("{} did not take the handoff message: {}", to.as_str(), e.message));
         }
     }
-    let record = resolve(&inner.state(), &session.id)?;
-    let terminals = agent_sessions::live_terminals(inner, &record);
-    let mut state = inner.state();
-    state.live.terminals.insert(record.id.clone(), terminals);
-    let session = publish(&mut state, &record, "session.updated");
+    let terminals = agent_sessions::live_terminals(inner, &session);
+    let session = agent_sessions::publish_with_terminals(&mut inner.state(), &session.id, terminals, "session.updated")?;
     Ok(SessionSwitched { session, how, summary, fallback: (!notes.is_empty()).then(|| notes.join("; ")) })
 }
 

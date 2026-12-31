@@ -1074,6 +1074,16 @@ pub(crate) fn update_record(inner: &Arc<Inner>, id: &str, terminals: Option<Vec<
     Ok(publish(&mut state, &session, "session.updated"))
 }
 
+/// Publishes session `id` with the `terminals` that core answered. Core can take long, and the session can be stopped or deleted meanwhile:
+/// the event says how it is now, and one that is not active keeps no terminals.
+pub(crate) fn publish_with_terminals(state: &mut State, id: &str, terminals: Vec<Terminal>, kind: &str) -> Result<SessionView, RpcError> {
+    let session = state.sessions.get(id).map_err(store_error)?;
+    if session.state == SessionState::Active {
+        state.live.terminals.insert(session.id.clone(), terminals);
+    }
+    Ok(publish(state, &session, kind))
+}
+
 /// Sessions a previous daemon left `creating` will never finish: their thread went with it.
 pub(crate) fn fail_leftovers(store: &mut sessions::SessionStore) {
     match store.fail_creating(Timestamp::now()) {
@@ -1323,13 +1333,7 @@ fn session_terminals(inner: &Arc<Inner>, session: &str, include_ended: bool) -> 
 fn start_terminals(inner: &Arc<Inner>, session: &Session, since: Since, prompt: Option<&str>) -> Result<SessionView, RpcError> {
     let failed = spawn_terminals(inner, session, since, prompt, &mut |_| {})?;
     let terminals = live_terminals(inner, session);
-    let view = {
-        let mut state = inner.state();
-        // The start may have given an agent a conversation id: publish the record as stored.
-        let session = state.sessions.get(&session.id).unwrap_or_else(|_| session.clone());
-        state.live.terminals.insert(session.id.clone(), terminals);
-        publish(&mut state, &session, "session.updated")
-    };
+    let view = publish_with_terminals(&mut inner.state(), &session.id, terminals, "session.updated")?;
     if !failed.is_empty() {
         return Err(RpcError::new(ErrorKind::Unavailable, format!("session {} started without some terminals: {}", session.id, failed.join("; ")))
             .hint(format!("stop it with `ktrl session stop {}`, fix the cause, then start it again", session.id)));
@@ -1628,11 +1632,9 @@ pub(crate) fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, 
         settle_exited_agents(inner, &active);
     }
     crate::conversation::resume(inner, &active);
-    let record = resolve(&inner.state(), &active.id).unwrap_or(active);
-    let terminals = live_terminals(inner, &record);
-    let mut state = inner.state();
-    state.live.terminals.insert(record.id.clone(), terminals);
-    view.map(|_| publish(&mut state, &record, "session.updated"))
+    let terminals = live_terminals(inner, &active);
+    let shown = publish_with_terminals(&mut inner.state(), &active.id, terminals, "session.updated");
+    view.and(shown)
 }
 
 fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, RpcError> {
@@ -1742,10 +1744,8 @@ fn open_terminal(inner: &Arc<Inner>, input: &SessionOpenIn, session: Session, li
         }
     };
     let terminals = live_terminals(inner, &active);
-    let mut state = inner.state();
-    let active = state.sessions.get(&active.id).unwrap_or(active);
-    state.live.terminals.insert(active.id.clone(), terminals);
-    Ok(SessionOpenOut { session: publish(&mut state, &active, "session.updated"), terminal: Some(address), conversation: None, agent: (role == Role::Agent).then_some(name) })
+    let session = publish_with_terminals(&mut inner.state(), &active.id, terminals, "session.updated")?;
+    Ok(SessionOpenOut { session, terminal: Some(address), conversation: None, agent: (role == Role::Agent).then_some(name) })
 }
 
 /// `session.open` of an agent. The program is the one `agent` names, else the session's own. An agent of that program that does not run
@@ -1850,13 +1850,9 @@ fn open_agent(inner: &Arc<Inner>, input: &SessionOpenIn, session: Session, live:
             undo(inner);
             return Err(e);
         }
-        let record = resolve(&inner.state(), &active.id)?;
-        let terminals = live_terminals(inner, &record);
-        let mut state = inner.state();
-        state.live.terminals.insert(record.id.clone(), terminals);
-        let view = publish(&mut state, &record, "session.updated");
-        drop(state);
-        return Ok(SessionOpenOut { session: view, terminal: None, conversation: Some(OpenedConversation { terminal: row.name.clone() }), agent: Some(row.name) });
+        let terminals = live_terminals(inner, &active);
+        let session = publish_with_terminals(&mut inner.state(), &active.id, terminals, "session.updated")?;
+        return Ok(SessionOpenOut { session, terminal: None, conversation: Some(OpenedConversation { terminal: row.name.clone() }), agent: Some(row.name) });
     }
     let configure = |spec: &mut RunSpec| {
         if let Some(tab) = &input.tab {
@@ -1872,10 +1868,8 @@ fn open_agent(inner: &Arc<Inner>, input: &SessionOpenIn, session: Session, live:
         }
     };
     let terminals = live_terminals(inner, &active);
-    let mut state = inner.state();
-    let active = state.sessions.get(&active.id).unwrap_or(active);
-    state.live.terminals.insert(active.id.clone(), terminals);
-    Ok(SessionOpenOut { session: publish(&mut state, &active, "session.updated"), terminal: Some(address), conversation: None, agent: Some(row.name) })
+    let session = publish_with_terminals(&mut inner.state(), &active.id, terminals, "session.updated")?;
+    Ok(SessionOpenOut { session, terminal: Some(address), conversation: None, agent: Some(row.name) })
 }
 
 /// Whether agent `name` is one of the session's running agents. Not once the session is gone or something ended the agent.

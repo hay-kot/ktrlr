@@ -21,7 +21,7 @@ use serde_json::Value;
 use sessions::view::SessionView;
 use sessions::{AgentRecord, AgentState, Identity, Kind, Launch, Session, State as SessionState};
 
-use crate::agent_sessions::{self, live_terminals, publish, update_record, wrong_state};
+use crate::agent_sessions::{self, live_terminals, publish_with_terminals, update_record, wrong_state};
 use crate::agent_workspaces::{self, ChatWorkspace};
 use crate::errors::store_error;
 use crate::{Inner, agent_rows, pins};
@@ -233,16 +233,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
     }
     drop(planned);
     let terminals = live_terminals(inner, &session);
-    let (session, view) = {
-        let mut state = inner.state();
-        // Core can take long to answer, and the chat can be stopped or deleted meanwhile: the event says how it is now.
-        let session = state.sessions.get(&session.id).map_err(store_error)?;
-        if session.state == SessionState::Active {
-            state.live.terminals.insert(session.id.clone(), terminals);
-        }
-        let view = publish(&mut state, &session, "session.created");
-        (session, view)
-    };
+    let view = publish_with_terminals(&mut inner.state(), &session.id, terminals, "session.created")?;
     agent_workspaces::chats_changed(inner, &key);
     if in_view {
         // As for a checkout's session: the chat exists and its agent is placed, so a start that fails shows in the
@@ -336,14 +327,9 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
     // One that exited while the others still started was left alone then.
     agent_sessions::settle_exited_agents(inner, &active);
     agent_sessions::after_close(inner, &session.id);
-    let record = inner.state().sessions.get(&session.id).map_err(store_error)?;
-    let terminals = live_terminals(inner, &record);
-    let view = {
-        let mut state = inner.state();
-        state.live.terminals.insert(record.id.clone(), terminals);
-        publish(&mut state, &record, "session.updated")
-    };
-    crate::conversation::resume(inner, &record);
+    let terminals = live_terminals(inner, &active);
+    let view = publish_with_terminals(&mut inner.state(), &session.id, terminals, "session.updated")?;
+    crate::conversation::resume(inner, &active);
     Ok(view)
 }
 

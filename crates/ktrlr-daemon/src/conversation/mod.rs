@@ -2941,12 +2941,7 @@ fn launch_terminal(inner: &Arc<Inner>, slot: &Slot, agent: Agent, starting: &Sta
 fn show_terminals(inner: &Arc<Inner>, session: &Session, key: &ConvKey) -> Result<(), RpcError> {
     let terminals = agent_sessions::live_terminals(inner, session);
     let mut state = inner.state();
-    // As it is now: something may have ended the session since.
-    let record = resolve(&state, &session.id)?;
-    if record.state == SessionState::Active {
-        state.live.terminals.insert(record.id.clone(), terminals);
-    }
-    publish(&mut state, &record, "session.updated");
+    agent_sessions::publish_with_terminals(&mut state, &session.id, terminals, "session.updated")?;
     publish_changed(&mut state, key);
     Ok(())
 }
@@ -6029,12 +6024,9 @@ fn adopt(inner: &Arc<Inner>, caller: Option<&Caller>, input: ConversationAdoptIn
         tracing::warn!(terminal = %terminal.address, "cannot label the agent terminal with its new conversation: {}", e.message);
     }
     tracing::info!(session = %session.id, terminal = %name, "the agent terminal moved to another conversation");
-    let record = resolve(&inner.state(), &session.id)?;
-    let terminals = agent_sessions::live_terminals(inner, &record);
-    let mut state = inner.state();
-    state.live.terminals.insert(record.id.clone(), terminals);
-    publish(&mut state, &record, "session.updated");
-    Ok(ConversationAdoptOut { session: record.id, terminal: name, agent_session_id: id })
+    let terminals = agent_sessions::live_terminals(inner, &session);
+    agent_sessions::publish_with_terminals(&mut inner.state(), &session.id, terminals, "session.updated")?;
+    Ok(ConversationAdoptOut { session: session.id, terminal: name, agent_session_id: id })
 }
 
 /// Checks that `agent`, when a call names one, is an agent of the session. The call acts on the session whatever it names.

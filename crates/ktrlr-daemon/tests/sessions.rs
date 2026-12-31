@@ -27909,6 +27909,114 @@ fn a_chat_stopped_at_any_point_of_its_create_reads_stopped_everywhere() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Stops a session at each look at core's terminals that `op` makes while the session is active, one look a run, and answers the runs after
+/// which the session or the last event about it does not say stopped. `setup` answers the session that `op` acts on.
+#[cfg(unix)]
+fn not_stopped_after_a_stop_during(op: &'static str, params: &Value, setup: impl Fn() -> (Harness, Value)) -> Vec<String> {
+    let (mut wrong, mut stops) = (Vec::new(), 0);
+    for nth in 0.. {
+        let (h, id) = setup();
+        let mut conn = h.conn();
+        let mut sub = h.conn();
+        sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+        let mut params = params.clone();
+        params["session"] = id.clone();
+        let (mut held, mut release) = hold_in(&h.fake.list_hold);
+        let running = aside(&h, op, params);
+        let looked = |held: &Receiver<()>| {
+            let mut got = false;
+            wait_until("a look at the terminals, or the answer", || {
+                got = got || held.try_recv().is_ok();
+                got || running.is_finished()
+            });
+            got
+        };
+        let mut reached = looked(&held);
+        for _ in 0..nth {
+            if !reached {
+                break;
+            }
+            let next = hold_in(&h.fake.list_hold);
+            release.send(()).unwrap();
+            (held, release) = next;
+            reached = looked(&held);
+        }
+        if !reached {
+            break;
+        }
+        if state_of(&h, id.as_str().unwrap()) != "active" {
+            release.send(()).unwrap();
+            let _ = running.join().unwrap();
+            continue;
+        }
+        stops += 1;
+        conn.call("session.stop", json!({"session": id})).unwrap();
+        release.send(()).unwrap();
+        let _ = running.join().unwrap();
+
+        let shown = conn.call("session.show", json!({"session": id})).unwrap();
+        conn.call("session.delete", json!({"session": id, "force": true})).unwrap();
+        let mut told = Vec::new();
+        sub.event_matching(|kind, data| {
+            if data["id"] == id && kind != "session.deleted" {
+                told.push(data["state"].clone());
+            }
+            data["id"] == id && kind == "session.deleted"
+        });
+        let terminals = shown["terminals"].as_array().map_or(0, Vec::len);
+        if shown["state"] != "stopped" || terminals != 0 || told.last() != Some(&json!("stopped")) {
+            wrong.push(format!("{op}, look {nth}: shown {} with {terminals} terminals, told {told:?}", shown["state"]));
+        }
+    }
+    assert!(stops > 0, "{op} looked at no terminals while the session was active");
+    wrong
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chat_stopped_while_its_start_waits_for_core_reads_stopped_everywhere() {
+    let wrong = not_stopped_after_a_stop_during("session.start", &json!({}), || {
+        let h = schedule_harness("");
+        let mut conn = h.conn();
+        let id = conn.call("session.create", json!({"name": "again", "workspace": HOME})).unwrap()["id"].clone();
+        conn.call("session.stop", json!({"session": id})).unwrap();
+        (h, id)
+    });
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_coding_session_stopped_while_a_call_that_starts_it_waits_for_core_reads_stopped_everywhere() {
+    let mut wrong = Vec::new();
+    for view in ["terminal", "conversation"] {
+        for (op, params) in [("session.start", json!({})), ("session.open", json!({"terminal": "agent"})), ("session.open", json!({"terminal": "shell"}))] {
+            let found = not_stopped_after_a_stop_during(op, &params, || {
+                let h = Harness::start_with_stub_agents(STUB_CLAUDE);
+                open_in_live(&h, json!({"claude": view}));
+                let mut conn = h.conn();
+                let id = create_id(&mut conn, json!({"name": "again", "path": h.folder("again"), "agent": "claude"}));
+                conn.call("session.stop", json!({"session": id})).unwrap();
+                (h, json!(id))
+            });
+            wrong.extend(found.into_iter().map(|found| format!("{view} {params}: {found}")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The session runs already, so a stop can also come before the switch starts anything.
+#[cfg(unix)]
+#[test]
+fn a_session_stopped_while_a_switch_to_another_agent_waits_for_core_reads_stopped_everywhere() {
+    let wrong = not_stopped_after_a_stop_during("session.switch", &json!({"to": "pi", "force": true}), || {
+        let h = Harness::start_with_stub_agents(STUB_CLAUDE);
+        let id = claude_that_can(&h, "session.switch");
+        (h, json!(id))
+    });
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_chat_whose_agent_core_cannot_start_is_not_saved() {
