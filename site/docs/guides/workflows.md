@@ -7,7 +7,7 @@ description: Poll GitHub searches and commands, route what they find with script
 
 A workflow is a YAML file of nodes and wires. Sources poll a GitHub search, a command or a schedule. Other nodes deliver items to [inboxes](inbox.md), raise notifications, start chats and sessions or file tasks.
 
-![The Failing builds workflow tab: an exec source named builds wired to a deliver node and to a script that feeds a notify node. The Workflows section lists Failing builds under This computer.](../assets/shots/shot-workflows-graph.webp)
+![The Failing builds workflow tab: a Command node named builds wired to an Inbox node and to a Script node that feeds a Notification node. The Workflows section lists Failing builds with two other workflows.](../assets/shots/shot-workflows-graph.webp)
 
 ## How workflows work
 
