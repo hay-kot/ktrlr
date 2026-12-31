@@ -13,6 +13,7 @@ use crate::new_session::machine_label;
 use crate::run_view::text;
 use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::settings::{self, color as c, z};
+use crate::sidebar_list::under_machines;
 use crate::ui;
 use crate::ui::section_meter::{SectionMeter, SectionPart};
 
@@ -326,19 +327,9 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
         let narrowing = filtering && listing.inboxes.iter().any(|i| i.machine == name && !i.passes(filter));
         let mut tree = Vec::new();
         Tree { folders, inboxes: mine, filtering: narrowing }.push_level(None, 0, &mut tree);
-        groups.push((name, unreachable, tree));
+        groups.push(((name, unreachable), tree));
     }
-    // A machine's label sorts rows from different machines; over one machine's rows it costs a line and says nothing. A machine that
-    // does not answer then shows only in the connection strip.
-    let labelled = !filter.one_machine() && groups.iter().filter(|(_, _, tree)| !tree.is_empty()).count() > 1;
-    let mut out = Vec::new();
-    for (name, unreachable, mut tree) in groups {
-        if labelled {
-            out.push(PanelRow::Machine { name: name.to_owned(), unreachable });
-        }
-        out.append(&mut tree);
-    }
-    out
+    under_machines(groups, filter.one_machine(), |(name, unreachable)| PanelRow::Machine { name: name.to_owned(), unreachable })
 }
 
 /// One machine's folders and the inboxes that pass the filter, laid out as a tree.

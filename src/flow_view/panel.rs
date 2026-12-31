@@ -1,4 +1,4 @@
-//! The Workflows section of Code's sidebar: each machine as a label, under it one row (`ui::tree::SESSIONS`, depth 0)
+//! The Workflows section of Code's sidebar: each machine as a label when more than one has rows, under it one row (`ui::tree::SESSIONS`, depth 0)
 //! per workflow. The window draws the section heading, and this draws the rows under it. The panel only reads
 //! `workflow.list`; opening, creating, refreshing and deleting go through the window's commands.
 
@@ -13,6 +13,7 @@ use crate::new_session::machine_label;
 use crate::run_view::text;
 use crate::sessions::filter::{Filter, InboxFacts, Kind};
 use crate::settings::{color as c, z};
+use crate::sidebar_list::under_machines;
 use crate::ui::section_meter::{SectionMeter, SectionPart};
 use crate::ui::{self, time};
 
@@ -148,10 +149,10 @@ pub enum PanelRow {
     Workflow(WorkflowEntry),
 }
 
-/// The rows top to bottom: per machine its label, then its workflows by title. A machine with no workflows shows only while it does
-/// not answer, so the strip's reason has a place to point at. A machine that `machines` does not list still shows when it has rows.
-/// With a filter, only the workflows it matches show; an unreachable machine stays while its machine and the workflow kind pass,
-/// because hiding it would hide why a workflow is missing.
+/// The rows top to bottom: per machine its label (only when more than one machine has rows, `under_machines`), then its workflows by
+/// title. Beside others with rows, a machine that does not answer keeps its label, so the strip's reason has a place to point at. A
+/// machine that `machines` does not list still shows when it has rows. With a filter, only the workflows it matches show; an
+/// unreachable machine stays while its machine and the workflow kind pass, because hiding it would hide why a workflow is missing.
 pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
     let filtering = !filter.is_empty();
     let mut names: Vec<&str> = listing.machines.iter().map(|m| m.name.as_str()).collect();
@@ -160,7 +161,7 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
             names.push(machine);
         }
     }
-    let mut out = Vec::new();
+    let mut groups = Vec::new();
     for name in names.into_iter().filter(|n| filter.in_scope(n)) {
         let unreachable = listing.machines.iter().find(|m| m.name == name).and_then(MachineEntry::problem).is_some();
         let mut mine: Vec<&WorkflowEntry> = listing.workflows.iter().filter(|w| w.machine == name && w.passes(filter)).collect();
@@ -169,12 +170,9 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
             continue;
         }
         mine.sort_by_cached_key(|w| (w.title.to_lowercase(), w.id.clone()));
-        if !filter.one_machine() {
-            out.push(PanelRow::Machine { name: name.to_owned(), unreachable });
-        }
-        out.extend(mine.into_iter().cloned().map(PanelRow::Workflow));
+        groups.push(((name, unreachable), mine.into_iter().cloned().map(PanelRow::Workflow).collect()));
     }
-    out
+    under_machines(groups, filter.one_machine(), |(name, unreachable)| PanelRow::Machine { name: name.to_owned(), unreachable })
 }
 
 pub enum PanelEvent {
@@ -492,11 +490,11 @@ mod tests {
     fn the_filter_keeps_the_workflows_it_matches_and_drops_machines_with_none_left() {
         let listing = Listing::from_reply(&reply());
         let shown = |q: &str| rows(&listing, &Filter::parse(q)).iter().map(at).collect::<Vec<_>>();
-        assert_eq!(shown("tag:project/demo"), ["machine local", "local/wf-triage", "machine gone"], "a machine with no match loses its label, but one that is down keeps it for the strip");
-        assert_eq!(shown("kind:workflow machine:box"), ["machine box", "box/wf-nightly"]);
-        assert_eq!(shown("nightly"), ["machine box", "box/wf-nightly", "machine gone"], "words match the title");
+        assert_eq!(shown("tag:project/demo"), ["local/wf-triage"], "one machine with a match needs no label, and one that is down shows in the strip");
+        assert_eq!(shown("kind:workflow machine:box"), ["box/wf-nightly"]);
+        assert_eq!(shown("nightly"), ["box/wf-nightly"], "words match the title");
         assert_eq!(shown("kind:inbox"), Vec::<String>::new(), "another kind hides every workflow");
-        assert_eq!(shown("machine:gone"), ["machine gone"], "an unreachable machine the filter names keeps its label for the strip");
+        assert_eq!(shown("machine:gone"), Vec::<String>::new(), "only the strip speaks for a machine that is down");
         assert_eq!(rows(&listing, &Filter::default()).len(), 7, "an empty filter lists everything");
     }
 
@@ -574,10 +572,11 @@ mod tests {
         let mut listing = Listing::from_reply(&reply());
         listing.workflows.retain(|w| w.machine != "box");
         let shown: Vec<String> = rows(&listing, &Filter::default()).iter().map(at).collect();
-        assert!(!shown.contains(&"machine box".to_owned()), "{shown:?}");
+        assert_eq!(shown, ["local/wf-alpha", "local/wf-polls", "local/wf-triage"], "one machine with rows takes no label, not this computer's either");
         assert_eq!(listing.strip_lines(), ["Couldn't connect to gone: ssh timed out"]);
-        let down: Vec<bool> = rows(&listing, &Filter::default()).into_iter().filter_map(|r| if let PanelRow::Machine { unreachable, .. } = r { Some(unreachable) } else { None }).collect();
-        assert_eq!(down, [false, true]);
+        let down: Vec<bool> =
+            rows(&Listing::from_reply(&reply()), &Filter::default()).into_iter().filter_map(|r| if let PanelRow::Machine { unreachable, .. } = r { Some(unreachable) } else { None }).collect();
+        assert_eq!(down, [false, false, true], "beside two machines with rows, the one that is down keeps its label");
         assert_eq!(MachineEntry { name: "x".into(), state: "connected".into(), error: None }.problem(), None);
     }
 

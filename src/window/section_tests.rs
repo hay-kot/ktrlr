@@ -213,8 +213,8 @@ fn smallest_sections(cx: &mut gpui::TestAppContext) {
     for id in ["inbox", "workflows", "probe"] {
         drag_smallest(&view, cx, id);
     }
-    for (id, third) in [("inbox", "inbox-panel-row-local/in-2"), ("workflows", "workflows-panel-row-local/wf-1")] {
-        assert!(under(cx, id, third) >= 0.0, "{id} keeps a few whole rows in view");
+    for (id, third) in [("inbox", "inbox-panel-row-local/in-2"), ("workflows", "workflows-panel-row-local/wf-10")] {
+        assert!(under(cx, id, third) >= 0.0, "{id} keeps three whole rows in view");
     }
     let heights = ["inbox", "workflows", "probe"].map(|id| tall(cx, id));
     assert!(heights.iter().all(|h| (h - heights[0]).abs() <= 1.0) && heights[0] < 200.0, "one smallest height for every long list: {heights:?}");

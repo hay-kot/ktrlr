@@ -46,12 +46,15 @@ pub enum Line {
     Entry(Entry),
 }
 
-/// Each machine as a label, this computer first, then its entries in the order given.
-/// A machine with no entries has no label, and under a one-machine scope none has.
+/// The rows of each machine under its `label`. A label tells rows of different machines apart, so none shows unless more than one
+/// machine has rows. A machine that does not answer and has none then shows only in the connection strip.
+pub fn under_machines<M, R>(groups: Vec<(M, Vec<R>)>, one_machine: bool, label: impl Fn(M) -> R) -> Vec<R> {
+    let labelled = !one_machine && groups.iter().filter(|(_, rows)| !rows.is_empty()).count() > 1;
+    groups.into_iter().flat_map(|(machine, rows)| labelled.then(|| label(machine)).into_iter().chain(rows)).collect()
+}
+
+/// The entries in the order given, this computer's first, under their machines (`under_machines`).
 pub fn lines(entries: Vec<Entry>) -> Vec<Line> {
-    if crate::machine_scope::one_machine() {
-        return entries.into_iter().map(Line::Entry).collect();
-    }
     let mut machines: Vec<String> = Vec::new();
     for e in &entries {
         if !machines.contains(&e.machine) {
@@ -59,12 +62,9 @@ pub fn lines(entries: Vec<Entry>) -> Vec<Line> {
         }
     }
     machines.sort_by_key(|m| m != crate::daemon::LOCAL_MACHINE);
-    let mut out = Vec::new();
-    for machine in machines {
-        out.push(Line::Machine(machine.clone()));
-        out.extend(entries.iter().filter(|e| e.machine == machine).cloned().map(Line::Entry));
-    }
-    out
+    let of = |machine: &str| entries.iter().filter(|e| e.machine == machine).cloned().map(Line::Entry).collect();
+    let groups = machines.into_iter().map(|m| (m.clone(), of(&m))).collect();
+    under_machines(groups, crate::machine_scope::one_machine(), Line::Machine)
 }
 
 /// Whether a task belongs in the Tasks section: one that is still to do. Done and cancelled tasks stay on the Tasks page.
@@ -304,9 +304,9 @@ mod tests {
     #[test]
     fn the_code_filter_narrows_tasks_by_tag_machine_repo_and_title() {
         assert_eq!(ids("tag:project/demo"), ["machine local", "t-wip", "t-old", "machine box", "box/t-far"]);
-        assert_eq!(ids("machine:box"), ["machine box", "box/t-far"]);
-        assert_eq!(ids("repo:api"), ["machine local", "t-old"], "repo: narrows tasks that name a repo and drops those without one");
-        assert_eq!(ids("wire"), ["machine local", "t-wip"]);
+        assert_eq!(ids("machine:box"), ["box/t-far"], "one machine's rows take no label");
+        assert_eq!(ids("repo:api"), ["t-old"], "repo: narrows tasks that name a repo and drops those without one");
+        assert_eq!(ids("wire"), ["t-wip"]);
         assert_eq!(ids("kind:session"), Vec::<String>::new(), "another kind hides tasks");
         assert_eq!(ids("kind:task status:stopped").len(), 6, "a session status passes tasks through");
     }
