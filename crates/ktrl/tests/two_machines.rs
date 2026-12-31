@@ -5728,6 +5728,7 @@ fn shared_on_the_remote() -> (Conversations, CodeServer, Value) {
     shared_on(Conversations::new(), &[])
 }
 
+#[cfg(unix)]
 fn shared_on(c: Conversations, parts: &[&str]) -> (Conversations, CodeServer, Value) {
     let server = CodeServer::start();
     // The relay is never reached: a share only binds its endpoint and asks the code server for a code.
@@ -6385,6 +6386,7 @@ done
 
 /// A claude that starts a background shell on the first message: the call `sh` runs task `b3f`, whose output file sits beside the
 /// stub on its machine. A `stop_task` request ends the task, as claude reports it.
+#[cfg(unix)]
 const STUB_CLAUDE_BACKGROUND: &str = r#"#!/bin/sh
 out="$(dirname "$0")/b3f.output"
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub"}'
@@ -6486,11 +6488,13 @@ impl Conversations {
 }
 
 /// Agent `name` of a session record.
+#[cfg(unix)]
 fn agent_of<'a>(session: &'a Value, name: &str) -> &'a Value {
     session["agents"].as_array().and_then(|agents| agents.iter().find(|agent| agent["name"] == name)).unwrap_or_else(|| panic!("the session has no agent {name}: {session}"))
 }
 
 /// The first agent of a session record that is not closed.
+#[cfg(unix)]
 fn open_agent(session: &Value) -> &Value {
     session["agents"].as_array().and_then(|agents| agents.iter().find(|agent| agent["state"] != "closed")).unwrap_or_else(|| panic!("the session has no open agent: {session}"))
 }
@@ -6762,6 +6766,7 @@ fn two_machines_conversation_answer() {
 
 /// A fake ACP agent: answers the handshake, and each prompt with a thought, a message and one tool call that asks for
 /// permission. It logs its arguments to `$0.args` and every line it reads to `$0.lines` before it answers.
+#[cfg(unix)]
 const STUB_ACP: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
 send() { printf '%s\n' "$1"; }
