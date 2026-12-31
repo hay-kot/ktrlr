@@ -111,6 +111,9 @@ pub struct ChangedFile {
 /// What a read of a target found.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Changes {
+    /// The top folder of the work tree, which the paths of `files` start from. The session's folder may be below it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub root: String,
     /// The target the read used. A `branch` read with nothing to compare with falls back to `uncommitted`.
     pub resolved: Target,
     /// Why a `branch` read fell back to `uncommitted`, in words.

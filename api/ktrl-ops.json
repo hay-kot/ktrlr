@@ -30495,7 +30495,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Runs git on the session's machine, in its checkout, without writing under .git. base branch (the default) compares the work tree with where the branch left the remote's default branch, or with against. On the default branch, or with no merge base, it reads as uncommitted and fallback says why; resolved is the target the read used. files has each changed file with its status and line counts; staged says how much of it is staged, for reads of the work tree. commits lists the branch's commits, newest first, for picking base commit. A chat or a folder that is no repository answers unavailable instead of an error. Read rows with diff.files.",
+      "guidance": "Runs git on the session's machine, in its checkout, without writing under .git. base branch (the default) compares the work tree with where the branch left the remote's default branch, or with against. On the default branch, or with no merge base, it reads as uncommitted and fallback says why; resolved is the target the read used. files has each changed file with its status and line counts, its path relative to root, the checkout's top folder; staged says how much of it is staged, for reads of the work tree. commits lists the branch's commits, newest first, for picking base commit. A chat or a folder that is no repository answers unavailable instead of an error. Read rows with diff.files.",
       "input_schema": {
         "$defs": {
           "DiffBase": {
@@ -30844,6 +30844,10 @@
           "resolved": {
             "$ref": "#/$defs/Target",
             "description": "The target the read used. A `branch` read with nothing to compare with falls back to `uncommitted`."
+          },
+          "root": {
+            "description": "The top folder of the work tree, which the paths of `files` start from. The session's folder may be below it.",
+            "type": "string"
           },
           "session": {
             "type": "string"
@@ -31321,7 +31325,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answers the session's checkout and the file's full path, both on the session's machine, so an editor there can open it. The path must stay inside the checkout and name a file that exists now: a deleted file has nothing to open.",
+      "guidance": "Answers the top folder of the session's checkout and the file's full path, both on the session's machine, so an editor there can open it. The path must stay inside the checkout and name a file that exists now: a deleted file has nothing to open.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -31351,7 +31355,7 @@
             "type": "string"
           },
           "folder": {
-            "description": "The session's checkout, a folder on `machine`.",
+            "description": "The top folder of the session's checkout on `machine`, which `path` starts from.",
             "type": "string"
           },
           "machine": {

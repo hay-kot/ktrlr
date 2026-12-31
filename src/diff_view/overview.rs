@@ -119,7 +119,7 @@ impl DiffView {
             .child(div().truncate().text_size(z(tokens::text::BODY)).text_color(c("dim")).child(subtitle));
         let empty = reviews.is_empty() && mine.is_empty();
         let main =
-            div().id("diff-overview-main").flex_1().min_w_0().h_full().overflow_y_scroll().child(
+            div().id("diff-overview-main").flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&self.overview_scroll).child(
                 div()
                     .flex()
                     .flex_col()

@@ -56,6 +56,8 @@ pub enum GitError {
 /// The two sides of a diff, as a read of `Repo::changes` resolved them.
 #[derive(Clone, Debug)]
 pub struct DiffRange {
+    /// Where git runs for the range's files: it names a changed file from the root, but takes a path from the folder it runs in.
+    root: PathBuf,
     options: Vec<String>,
     revs: Vec<String>,
     /// The range reads the working tree: untracked files count, and files have a stage state.
@@ -111,6 +113,18 @@ impl<'a> Repo<'a> {
     fn read_text(&self, args: &[&str]) -> Option<String> {
         let text = String::from_utf8_lossy(&self.read(args).ok()?).trim().to_owned();
         (!text.is_empty()).then_some(text)
+    }
+
+    /// The top folder of the work tree, which the paths of a change list start from. It is `dir` as given when that is the top.
+    pub fn root(&self) -> Result<PathBuf, GitError> {
+        if self.read(&["rev-parse", "--show-prefix"])?.trim_ascii().is_empty() {
+            return Ok(self.dir.to_owned());
+        }
+        let top = self.read(&["rev-parse", "--show-toplevel"])?;
+        let top = String::from_utf8_lossy(&top);
+        let top = top.trim_end_matches(['\r', '\n']);
+        // On Windows git prints `C:/w/app`, and a folder at the top keeps the `C:\w\app` it was given as.
+        Ok(PathBuf::from(if cfg!(windows) { top.replace('/', "\\") } else { top.to_owned() }))
     }
 
     fn resolve_commit(&self, rev: &str) -> Option<String> {
@@ -232,7 +246,8 @@ impl<'a> Repo<'a> {
     /// Reads what differs for `target`. The range goes back into `file_diffs` and `context`, so a later read
     /// compares the same two sides.
     pub fn changes(&self, target: &Target) -> Result<(Changes, DiffRange), GitError> {
-        self.read(&["rev-parse", "--git-dir"])?;
+        let root = self.root()?;
+        let range = |options, revs, untracked| DiffRange { root: root.clone(), options, revs, untracked };
         let branch = self.read_text(&["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_default();
         let head = self.resolve_commit("HEAD").unwrap_or_default();
         let default_branch = self.default_branch();
@@ -241,14 +256,14 @@ impl<'a> Repo<'a> {
 
         let mut fallback = None;
         let (resolved, range) = match target.base {
-            Base::Staged => (Target { base: Base::Staged, ..Target::default() }, DiffRange { options: vec!["--cached".into()], revs: vec![head_rev], untracked: false }),
-            Base::Unstaged => (Target { base: Base::Unstaged, ..Target::default() }, DiffRange { options: vec![], revs: vec![], untracked: true }),
+            Base::Staged => (Target { base: Base::Staged, ..Target::default() }, range(vec!["--cached".into()], vec![head_rev], false)),
+            Base::Unstaged => (Target { base: Base::Unstaged, ..Target::default() }, range(vec![], vec![], true)),
             Base::LastCommit | Base::Commit => {
                 let wanted = if target.base == Base::Commit { target.commit.as_deref() } else { None };
                 let id = wanted.and_then(|rev| self.resolve_commit(rev)).or_else(|| self.resolve_commit("HEAD")).ok_or_else(|| GitError::Git("the checkout has no commits".into()))?;
                 let parent = format!("{id}^");
                 let from = if self.resolve_commit(&parent).is_some() { parent } else { self.empty_tree()? };
-                (Target { base: target.base, commit: Some(id.clone()), ..Target::default() }, DiffRange { options: vec![], revs: vec![from, id], untracked: false })
+                (Target { base: target.base, commit: Some(id.clone()), ..Target::default() }, range(vec![], vec![from, id], false))
             }
             Base::Turn => {
                 let from = target.before.as_deref().and_then(|id| self.resolve_tree(id));
@@ -256,21 +271,32 @@ impl<'a> Repo<'a> {
                 let (Some(from), Some(to)) = (from, to) else {
                     return Err(GitError::Git("the snapshots of this turn are gone: git removes them a while after the turn".into()));
                 };
-                (Target { base: Base::Turn, before: Some(from.clone()), after: Some(to.clone()), ..Target::default() }, DiffRange { options: vec![], revs: vec![from, to], untracked: false })
+                (Target { base: Base::Turn, before: Some(from.clone()), after: Some(to.clone()), ..Target::default() }, range(vec![], vec![from, to], false))
             }
             Base::Branch => match &merge_base {
-                Ok(base) => (Target { base: Base::Branch, against: against.clone(), ..Target::default() }, DiffRange { options: vec![], revs: vec![base.clone()], untracked: true }),
+                Ok(base) => (Target { base: Base::Branch, against: against.clone(), ..Target::default() }, range(vec![], vec![base.clone()], true)),
                 Err(why) => {
                     fallback = Some(why.clone());
-                    (Target { base: Base::Uncommitted, ..Target::default() }, DiffRange { options: vec![], revs: vec![head_rev], untracked: true })
+                    (Target { base: Base::Uncommitted, ..Target::default() }, range(vec![], vec![head_rev], true))
                 }
             },
-            Base::Uncommitted => (Target { base: Base::Uncommitted, ..Target::default() }, DiffRange { options: vec![], revs: vec![head_rev], untracked: true }),
+            Base::Uncommitted => (Target { base: Base::Uncommitted, ..Target::default() }, range(vec![], vec![head_rev], true)),
         };
 
         let (commits, more_commits) = self.commits(merge_base.as_ref().ok().map(String::as_str));
         let files = self.changed_files(&range)?;
-        let changes = Changes { resolved, fallback, branch, default_branch: default_branch.unwrap_or_default(), branch_available: merge_base.is_ok(), head, commits, more_commits, files };
+        let changes = Changes {
+            root: root.to_string_lossy().into_owned(),
+            resolved,
+            fallback,
+            branch,
+            default_branch: default_branch.unwrap_or_default(),
+            branch_available: merge_base.is_ok(),
+            head,
+            commits,
+            more_commits,
+            files,
+        };
         Ok((changes, range))
     }
 
@@ -283,21 +309,17 @@ impl<'a> Repo<'a> {
         args
     }
 
-    fn diff_read(&self, index: &Path, args: &[String], timeout: Duration, cap: usize) -> Result<run::Captured, GitError> {
-        run_git(self.dir, args, Some(index), timeout, cap)
-    }
-
     fn changed_files(&self, range: &DiffRange) -> Result<Vec<ChangedFile>, GitError> {
-        let (names, stats, cached, unstaged) = with_scratch_index(self.dir, |index| -> Result<_, GitError> {
+        let (names, stats, cached, unstaged) = with_scratch_index(&range.root, |index| -> Result<_, GitError> {
             let cap = MAX_BATCH_BYTES;
-            let names = self.diff_read(index, &self.diff_args(&["--name-status", "-z", "--find-renames"], range, &[]), LIST_TIMEOUT, cap)?.bytes;
-            let stats = self.diff_read(index, &self.diff_args(&["--numstat", "-z", "--find-renames"], range, &[]), LIST_TIMEOUT, cap)?.bytes;
+            let names = run_git(&range.root, &self.diff_args(&["--name-status", "-z", "--find-renames"], range, &[]), Some(index), LIST_TIMEOUT, cap)?.bytes;
+            let stats = run_git(&range.root, &self.diff_args(&["--numstat", "-z", "--find-renames"], range, &[]), Some(index), LIST_TIMEOUT, cap)?.bytes;
             let (mut cached, mut unstaged) = (HashSet::new(), HashSet::new());
             if range.untracked {
                 let names_only = |extra: &[&str]| {
                     let mut args = strs(&["diff", "--name-only", "-z"]);
                     args.extend(extra.iter().map(|a| (*a).to_owned()));
-                    self.diff_read(index, &args, LIST_TIMEOUT, cap).map(|out| nul_fields(&out.bytes).into_iter().collect::<HashSet<String>>())
+                    run_git(&range.root, &args, Some(index), LIST_TIMEOUT, cap).map(|out| nul_fields(&out.bytes).into_iter().collect::<HashSet<String>>())
                 };
                 cached = names_only(&["--cached"])?;
                 unstaged = names_only(&[])?;
@@ -320,8 +342,8 @@ impl<'a> Repo<'a> {
             }
         }
         if range.untracked {
-            for path in nul_fields(&self.read(&["ls-files", "--others", "--exclude-standard", "-z"])?) {
-                let (additions, binary) = count_untracked(&self.dir.join(&path));
+            for path in nul_fields(&self.read(&["ls-files", "--others", "--exclude-standard", "--full-name", "-z"])?) {
+                let (additions, binary) = count_untracked(&range.root.join(&path));
                 files.push(ChangedFile { path, old_path: None, status: FileStatus::Untracked, additions, deletions: 0, binary, staged: Some(StageState::None) });
             }
         }
@@ -351,7 +373,7 @@ impl<'a> Repo<'a> {
         let sections = self.tracked_sections(range, &tracked);
         for (i, file) in to_read {
             let patch = if file.status == FileStatus::Untracked {
-                untracked_patch(&self.dir.join(&file.path))
+                untracked_patch(&range.root.join(&file.path))
             } else if let Some(section) = sections.as_ref().and_then(|s| s.get(&file_header(file))) {
                 if section.len() > MAX_PATCH_BYTES { Err(NoPatch::TooLarge) } else { Ok(section.clone()) }
             } else {
@@ -370,13 +392,13 @@ impl<'a> Repo<'a> {
         }
         let paths: Vec<String> = files.iter().flat_map(|f| f.old_path.iter().chain(std::iter::once(&f.path)).cloned()).collect();
         let args = self.diff_args(&["--find-renames"], range, &paths);
-        let out = with_scratch_index(self.dir, |index| self.diff_read(index, &args, self.timeout, MAX_BATCH_BYTES)).ok()?.ok()?;
+        let out = with_scratch_index(&range.root, |index| run_git(&range.root, &args, Some(index), self.timeout, MAX_BATCH_BYTES)).ok()?.ok()?;
         (!out.overflowed).then(|| split_patch(&String::from_utf8_lossy(&out.bytes)))
     }
 
     fn file_patch(&self, range: &DiffRange, file: &ChangedFile, whole_file: bool) -> Result<String, NoPatch> {
         if file.status == FileStatus::Untracked {
-            return untracked_patch(&self.dir.join(&file.path));
+            return untracked_patch(&range.root.join(&file.path));
         }
         let paths: Vec<String> = file.old_path.iter().chain(std::iter::once(&file.path)).cloned().collect();
         let mut flags = vec!["--find-renames"];
@@ -384,7 +406,7 @@ impl<'a> Repo<'a> {
             flags.insert(0, WHOLE_FILE_CONTEXT);
         }
         let args = self.diff_args(&flags, range, &paths);
-        let out = with_scratch_index(self.dir, |index| self.diff_read(index, &args, self.timeout, MAX_PATCH_BYTES)).and_then(|r| r).map_err(NoPatch::Git)?;
+        let out = with_scratch_index(&range.root, |index| run_git(&range.root, &args, Some(index), self.timeout, MAX_PATCH_BYTES)).and_then(|r| r).map_err(NoPatch::Git)?;
         if out.overflowed {
             return Err(NoPatch::TooLarge);
         }

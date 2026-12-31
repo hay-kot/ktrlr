@@ -140,7 +140,7 @@ impl Op for DiffChanges {
         guidance: "Runs git on the session's machine, in its checkout, without writing under .git. \
                    base branch (the default) compares the work tree with where the branch left the remote's default branch, or with against. \
                    On the default branch, or with no merge base, it reads as uncommitted and fallback says why; resolved is the target the read used. \
-                   files has each changed file with its status and line counts; staged says how much of it is staged, for reads of the work tree. \
+                   files has each changed file with its status and line counts, its path relative to root, the checkout's top folder; staged says how much of it is staged, for reads of the work tree. \
                    commits lists the branch's commits, newest first, for picking base commit. \
                    A chat or a folder that is no repository answers unavailable instead of an error. Read rows with diff.files.",
     };
@@ -505,7 +505,7 @@ impl Validate for DiffLocateIn {
 pub struct DiffLocateOut {
     pub machine: String,
     pub session: String,
-    /// The session's checkout, a folder on `machine`.
+    /// The top folder of the session's checkout on `machine`, which `path` starts from.
     pub folder: String,
     /// The file's full path on `machine`.
     pub file: String,
@@ -520,7 +520,7 @@ impl Op for DiffLocate {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Find where a file of a session's diff is on the session's machine",
-        guidance: "Answers the session's checkout and the file's full path, both on the session's machine, so an editor there can open it. \
+        guidance: "Answers the top folder of the session's checkout and the file's full path, both on the session's machine, so an editor there can open it. \
                    The path must stay inside the checkout and name a file that exists now: a deleted file has nothing to open.",
     };
     type In = DiffLocateIn;

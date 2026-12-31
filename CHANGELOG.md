@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- The diff of a session whose folder is below the root of its repository now works. Changed files show their lines, where before they read as no longer changed. **Copy path** and **Open in editor** find the right file, and new files are named from the root like the others. These fixes need this version on the session's machine; until then **Copy path** is faded there.
+- On a diff's Overview, a comment box now comes into view when it opens, and stays in view as it grows with your text. Before, a reply near the bottom edge opened partly out of sight, and one opened with `diff.reply` could be out of sight altogether.
+
 ### Workflows
 
 #### Fixes

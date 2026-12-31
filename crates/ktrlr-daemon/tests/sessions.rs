@@ -6814,6 +6814,32 @@ fn a_person_comments_replies_and_sends_the_review_to_the_agent() {
 }
 
 #[test]
+fn a_session_below_the_repositorys_root_names_and_finds_its_files_from_the_root() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let root = review_checkout_with(&h, &[], |work| {
+        std::fs::create_dir(work.join("sub")).unwrap();
+        std::fs::write(work.join("sub/a.txt"), "tracked\n").unwrap();
+    });
+    let folder = Path::new(&root).join("sub");
+    std::fs::write(folder.join("new.txt"), "untracked\n").unwrap();
+    // A file at the wrong join must not be the one found.
+    std::fs::create_dir(folder.join("sub")).unwrap();
+    std::fs::write(folder.join("sub/a.txt"), "another file\n").unwrap();
+    let id = create_id(&mut conn, json!({"name": "Below", "path": folder, "agent": "claude"}));
+    let changes = conn.call("diff.changes", json!({"session": id})).unwrap();
+    assert_eq!(changes["root"].as_str(), Some(root.as_str()), "{changes}");
+    for (path, text) in [("sub/a.txt", "tracked"), ("sub/new.txt", "untracked")] {
+        assert!(changes["files"].as_array().unwrap().iter().any(|f| f["path"] == path), "{path} in {changes}");
+        let files = conn.call("diff.files", json!({"session": id, "paths": [path]})).unwrap();
+        assert_eq!(files["files"][0]["hunks"][0]["rows"][0]["text"], text, "{files}");
+        let found = conn.call("diff.locate", json!({"session": id, "path": path})).unwrap();
+        let file = Path::new(&root).join(path);
+        assert_eq!((found["folder"].as_str(), found["file"].as_str()), (Some(root.as_str()), file.to_str()), "{found}");
+    }
+}
+
+#[test]
 fn a_diff_read_after_an_outside_edit_shows_the_edit_once_diff_changed_says_so() {
     let h = Harness::start_seeded(|paths, _| std::fs::write(paths.data_home.join("quick-git-poll"), "").unwrap());
     let mut conn = h.conn();

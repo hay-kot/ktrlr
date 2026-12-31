@@ -327,6 +327,30 @@ fn a_repo_with_no_index_file_reads_as_empty() {
     assert!(changes.files.is_empty());
 }
 
+/// A session may sit on a folder below the root: git names files from the root there, and takes a path from the folder.
+#[test]
+fn a_folder_below_the_root_reads_its_files_by_their_path_from_the_root() {
+    let f = clone_of_origin();
+    write(&f.dir, "sub/a.txt", "one\ntwo\n");
+    git(&f.dir, &["add", "."]);
+    git(&f.dir, &["commit", "-qm", "sub"]);
+    write(&f.dir, "sub/a.txt", "one\nTWO\n");
+    write(&f.dir, "sub/new.txt", "n\n");
+    write(&f.dir, "outside.txt", "not listed: new files are the folder's own\n");
+    let folder = f.dir.join("sub");
+    let repo = Repo::new(&folder);
+    let (changes, range) = repo.changes(&target(Base::Uncommitted)).unwrap();
+    assert_eq!(paths(&changes), vec![("sub/a.txt", FileStatus::Modified), ("sub/new.txt", FileStatus::Untracked)]);
+    assert_eq!(Path::new(&changes.root).canonicalize().unwrap(), f.dir.canonicalize().unwrap());
+    assert_eq!(read(&f.dir, &target(Base::Uncommitted)).root, f.dir.to_string_lossy(), "a folder at the top stays as given");
+    assert_eq!(file(&changes, "sub/new.txt").additions, 1);
+    let diffs = repo.file_diffs(&range, &changes.files, &["sub/a.txt".into(), "sub/new.txt".into()]);
+    let texts: Vec<Vec<&str>> = diffs.iter().map(|d| d.hunks.iter().flat_map(|h| &h.rows).map(|r| r.text.as_str()).collect()).collect();
+    assert_eq!(texts, vec![vec!["one", "two", "TWO"], vec!["n"]], "{diffs:?}");
+    let rows = repo.context(&range, &changes.files, "sub/a.txt", 1, 1).unwrap();
+    assert_eq!(rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["one"]);
+}
+
 #[test]
 fn a_folder_outside_git_is_not_a_repository() {
     let root = tempfile::tempdir().unwrap();

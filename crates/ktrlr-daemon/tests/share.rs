@@ -5438,6 +5438,22 @@ fn a_joined_share_reads_the_hosts_diff_comments_on_its_rows_and_drops_it_when_it
 }
 
 #[test]
+fn a_new_file_with_a_key_is_held_back_when_the_session_is_below_the_repositorys_root() {
+    let mut s = DocumentShare::start();
+    s.with_a_change();
+    let folder = s.host.dir.path().join("shop/src").canonicalize().unwrap();
+    std::fs::write(folder.join("notes.txt"), "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n").unwrap();
+    let below = s.conn.call("session.create", json!({"name": "Below", "path": folder, "agent": "claude", "wait": true})).unwrap();
+    s.session = bare(below["id"].as_str().unwrap()).to_owned();
+    let share = s.conn.call("share.create", json!({"session": s.session, "diff": true})).unwrap();
+    let (mut guest, _) = s.let_in(&share, "Alex Kim");
+    let list = guest.diff_list_until(|l| l.contains_key(FORM));
+    assert!(!list.contains_key("src/notes.txt"), "{list:?}");
+    let seen = s.conn.call("share.show", json!({"share": share["id"]})).unwrap();
+    assert_eq!(seen["diff_held"][0]["path"], "src/notes.txt", "{seen}");
+}
+
+#[test]
 fn the_host_and_its_agent_comment_on_rows_of_the_diff_by_the_version_they_read() {
     let mut s = DocumentShare::start();
     let (share, _guest, _) = s.with_a_diff_thread("participant");

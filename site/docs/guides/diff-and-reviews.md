@@ -95,7 +95,7 @@ Open the **⋮** menu on a file's header, or right-click the header or the file 
 
 - **Copy file name**: the name alone, like `mod.rs`.
 - **Copy relative path**: the path from the root of the repository, like `src/diff_view/mod.rs`.
-- **Copy path**: the absolute path, with `<machine>:` in front for another machine.
+- **Copy path**: the absolute path, with `<machine>:` in front for another machine. It is faded when that machine runs a ktrlr too old to say where the repository is: update ktrlr there.
 
 A renamed file copies its new name. A deleted file copies the path it had.
 

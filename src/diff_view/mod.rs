@@ -145,6 +145,15 @@ struct BoxReveal {
     steps_left: u8,
 }
 
+impl BoxReveal {
+    const START: BoxReveal = BoxReveal { laid_out: false, steps_left: 5 };
+}
+
+/// How far to scroll down (up when negative) to show `bounds` between `from` and `to`. Its top wins when it does not fit.
+fn out_of_view(bounds: Bounds<Pixels>, from: Pixels, to: Pixels) -> Pixels {
+    if bounds.bottom() > to { (bounds.bottom() - to).min(bounds.top() - from) } else { (bounds.top() - from).min(px(0.0)) }
+}
+
 /// The one comment box that is open.
 struct Composer {
     purpose: Purpose,
@@ -301,6 +310,7 @@ pub struct DiffView {
     /// The pane already picked between the Overview and the diff: the first review read did, or the person moved. Until then
     /// the first review read opens the Overview when it has something to read (Hayden, t-of731kkz).
     overview_settled: bool,
+    overview_scroll: ScrollHandle,
     /// The Overview's width as last drawn: below a width its facts column stacks into the page.
     overview_width: Rc<Cell<Pixels>>,
     /// The Overview's Commits section is folded.
@@ -317,6 +327,8 @@ pub struct DiffView {
     syntax_colors: HashMap<String, Hsla>,
     composer: Option<Composer>,
     box_reveal: Option<BoxReveal>,
+    /// The same for the box as the Overview draws it. Apart from `box_reveal`, which waits for the diff to be back.
+    overview_reveal: Option<BoxReveal>,
     /// Where the person read when the comment box opened. None once they moved the stream themselves.
     return_to: Option<Place>,
     /// Where the last frame drew the comment box's text and buttons.
@@ -604,6 +616,7 @@ impl DiffView {
             unplaced: Vec::new(),
             overview: false,
             overview_settled: false,
+            overview_scroll: ScrollHandle::new(),
             overview_width: Rc::new(Cell::new(px(f32::MAX))),
             commits_folded: false,
             earlier_open: false,
@@ -613,6 +626,7 @@ impl DiffView {
             syntax_colors: crate::markdown::highlight::syntax_colors(),
             composer: None,
             box_reveal: None,
+            overview_reveal: None,
             return_to: None,
             composer_drawn: Rc::default(),
             selection: None,
@@ -1348,13 +1362,18 @@ impl DiffView {
     }
 
     fn show_box(&mut self, cx: &mut Context<Self>) {
-        self.box_reveal = Some(BoxReveal { laid_out: false, steps_left: 5 });
+        self.box_reveal = Some(BoxReveal::START);
+        self.show_box_on_overview(cx);
+    }
+
+    fn show_box_on_overview(&mut self, cx: &mut Context<Self>) {
+        self.overview_reveal = Some(BoxReveal::START);
         cx.notify();
     }
 
     /// The person moved the stream: the comment box does not pull it back, not to itself nor to where it was opened from.
     fn leave_box(&mut self) {
-        self.box_reveal = None;
+        (self.box_reveal, self.overview_reveal) = (None, None);
         self.return_to = None;
     }
 
@@ -1379,7 +1398,7 @@ impl DiffView {
             let (from, to) = (viewport.top() + z(HEADER), viewport.bottom() - if self.walk.is_some() { z(WALK_BAR_ROOM) } else { px(0.0) });
             // A card can be taller than the pane, so there the box in it counts.
             let drawn = if matches!(self.items[ix], Item::Composer(_)) { self.list.bounds_for_item(ix) } else { self.composer_drawn.get() };
-            let off = drawn.map(|b| if b.bottom() > to { (b.bottom() - to).min(b.top() - from) } else { (b.top() - from).min(px(0.0)) });
+            let off = drawn.map(|b| out_of_view(b, from, to));
             if reveal.steps_left == 0 || off.is_some_and(|off| off.abs() < px(1.0)) {
                 self.box_reveal = None;
                 return;
@@ -1391,6 +1410,26 @@ impl DiffView {
             reveal = BoxReveal { laid_out: false, steps_left: reveal.steps_left - 1 };
         }
         self.box_reveal = Some(reveal);
+        Self::draw_again(cx);
+    }
+
+    /// As `settle_box`, for the box in a thread or on a draft's card of the Overview. A box that stands above the page is in view.
+    fn settle_overview_box(&mut self, cx: &mut Context<Self>) {
+        let Some(reveal) = self.overview_reveal.filter(|_| self.overview && self.composer.is_some() && !self.composer_adrift()) else { return };
+        let mut next = BoxReveal { laid_out: true, ..reveal };
+        if reveal.laid_out {
+            let page = self.overview_scroll.bounds();
+            let off = self.composer_drawn.get().map(|b| out_of_view(b, page.top(), page.bottom()));
+            if reveal.steps_left == 0 || off.is_some_and(|off| off.abs() < px(1.0)) {
+                self.overview_reveal = None;
+                return;
+            }
+            let at = self.overview_scroll.offset();
+            self.overview_scroll.set_offset(point(at.x, at.y - off.unwrap_or_default()));
+            next.steps_left -= 1;
+        }
+        self.composer_drawn.set(None);
+        self.overview_reveal = Some(next);
         Self::draw_again(cx);
     }
 
@@ -1988,8 +2027,11 @@ impl DiffView {
         };
         let input = self.comment_input(placeholder, text, window, cx);
         let submit = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary: true, .. } = event {
-                this.save_composer(window, cx);
+            match event {
+                InputEvent::PressEnter { secondary: true, .. } => this.save_composer(window, cx),
+                // The box grows with its text.
+                InputEvent::Change if this.overview && this.composer.as_ref().is_some_and(|c| !c.busy) => this.show_box_on_overview(cx),
+                _ => {}
             }
         });
         // A box that replaces another keeps the first one's place: the stream may have moved to show that box.
@@ -2258,7 +2300,7 @@ impl DiffView {
         if let (Some(text), Some(composer)) = (args["text"].as_str(), self.composer.as_ref()) {
             composer.input.update(cx, |state, cx| state.set_value(text.to_owned(), window, cx));
             // The person may be reading elsewhere: a comment that saves at once must not move the stream.
-            self.box_reveal = None;
+            (self.box_reveal, self.overview_reveal) = (None, None);
             self.save_composer(window, cx);
         }
         Ok(())
@@ -3243,9 +3285,9 @@ impl DiffView {
         ];
         // Where the host keeps its checkout is not a guest's to see.
         if !self.is_guest() {
-            entries.push(match self.source.checkout(&self.session) {
+            entries.push(match self.changes.as_ref().and_then(|changes| changes.path_text(&file.path)) {
                 Some(_) => ui::MenuEntry::item("copy-path", "Copy path", Some(Icon::Copy), false),
-                None => ui::MenuEntry::disabled("Copy path", Some(Icon::Copy), "The session's folder is not known now"),
+                None => ui::MenuEntry::disabled("Copy path", Some(Icon::Copy), "Update ktrlr on the session's machine to copy the absolute path"),
             });
         }
         entries
@@ -3266,8 +3308,8 @@ impl DiffView {
             "copy-name" => self.copy(path.rsplit('/').next().unwrap_or(&path).to_owned(), "Copied the file name", cx),
             "copy-relative-path" => self.copy(path, "Copied the relative path", cx),
             "copy-path" => {
-                if let Some(checkout) = self.source.checkout(&self.session).filter(|_| !self.is_guest()) {
-                    self.copy(checkout.path_text(&path), "Copied the path", cx);
+                if let Some(text) = self.changes.as_ref().filter(|_| !self.is_guest()).and_then(|changes| changes.path_text(&path)) {
+                    self.copy(text, "Copied the path", cx);
                 }
             }
             _ => {}
@@ -4012,6 +4054,7 @@ impl Render for DiffView {
         self.sync_thread_rows(cx);
         self.settle_nudge(cx);
         self.settle_box(cx);
+        self.settle_overview_box(cx);
         self.sync_wrap();
         if !self.wrap_drawn {
             self.hscroll = self.hscroll.min(self.max_hscroll(window));
@@ -4134,8 +4177,8 @@ mod tests {
     use serde_json::json;
 
     use super::data::{
-        Base, ChangedFile, Changes, Checkout, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, Hunk, PublishError, PublishEvent, PublishRequest, Published,
-        PublishedOutside, PublishedPull, ReviewState, Row, RowKind, SendError, SendRequest, SendTarget, SendTargets, Sent, SessionPull, Side, Target,
+        Base, ChangedFile, Changes, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, Hunk, PublishError, PublishEvent, PublishRequest, Published, PublishedOutside,
+        PublishedPull, ReviewState, Row, RowKind, SendError, SendRequest, SendTarget, SendTargets, Sent, SessionPull, Side, Target,
     };
     use super::stream::{self, Item, Step};
     use super::text_select::Column;
@@ -4180,7 +4223,6 @@ mod tests {
         /// The session's agent waits on a prompt.
         blocked: bool,
         others: Vec<SendTarget>,
-        checkout: Option<Checkout>,
         /// The open GitHub pull request of the session's branch, as the session rows say.
         pull: Option<u64>,
         /// What `review.publish` answers.
@@ -4356,9 +4398,6 @@ mod tests {
         }
         fn send_targets(&self, _: &str) -> SendTargets {
             SendTargets { agent: None, blocked: self.blocked, others: self.others.clone() }
-        }
-        fn checkout(&self, _: &str) -> Option<Checkout> {
-            self.checkout.clone()
         }
         fn pull(&self, _: &str) -> Option<SessionPull> {
             self.pull.map(|number| SessionPull { number })
@@ -5948,8 +5987,8 @@ mod tests {
         let mut changes = changed(3);
         changes.files[1] = ChangedFile { path: "src/new/mod.rs".into(), old_path: Some("src/old.rs".into()), status: "renamed".into(), ..ChangedFile::default() };
         changes.files[2].status = "deleted".into();
-        let checkout = Some(Checkout { machine: "box".into(), root: "/w/app".into() });
-        let (view, cx) = open(cx, Fake { changes, checkout, ..Fake::default() });
+        (changes.machine, changes.root) = ("box".into(), "/w/app".into());
+        let (view, cx) = open(cx, Fake { changes, ..Fake::default() });
         let (seen, _keep) = toasts(&view, cx);
         for (row, name, relative) in [("diff-rail-1", "mod.rs", "src/new/mod.rs"), ("diff-rail-2", "f0002.rs", "src/f0002.rs"), ("diff-sticky-1", "mod.rs", "src/new/mod.rs")] {
             let at = cx.debug_bounds(row).unwrap_or_else(|| panic!("{row} is drawn")).center();
@@ -5982,7 +6021,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn copy_path_fades_while_the_sessions_folder_is_not_known(cx: &mut TestAppContext) {
+    fn copy_path_fades_when_an_older_daemon_does_not_give_the_root(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, Fake { changes: changed(1), ..Fake::default() });
         cx.read(|cx| {
             let entries = view.read(cx).file_menu_entries(0);
@@ -6237,6 +6276,60 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("diff-overview-rc-5-lines").is_some(), "a click opens it again");
         assert!(cx.debug_bounds("diff-overview-rc-5-reply").is_none(), "with no reply box");
+    }
+
+    /// The Overview of a review with thirty threads, far more than fit on the page.
+    fn open_long_overview(cx: &mut TestAppContext) -> (Entity<DiffView>, &mut VisualTestContext) {
+        let mut state = reviewed(false);
+        let one = state.open[0].comments.iter().find(|c| c.id == "rc-f").unwrap().clone();
+        state.open[0].comments = (0..30).map(|n| super::data::Comment { id: format!("rc-{n}"), ..one.clone() }).collect();
+        let (view, cx) = open(cx, Fake { changes: changed(2), reviews: Arc::new(Mutex::new(state)), ..Fake::default() });
+        cx.read(|cx| assert!(view.read(cx).overview));
+        (view, cx)
+    }
+
+    #[track_caller]
+    fn assert_box_ready_on_the_overview(view: &Entity<DiffView>, cx: &mut VisualTestContext) {
+        let page = cx.debug_bounds("diff-overview").expect("the Overview shows");
+        let input = cx.debug_bounds("diff-composer-input").expect("the comment box is drawn");
+        let save = cx.debug_bounds("diff-composer-actions").expect("its buttons are drawn");
+        assert!(input.top() >= page.top() && save.bottom() <= page.bottom(), "the whole box shows: {input:?} to {save:?} in {page:?}");
+        view.update_in(cx, |v, window, cx| assert!(v.typing(window, cx), "the box has the keyboard"));
+    }
+
+    #[gpui::test]
+    fn a_reply_box_at_the_overviews_bottom_edge_comes_into_view_and_stays_there_as_it_grows(cx: &mut TestAppContext) {
+        let (view, cx) = open_long_overview(cx);
+        let page = cx.debug_bounds("diff-overview").unwrap();
+        let reply = cx.debug_bounds("diff-overview-rc-20-reply").expect("each thread has a reply box");
+        scroll_over(cx, "diff-overview", point(px(0.0), page.bottom() - px(4.0) - reply.bottom()));
+        click(cx, "diff-overview-rc-20-reply");
+        assert_box_ready_on_the_overview(&view, cx);
+        let height = |cx: &mut VisualTestContext| cx.debug_bounds("diff-composer-input").unwrap().size.height;
+        let empty = height(cx);
+        cx.simulate_input(&"a reply of many words ".repeat(60));
+        cx.run_until_parked();
+        assert!(height(cx) > empty, "the box grew");
+        assert_box_ready_on_the_overview(&view, cx);
+    }
+
+    #[gpui::test]
+    fn a_scripted_reply_out_of_sight_on_the_overview_comes_into_view(cx: &mut TestAppContext) {
+        let (view, cx) = open_long_overview(cx);
+        for comment in ["rc-25", "rc-1"] {
+            act(&view, cx, "diff.reply", json!({ "comment": comment }));
+            assert_box_ready_on_the_overview(&view, cx);
+        }
+    }
+
+    #[gpui::test]
+    fn a_reply_saved_from_a_script_does_not_move_the_overview(cx: &mut TestAppContext) {
+        let (view, cx) = open_long_overview(cx);
+        act(&view, cx, "diff.reply", json!({ "comment": "rc-25", "text": "from a script" }));
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!((v.drafts.len(), v.composer.is_none(), v.overview_scroll.offset().y), (1, true, px(0.0)));
+        });
     }
 
     #[gpui::test]

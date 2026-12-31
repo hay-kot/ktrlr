@@ -58,8 +58,12 @@ pub fn diff_handlers(router: &mut Router) {
     router.bind_free::<BranchSync>(|inner, _, input| sync_branch(inner, &input.session));
     router.bind_free::<DiffLocate>(|inner, _, input| {
         let (session, dir) = readable(inner, &input.session)?;
-        let file = locate(&dir, &input.path)?;
-        Ok(DiffLocateOut { machine: LOCAL.to_owned(), session, folder: dir.to_string_lossy().into_owned(), file: file.to_string_lossy().into_owned() })
+        let root = match Repo::new(&dir).root() {
+            Err(GitError::NotARepository) => dir,
+            root => root.map_err(git_error)?,
+        };
+        let file = locate(&root, &input.path)?;
+        Ok(DiffLocateOut { machine: LOCAL.to_owned(), session, folder: root.to_string_lossy().into_owned(), file: file.to_string_lossy().into_owned() })
     });
 }
 
@@ -122,13 +126,13 @@ fn changes(inner: &Arc<Inner>, session: &str, dir: &Path, target: &gitdiff::Targ
     Ok((changes, range))
 }
 
-/// The checkout of `session` and what changed in it against `target`, read as the diff ops read it, with their cache. Err says in words for
+/// The top folder of `session`'s checkout, which the changed paths start from, and what changed in it against `target`, read as the diff ops read it, with their cache. Err says in words for
 /// people why there is nothing to read.
 pub(crate) fn checkout_and_changes(inner: &Arc<Inner>, session: &str, target: &gitdiff::Target) -> Result<(PathBuf, gitdiff::Changes, gitdiff::DiffRange), String> {
     let (session, dir) = checkout(inner, session).map_err(|e| e.to_string())?;
     let dir = dir?;
     match changes(inner, &session, &dir, target) {
-        Ok((changes, range)) => Ok((dir, changes, range)),
+        Ok((changes, range)) => Ok((PathBuf::from(&changes.root), changes, range)),
         Err(GitError::NotARepository) => Err(not_a_repository(&dir)),
         Err(e) => Err(git_error(e).to_string()),
     }
