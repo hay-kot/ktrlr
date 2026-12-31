@@ -1062,6 +1062,12 @@ pub fn replies_later(name: &str) -> bool {
     )
 }
 
+/// Commands that act on what a diff pane shows, so on a pane nobody has seen yet the answer waits for its first read.
+/// `diff.open` and `diff.target` pick what is read, so they have nothing to wait for.
+pub fn waits_for_diff_read(name: &str) -> bool {
+    name.starts_with("diff.") && !matches!(name, "diff.open" | "diff.target")
+}
+
 /// Commands that can start a terminal, whose reply waits for its machine.
 pub fn starts_terminals(name: &str) -> bool {
     matches!(name, "space.new" | "tab.new" | "tab.reopen" | "tab.duplicate" | "pane.split" | "terminal.open" | "launcher.open") || name.starts_with(crate::launchers::PREFIX)

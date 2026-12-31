@@ -147,6 +147,9 @@ pub struct DriveView {
     file_seen: u64,
     /// Renews the linked file's watch on its machine while the view is open.
     _file_lease: Option<Task<()>>,
+    /// Set until the view is first drawn, with the `drive_document_named` count of its document. It reads nothing until then: a
+    /// relaunch restores every session's documents, and the ones nobody looks at filled the queue the shown one waits in (t-04bkriaq).
+    waiting: Option<u64>,
     backend: Arc<dyn Backend>,
     projects: Load<Projects>,
     project: Option<String>,
@@ -380,18 +383,22 @@ impl DriveView {
         // Tests call `changed` themselves (`daemon::watch_view`).
         let watch = crate::daemon::watch_view_in(window, cx, |this, window, cx| this.changed(window, cx));
         let file = props["file"].as_str().map(|path| (props["machine"].as_str().unwrap_or(crate::daemon::LOCAL_MACHINE).to_owned(), path.to_owned()));
-        let mut view = DriveView {
+        let text = |key: &str| props[key].as_str().filter(|_| file.is_none()).map(str::to_owned);
+        let project = text("project");
+        let path = text("path").filter(|_| project.is_some());
+        let named = project.as_deref().zip(path.as_deref()).map_or(0, |(project, path)| crate::daemon::drive_document_named(project, path));
+        DriveView {
             file,
             file_seen: 0,
             _file_lease: None,
+            waiting: Some(named),
             backend,
             projects: Load::Loading,
             scope_seen: crate::machine_scope::get(),
-            // `open` below sets it: set here, `open` would see no change and never load the tree.
-            project: None,
+            project,
             entries: Load::Loading,
             folded: HashSet::new(),
-            path: None,
+            path,
             document: None,
             markdown: None,
             markdown_watch: None,
@@ -446,9 +453,17 @@ impl DriveView {
             window_blur: false,
             _subscriptions: subscriptions,
             _watch: watch,
-        };
-        if view.file.is_some() {
-            view._file_lease = Some(cx.spawn(async move |this, cx| {
+        }
+    }
+
+    /// Reads what the view shows when it is first drawn, or when something needs it before that.
+    pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waiting.take().is_none() {
+            return;
+        }
+        self.connects = crate::daemon::connects();
+        if self.file.is_some() {
+            self._file_lease = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(FILE_LEASE_RENEWAL).await;
                     if this.update(cx, |this, cx| this.watch_file(cx)).is_err() {
@@ -456,14 +471,20 @@ impl DriveView {
                     }
                 }
             }));
-            view.read_file(window, cx);
-            return view;
+            return self.read_file(window, cx);
         }
-        view.load_projects(window, cx);
-        if let Some(project) = props["project"].as_str() {
-            view.open(Some(project.to_owned()), props["path"].as_str().map(str::to_owned), window, cx);
+        self.load_projects(window, cx);
+        // Not through `open`: with no document it says "Opened" without a title, and the pane's tab would lose its name.
+        self.load_entries(window, cx);
+        // `read` opens a document only when it is not the open one.
+        if let Some(path) = self.path.take() {
+            self.read(path, window, cx);
         }
-        view
+    }
+
+    #[cfg(test)]
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.is_some()
     }
 
     fn load<T: Send + Sync + 'static>(
@@ -579,6 +600,7 @@ impl DriveView {
 
     /// Shows `project` (else the one shown) and opens `path` in it, if given. What `drive.open` asks for.
     pub fn open(&mut self, project: Option<String>, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.start(window, cx);
         let project = project.or_else(|| self.project.clone());
         let Some(project) = project else { return };
         if self.project.as_deref() != Some(&project) || matches!(self.entries, Load::Failed(_)) {
@@ -1915,6 +1937,9 @@ impl DriveView {
 
     /// A `drive.changed` (or any daemon change) came in: read again what it touched.
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(named) = self.waiting {
+            return self.changed_while_waiting(named, window, cx);
+        }
         // A linked file has no Drive events: it is read again when its machine says it changed, when the daemon
         // comes back or when an earlier read failed.
         if let Some((machine, path)) = &self.file {
@@ -1963,6 +1988,19 @@ impl DriveView {
             // document's own text did not change.
             let doc = doc.clone();
             self.resolve_links(&doc, window, cx);
+        }
+    }
+
+    /// A change, move or delete of the document itself can rename the pane's tab, change the path it is saved with or close it,
+    /// so it is read before anyone looks. Other news waits for the first draw.
+    fn changed_while_waiting(&mut self, named: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let (cursor, moves) = crate::daemon::drive_moves_since(self.moves_cursor);
+        self.moves_cursor = cursor;
+        let (Some(project), Some(open)) = (&self.project, &self.path) else { return };
+        let moved = moves.iter().filter(|(of, _)| of == project).fold(open.clone(), |path, (_, mv)| rewritten(&path, mv).unwrap_or(path));
+        if moved != *open || crate::daemon::drive_document_named(project, open) != named {
+            self.path = Some(moved);
+            self.start(window, cx);
         }
     }
 
@@ -2800,6 +2838,7 @@ fn retry_button(id: &'static str, cx: &mut Context<DriveView>) -> AnyElement {
 impl Render for DriveView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _view = crate::bench::view("drive", cx);
+        self.start(window, cx);
         self.follow_scope(window, cx);
         self.repaint_marks_in_theme(cx);
         let side = self
@@ -4436,6 +4475,125 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.changed(window, cx));
         cx.run_until_parked();
         view.update(cx, |v, _| assert_eq!(v.path.as_deref(), Some("log-test/new/a.md"), "a move is applied once"));
+    }
+
+    /// A tab that draws its view only once `shown` is set.
+    struct Tab {
+        drive: gpui::Entity<DriveView>,
+        shown: bool,
+    }
+
+    impl gpui::Render for Tab {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div().size_full().children(self.shown.then(|| self.drive.clone()))
+        }
+    }
+
+    fn hidden(cx: &mut gpui::TestAppContext, backend: Arc<dyn Backend>, props: serde_json::Value) -> (gpui::Entity<Tab>, gpui::Entity<DriveView>, Events, &mut gpui::VisualTestContext) {
+        cx.update(ktrlr_shell::init);
+        let (tab, cx) = cx.add_window_view(|window, cx| Tab { drive: gpui::AppContext::new(cx, |cx| DriveView::new(backend, &props, window, cx)), shown: false });
+        let view = tab.read_with(cx, |t, _| t.drive.clone());
+        let events: Events = Rc::default();
+        let log = events.clone();
+        cx.update(|_, cx| cx.subscribe(&view, move |_, event: &super::DriveEvent, _| log.borrow_mut().push(event.clone())).detach());
+        cx.run_until_parked();
+        (tab, view, events, cx)
+    }
+
+    fn show(tab: &gpui::Entity<Tab>, cx: &mut gpui::VisualTestContext) {
+        tab.update(cx, |t, cx| {
+            t.shown = true;
+            cx.notify();
+        });
+        draw(cx);
+    }
+
+    fn news(view: &gpui::Entity<DriveView>, cx: &mut gpui::VisualTestContext) {
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+    }
+
+    fn flaky() -> Arc<Flaky> {
+        Arc::new(Flaky { fail: std::sync::atomic::AtomicBool::new(false), entries: Mutex::new(vec![entry("plans/plan.md", Kind::Markdown)]), asked: Mutex::default(), listed: Mutex::default() })
+    }
+
+    /// t-04bkriaq: every restored pane read at a relaunch, and the one on screen waited behind them.
+    #[gpui::test]
+    fn a_pane_reads_once_it_is_drawn_and_not_before(cx: &mut gpui::TestAppContext) {
+        let flaky = flaky();
+        let (tab, view, events, cx) = hidden(cx, flaky.clone(), json!({ "project": LOCAL, "path": "plans/plan.md" }));
+        for _ in 0..20 {
+            crate::daemon::count_connect_for_test();
+            crate::daemon::count_gap_for_test("local");
+            crate::daemon::count_drive_change_for_test(Some(LOCAL));
+            crate::daemon::count_drive_paths_change_for_test(Some(LOCAL), &["plans/other.md"]);
+            news(&view, cx);
+        }
+        assert!(flaky.asked.lock().unwrap().is_empty(), "no reconnect, change of the whole project or of another document reads it");
+        view.read_with(cx, |v, _| {
+            assert_eq!((v.project(), v.open_document()), (Some(LOCAL), Some("plans/plan.md")), "commands still find what it is on");
+            assert!(matches!(v.entries, super::Load::Loading) && v.document.is_none());
+        });
+        assert!(events.borrow().is_empty(), "and its tab keeps its name");
+
+        show(&tab, cx);
+        let mut asked = flaky.asked.lock().unwrap().clone();
+        asked.sort_unstable();
+        assert_eq!(asked, ["drive.projects", "drive.read"], "the first draw reads each once");
+        view.read_with(cx, |v, _| {
+            assert!(matches!(v.entries, super::Load::Ready(_)) && matches!(v.document, Some(super::Load::Ready(_))));
+            assert_eq!(v.listed_memories(), ["mem-a"]);
+        });
+        assert_eq!(opened_path(&events), Some(Some("plans/plan.md".to_owned())));
+    }
+
+    #[gpui::test]
+    fn a_pane_on_a_project_keeps_its_tabs_name_when_it_is_first_drawn(cx: &mut gpui::TestAppContext) {
+        let (tab, view, events, cx) = hidden(cx, flaky(), json!({ "project": LOCAL }));
+        show(&tab, cx);
+        view.read_with(cx, |v, _| assert!(matches!(v.entries, super::Load::Ready(_)), "the tree loads"));
+        assert!(events.borrow().is_empty(), "an Opened without a title would name the tab Drive: {:?}", events.borrow());
+    }
+
+    #[gpui::test]
+    fn a_change_that_names_a_hidden_document_reads_it(cx: &mut gpui::TestAppContext) {
+        let flaky = flaky();
+        let (_tab, view, _, cx) = hidden(cx, flaky.clone(), json!({ "project": LOCAL, "path": "plans/plan.md" }));
+        crate::daemon::count_drive_paths_change_for_test(Some(LOCAL), &["plans/plan.md"]);
+        news(&view, cx);
+        assert_eq!(flaky.asked.lock().unwrap().iter().filter(|op| **op == "drive.read").count(), 1, "its title can be new");
+    }
+
+    #[gpui::test]
+    fn a_hidden_document_that_moves_keeps_its_pane_on_it(cx: &mut gpui::TestAppContext) {
+        let (_tab, view, events, cx) = hidden(cx, flaky(), json!({ "project": LOCAL, "path": "plans/plan.md" }));
+        crate::daemon::count_drive_moves_for_test(LOCAL, &[("plans", "notes"), ("notes/plan.md", "notes/next.md")]);
+        news(&view, cx);
+        view.read_with(cx, |v, _| assert_eq!(v.open_document(), Some("notes/next.md")));
+        assert_eq!(opened_path(&events), Some(Some("notes/next.md".to_owned())), "the window saves the new path");
+    }
+
+    #[gpui::test]
+    fn a_hidden_document_that_is_deleted_is_gone_before_anyone_looks(cx: &mut gpui::TestAppContext) {
+        let shelf = Arc::new(Shelf::default());
+        *shelf.read_error.lock().unwrap() = Some(ReadError::NotFound("no plans/a.md".into()));
+        let (_tab, view, events, cx) = hidden(cx, shelf, json!({ "project": LOCAL, "path": "plans/a.md" }));
+        crate::daemon::count_drive_paths_change_for_test(Some(LOCAL), &["plans/a.md"]);
+        news(&view, cx);
+        assert_eq!(gone(&events), [(LOCAL.to_owned(), "plans/a.md".to_owned())]);
+    }
+
+    #[gpui::test]
+    fn a_linked_file_is_read_and_watched_once_it_is_drawn(cx: &mut gpui::TestAppContext) {
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![]), body: Mutex::new("# Plan\n".into()), modified: Mutex::new(String::new()) });
+        let (tab, view, _, cx) = hidden(cx, fake, json!({ "machine": "box", "file": "/srv/hidden-test/plan.md" }));
+        crate::daemon::count_file_change_for_test("box", "/srv/hidden-test/plan.md");
+        crate::daemon::count_connect_for_test();
+        news(&view, cx);
+        view.read_with(cx, |v, _| assert!(v.document.is_none() && v._file_lease.is_none()));
+        show(&tab, cx);
+        view.read_with(cx, |v, _| assert!(matches!(v.document, Some(super::Load::Ready(_))) && v._file_lease.is_some()));
     }
 
     fn gone(events: &Events) -> Vec<(String, String)> {

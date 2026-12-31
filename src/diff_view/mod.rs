@@ -241,6 +241,13 @@ pub struct DiffView {
     /// Each read of `diff.changes` gets a number, and answers for an older one are dropped.
     read: u64,
     reading: Reading,
+    /// The pane was never drawn. It reads nothing until it is: a relaunch restores every session's diff, and the ones nobody
+    /// looks at filled the queue the shown one waits in (t-04bkriaq).
+    waiting: bool,
+    /// Open while the first read runs, for a command that waits for its rows. Dropping it wakes them.
+    first_read: Option<(async_channel::Sender<()>, async_channel::Receiver<()>)>,
+    /// The `diff.files` calls without an answer yet.
+    files_reading: usize,
     loaded: HashMap<String, FileDiff>,
     /// The `WINDOW`s of files asked for during this read.
     asked: HashSet<usize>,
@@ -575,6 +582,9 @@ impl DiffView {
             error: None,
             read: 0,
             reading: Reading::default(),
+            waiting: true,
+            first_read: None,
+            files_reading: 0,
             loaded: HashMap::new(),
             asked: HashSet::new(),
             spans: HashMap::new(),
@@ -660,13 +670,39 @@ impl DiffView {
             _watch: watch,
             _subscriptions: subscriptions,
         };
-        view.refresh(cx);
-        if view.share.is_none() {
-            view.read_reviews(cx);
-            view.read_branches(cx);
-        }
         view.sync_pickers(cx);
         view
+    }
+
+    /// Reads the diff, its reviews and the branches when the pane is first drawn, or when a command needs them before that.
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.waiting) {
+            return;
+        }
+        self.first_read = Some(async_channel::bounded(1));
+        self.refresh(cx);
+        if self.share.is_none() {
+            self.read_reviews(cx);
+            self.read_branches(cx);
+        }
+        self.settle_first_read();
+    }
+
+    /// Starts a pane that was never drawn. While its first read runs, answers a channel that closes when the read ends, also when it fails.
+    pub fn first_read(&mut self, cx: &mut Context<Self>) -> Option<async_channel::Receiver<()>> {
+        self.start(cx);
+        self.first_read.as_ref().map(|(_, ended)| ended.clone())
+    }
+
+    fn settle_first_read(&mut self) {
+        if !self.reading.running && !self.reviews_reading.running && self.files_reading == 0 {
+            self.first_read = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_waiting(&self) -> bool {
+        self.waiting
     }
 
     /// The threads beside a share's pane.
@@ -850,7 +886,7 @@ impl DiffView {
         self.rebuild(cx);
         self.sync_pickers(cx);
         cx.emit(DiffEvent::Keep("target", json!(target)));
-        self.refresh(cx);
+        if self.waiting { self.start(cx) } else { self.refresh(cx) }
     }
 
     /// Reads again when the daemon reports this session's checkout changed, or after a read failed.
@@ -861,6 +897,9 @@ impl DiffView {
     /// A pane restored with the window reads before the daemon is up: a failed read tries again on its next news, which
     /// the daemon's answer to the app's connect is.
     fn on_daemon_news(&mut self, cx: &mut Context<Self>) {
+        if self.waiting {
+            return;
+        }
         if !self.reading.holds_news() && (self.source.news(&self.session) != self.seen || self.error.is_some()) {
             self.refresh(cx);
         }
@@ -893,7 +932,11 @@ impl DiffView {
         let task = crate::daemon::spawn_calls(cx.background_executor(), move || source.changes(&session, &target));
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            this.update(cx, |this, cx| this.changes_read(read, result, cx)).ok();
+            this.update(cx, |this, cx| {
+                this.changes_read(read, result, cx);
+                this.settle_first_read();
+            })
+            .ok();
         })
         .detach();
         self.read_viewed(cx);
@@ -1066,6 +1109,7 @@ impl DiffView {
         if paths.is_empty() || !self.asked.insert(window) {
             return;
         }
+        self.files_reading += 1;
         let read = self.read;
         let (source, session, target) = (self.source.clone(), self.session.clone(), self.target.clone());
         let task = crate::daemon::spawn_calls(cx.background_executor(), move || {
@@ -1074,7 +1118,12 @@ impl DiffView {
         });
         cx.spawn(async move |this, cx| {
             let (paths, result) = task.await;
-            this.update(cx, |this, cx| this.files_read(read, paths, result, cx)).ok();
+            this.update(cx, |this, cx| {
+                this.files_reading -= 1;
+                this.files_read(read, paths, result, cx);
+                this.settle_first_read();
+            })
+            .ok();
         })
         .detach();
     }
@@ -1850,6 +1899,7 @@ impl DiffView {
                     if news && (crate::daemon::review_changes(&this.session) != this.reviews_seen || this.reviews_failed) {
                         this.on_review_changed(cx);
                     }
+                    this.settle_first_read();
                 }
             })
             .ok();
@@ -2622,6 +2672,10 @@ impl DiffView {
 
     /// Runs a `diff.*` command on this view, as a key or `ktrlr do` asked.
     pub fn act(&mut self, name: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        // A new target starts the pane itself, so that it does not read the old one first.
+        if name != "diff.target" {
+            self.start(cx);
+        }
         match name {
             "diff.next_file" => self.step_file(1, cx),
             "diff.prev_file" => self.step_file(-1, cx),
@@ -2709,6 +2763,7 @@ impl DiffView {
                     },
                     cx,
                 );
+                self.start(cx);
                 if let Some(path) = text("path") {
                     self.reveal_path(path, cx);
                 }
@@ -4051,6 +4106,7 @@ impl Focusable for DiffView {
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _view = crate::bench::view("diff", cx);
+        self.start(cx);
         self.sync_thread_rows(cx);
         self.settle_nudge(cx);
         self.settle_box(cx);
@@ -4431,6 +4487,119 @@ mod tests {
         cx.run_until_parked();
         let view = cx.read(|cx| host.read(cx).0.clone());
         (view, cx)
+    }
+
+    /// A tab that draws its pane only while it is shown.
+    struct Tab {
+        view: Entity<DiffView>,
+        shown: bool,
+    }
+
+    impl Render for Tab {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().children(self.shown.then(|| self.view.clone()))
+        }
+    }
+
+    fn open_hidden(cx: &mut TestAppContext, fake: Fake) -> (Entity<Tab>, Entity<DiffView>, &mut VisualTestContext) {
+        cx.update(ktrlr_shell::init);
+        let (tab, cx) = cx.add_window_view(|window, cx| Tab { view: cx.new(|cx| DiffView::from_props(&json!({ "session": "s-1" }), Arc::new(fake), window, cx)), shown: false });
+        cx.run_until_parked();
+        let view = cx.read(|cx| tab.read(cx).view.clone());
+        (tab, view, cx)
+    }
+
+    fn show(tab: &Entity<Tab>, cx: &mut VisualTestContext, shown: bool) {
+        tab.update(cx, |tab, cx| {
+            tab.shown = shown;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    /// t-04bkriaq: every restored pane read at a relaunch, and the one on screen waited behind them.
+    #[gpui::test]
+    fn a_pane_reads_once_it_is_drawn_and_not_before(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(true))), ..Fake::default() };
+        let (targets, branch_reads, spare) = (fake.targets.clone(), fake.branch_reads.clone(), fake.spare());
+        let (tab, view, cx) = open_hidden(cx, fake);
+        let calls = || (targets.lock().unwrap().len(), *branch_reads.lock().unwrap(), *spare.state_reads.lock().unwrap(), *spare.seen_calls.lock().unwrap());
+        for _ in 0..20 {
+            crate::daemon::count_gap_for_test("local");
+            view.update(cx, |v, cx| v.on_daemon_news(cx));
+        }
+        cx.run_until_parked();
+        assert_eq!(calls(), (0, 0, 0, 0), "neither a reconnect nor news reads a pane nobody has seen, and its review stays new");
+
+        show(&tab, cx, true);
+        assert_eq!(calls(), (1, 1, 1, 1), "the first draw reads each once and marks the review seen");
+        cx.read(|cx| assert_eq!(view.read(cx).loaded.len(), 2, "with the rows of its files"));
+
+        show(&tab, cx, false);
+        show(&tab, cx, true);
+        assert_eq!(calls(), (1, 1, 1, 1), "showing it again reads nothing new");
+    }
+
+    #[gpui::test]
+    fn a_command_can_wait_for_the_first_read_of_a_pane_nobody_has_seen(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), ..Fake::default() };
+        let spare = fake.spare();
+        let (_tab, view, cx) = open_hidden(cx, fake);
+        let ended = view.update(cx, |v, cx| v.first_read(cx)).expect("the read runs");
+        assert_eq!(rows_when_ended(&view, &ended, cx), Some(2), "it ends once the rows are there");
+        act(&view, cx, "diff.comment", json!({ "path": "src/f0000.rs", "line": 5, "text": "from a script" }));
+        assert_eq!(spare.comments.lock().unwrap().len(), 1, "the row is there to comment on");
+        assert!(view.update(cx, |v, cx| v.first_read(cx)).is_none(), "a pane that has read makes no command wait");
+    }
+
+    /// How many files had their rows at the moment the first read ended. None: it did not end.
+    fn rows_when_ended(view: &Entity<DiffView>, ended: &async_channel::Receiver<()>, cx: &mut VisualTestContext) -> Option<usize> {
+        let rows = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (seen, view, ended) = (rows.clone(), view.clone(), ended.clone());
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let _ = ended.recv().await;
+                seen.set(Some(view.read_with(cx, |v, _| v.loaded.len())));
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        rows.get()
+    }
+
+    #[gpui::test]
+    fn a_new_target_during_the_first_read_makes_a_command_wait_for_its_rows(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), ..Fake::default() };
+        let targets = fake.targets.clone();
+        let (_tab, view, cx) = open_hidden(cx, fake);
+        let ended = view.update(cx, |v, cx| {
+            let ended = v.first_read(cx).expect("the read runs");
+            v.set_target(Target { base: Base::Staged, ..Target::default() }, cx);
+            ended
+        });
+        assert_eq!(rows_when_ended(&view, &ended, cx), Some(2));
+        assert_eq!(targets.lock().unwrap().last().map(|t| t.base), Some(Base::Staged));
+    }
+
+    #[gpui::test]
+    fn the_wait_for_a_first_read_ends_when_the_read_fails(cx: &mut TestAppContext) {
+        let fake = Fake::default();
+        *fake.no_daemon.lock().unwrap() = true;
+        let (_tab, view, cx) = open_hidden(cx, fake);
+        let ended = view.update(cx, |v, cx| v.first_read(cx)).expect("the read runs");
+        cx.run_until_parked();
+        assert!(ended.is_closed());
+    }
+
+    #[gpui::test]
+    fn a_new_target_on_a_pane_nobody_has_seen_reads_only_that_target(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), ..Fake::default() };
+        let targets = fake.targets.clone();
+        let (_tab, view, cx) = open_hidden(cx, fake);
+        act(&view, cx, "diff.target", json!({ "base": "staged" }));
+        cx.run_until_parked();
+        assert_eq!(targets.lock().unwrap().iter().map(|t| t.base).collect::<Vec<_>>(), [Base::Staged]);
     }
 
     #[test]

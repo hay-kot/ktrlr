@@ -1906,6 +1906,12 @@ pub fn drive_document_changes(project: &str, path: &str) -> u64 {
     })
 }
 
+/// `drive_document_changes` without what counts for every document at once: a change of the whole project, and a gap in its
+/// machine's events, which each connect makes.
+pub fn drive_document_named(project: &str, path: &str) -> u64 {
+    counted(|shared| shared.drive_path_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default())
+}
+
 /// How many `drive.comments_changed` events named the document `path` of `project`.
 pub fn drive_comment_changes(project: &str, path: &str) -> u64 {
     counted(|shared| shared.drive_comment_changes.get(&(project.to_owned(), path.to_owned())).copied().unwrap_or_default() + shared.gaps_of(machine_of_id(project)))

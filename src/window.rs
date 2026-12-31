@@ -1752,7 +1752,7 @@ impl AppWindow {
                     }
                     other => other,
                 };
-                if this.update_in(cx, |this, window, cx| this.handle(req, window, cx)).is_err() {
+                if this.update_in(cx, |this, window, cx| this.take_request(req, window, cx)).is_err() {
                     break;
                 }
             }
@@ -3302,6 +3302,13 @@ impl AppWindow {
         Ok((view, project, Self::owned(args, "path")))
     }
 
+    /// A command that names a Drive pane nobody has seen yet makes it read, as showing it does.
+    fn start_named_drive_pane(&self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((view, _)) = Self::arg(args, "pane").and_then(|pane| self.drive_views.get(pane)) {
+            view.update(cx, |view, cx| view.start(window, cx));
+        }
+    }
+
     fn drive_pane_id(&self, view: &Entity<crate::drive_view::DriveView>) -> String {
         self.drive_views.iter().find(|(_, (v, _))| v == view).map_or_else(|| DRIVE_PAGE.to_owned(), |(pane, _)| pane.clone())
     }
@@ -3371,6 +3378,7 @@ impl AppWindow {
     /// The Drive commands that answer after a call: `done` gets the reply once, now or when the daemon has answered.
     /// A person's call with the name missing opens the dialog and answers `{ asked }`; `drive.delete` asks first.
     fn drive_command(&mut self, name: &str, args: &Value, person: bool, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_named_drive_pane(args, window, cx);
         if name == "drive.snapshot" {
             return self.drive_snapshot(args, cx, done);
         }
@@ -9909,6 +9917,9 @@ impl AppWindow {
 
     fn dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
         let active_ctx = self.model.active_tab().map(|c| c.id.clone());
+        if name.starts_with("drive.") {
+            self.start_named_drive_pane(a, window, cx);
+        }
         match name {
             // ---- spaces
             "space.new" => {
@@ -12886,6 +12897,22 @@ impl AppWindow {
         }
         self.show_layout_notes(window, cx);
         self.reload_config(window, cx);
+    }
+
+    /// `handle`, after the first read of the diff pane the request acts on: a pane nobody has seen yet has no rows to answer from.
+    fn take_request(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(read) = self.first_diff_read(&req, cx) else { return self.handle(req, window, cx) };
+        cx.spawn_in(window, async move |this, cx| {
+            let _ = read.recv().await;
+            let _ = this.update_in(cx, |this, window, cx| this.handle(req, window, cx));
+        })
+        .detach();
+    }
+
+    fn first_diff_read(&self, req: &Request, cx: &mut Context<Self>) -> Option<async_channel::Receiver<()>> {
+        let Request::Control { cmd, .. } = req else { return None };
+        cmd["do"].as_str().filter(|name| crate::commands::waits_for_diff_read(name))?;
+        self.diff_view_for(&cmd["args"]).ok()?.update(cx, |view, cx| view.first_read(cx))
     }
 
     fn handle(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
@@ -19699,6 +19726,86 @@ mod tests {
             let content = this.model.tab(opened["tab"].as_str().unwrap()).unwrap().root.find(&pane).and_then(|n| n.content()).cloned();
             assert!(matches!(&content, Some(Content::View { props, .. }) if props["target"] == json!({ "base": "turn", "before": "aaa", "after": "bbb" })), "the pane compares the turn: {content:?}");
         });
+    }
+
+    #[test]
+    fn a_restored_window_reads_only_the_panes_on_screen() {
+        in_own_process("hidden_panes_wait");
+    }
+
+    /// t-04bkriaq: 20 sessions with a diff and a Drive tab each.
+    #[gpui::test]
+    fn hidden_panes_wait(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("hidden_panes_wait") {
+            return;
+        }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"panes": "active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let ids: Vec<String> = (0..20).map(|n| format!("s-{n}")).collect();
+        crate::daemon::set_sessions_for_test(ids.iter().map(|id| json!({"id": id, "name": id, "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})).collect());
+        let mut diffs = Vec::new();
+        let mut drives = Vec::new();
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            for id in &ids {
+                this.model.add_space(id, "", "/r/app", crate::model::Tab::new(&format!("tab-{id}"), "", &format!("pane-{id}"), &format!("t-{id}")));
+                let mut open = |name: &str, kind: &str, props: serde_json::Value| {
+                    let added = this.new_view_tab(Some(id.clone()), name, kind, props, false).unwrap();
+                    (added["tab"].as_str().unwrap().to_owned(), added["pane"].as_str().unwrap().to_owned())
+                };
+                diffs.push(open("Diff", crate::diff_view::VIEW, json!({})));
+                drives.push(open("My plan", crate::drive_view::VIEW, json!({ "project": "local/drive/a/app", "path": "plan.md" })));
+            }
+            this.model.select_tab(&diffs[0].0);
+            this.sync(window, cx);
+            this.sync_pane_views(window, cx);
+            assert_eq!((this.diff_views.len(), this.drive_views.len()), (20, 20), "every pane has its view");
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        let started = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |this, cx| {
+                let diffs = this.diff_views.iter().filter(|(_, (v, _))| !v.read(cx).is_waiting()).map(|(pane, _)| pane.clone());
+                let drives = this.drive_views.iter().filter(|(_, (v, _))| !v.read(cx).is_waiting()).map(|(pane, _)| pane.clone());
+                diffs.chain(drives).collect::<std::collections::BTreeSet<String>>()
+            })
+        };
+        let mut want = std::collections::BTreeSet::from([diffs[0].1.clone()]);
+        draw(cx);
+        assert_eq!(started(cx), want, "only the diff on screen reads");
+
+        view.update_in(cx, |this, window, cx| {
+            this.model.select_tab(&drives[1].0);
+            this.sync(window, cx);
+        });
+        draw(cx);
+        want.insert(drives[1].1.clone());
+        assert_eq!(started(cx), want, "a Drive tab reads when it is selected");
+
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("diff.rail", json!({ "pane": diffs[2].1 }), false, window, cx);
+            this.run_as("drive.collapse_all", json!({ "pane": drives[3].1 }), false, window, cx);
+        });
+        cx.run_until_parked();
+        want.extend([diffs[2].1.clone(), drives[3].1.clone()]);
+        assert_eq!(started(cx), want, "a command starts the pane it names");
+
+        let (reply, answer) = std::sync::mpsc::channel();
+        view.update_in(cx, |this, window, cx| {
+            let cmd = json!({ "do": "diff.fold", "args": { "pane": diffs[4].1 } });
+            this.take_request(crate::mods::Request::Control { cmd, reply }, window, cx);
+        });
+        assert!(answer.try_recv().is_err(), "no answer before the pane has read");
+        cx.run_until_parked();
+        assert!(answer.try_recv().expect("the answer comes once the read ended")["target"].is_object());
+
+        view.read_with(cx, |this, _| assert_eq!(this.model.tab(&drives[5].0).unwrap().name, "My plan", "a tab that waits keeps its name"));
     }
 
     #[test]

@@ -62,8 +62,7 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
             let name = request_name(&cmd);
             let command = cmd.get("do").and_then(Value::as_str);
             let starts = command.is_some_and(crate::commands::starts_terminals);
-            let slow = starts || cmd.get("shot").is_some() || command.is_some_and(crate::commands::replies_later);
-            let timeout = Duration::from_secs(if slow { 30 } else { 5 });
+            let timeout = answer_timeout(&cmd);
             if name == "app.theme"
                 && let Some(theme) = cmd.pointer("/args/name").and_then(Value::as_str)
             {
@@ -91,6 +90,13 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
         }
     };
     let _ = (&stream).write_all(format!("{reply}\n").as_bytes());
+}
+
+/// How long the window gets to answer. A caller that is told too early that nothing answered asks again, and then both run.
+fn answer_timeout(cmd: &Value) -> Duration {
+    let command = cmd.get("do").and_then(Value::as_str);
+    let waits = |name: &str| crate::commands::starts_terminals(name) || crate::commands::replies_later(name) || crate::commands::waits_for_diff_read(name);
+    Duration::from_secs(if cmd.get("shot").is_some() || command.is_some_and(waits) { 30 } else { 5 })
 }
 
 /// What a control request asks for, for its log line: the command of a `do`, else its first key (`shot`, `dialog`, ...).
@@ -321,6 +327,13 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
         make_private(&path).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_command_that_waits_for_a_diff_panes_first_read_gets_the_long_timeout() {
+        let secs = |name: &str| answer_timeout(&json!({ "do": name })).as_secs();
+        assert_eq!((secs("diff.comment"), secs("tab.new"), secs("drive.move")), (30, 30, 30));
+        assert_eq!((secs("diff.target"), secs("tab.select")), (5, 5), "these answer at once");
     }
 
     #[test]

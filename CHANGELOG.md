@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- After an update or a restart, the diff or document on screen no longer waits for those in other tabs. A diff or Drive tab you have not opened yet loads when you first look at it. Before, with many sessions open, all of them loaded at once and the one you looked at could take seconds to fill.
+
 ## [0.1.374] - 2026-12-31
 
 ### Sessions

@@ -189,6 +189,7 @@ impl DriveView {
 
     /// Shows the page in the reader's place, with `memory` selected when given.
     pub fn open_memories(&mut self, memory: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.start(window, cx);
         self.memories.open = true;
         self.ensure_memory_search(window, cx);
         if self.memories.list.is_none() {

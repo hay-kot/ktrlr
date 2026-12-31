@@ -1013,7 +1013,9 @@ The main ones:
   counting when the file's diff changes. The file list's last row counts the viewed
   files and has Hide viewed (`shift-v`, `diff.hide_viewed`), which the tab keeps. Binary, too large,
   reverted and unreadable files say so in place. It reads again when the
-  checkout changes (the daemon's `diff.changed`), with no polling. Review only:
+  checkout changes (the daemon's `diff.changed`), with no polling. A diff tab nobody
+  has looked at since the app started reads when it is first shown, or on its first
+  `diff.*` command, whose answer waits for that read (up to 30 s). Review only:
   no stage, unstage or commit. A chat or a session without a checkout shows why
   it has nothing to show. The toolbar's two pickers choose what it compares:
   Branch (against the default branch or a ref from `ktrl diff branches`),
