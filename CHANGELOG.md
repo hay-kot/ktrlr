@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Machines
+
+#### Fixes
+
+- When you remove a machine or it goes offline, its rows now leave Inbox and Workflows at once, and an offline machine shows in the strip at the bottom of the section. Before, they could stay until something else changed or the app restarted. The memories list, the plugins in Settings and Drive's list of projects follow the same way.
+
 ## [0.1.370] - 2026-12-31
 
 ### Sessions

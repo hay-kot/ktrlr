@@ -962,6 +962,8 @@ struct Shared {
     daemon_config_changes: u64,
     /// How many `plugin.changed` events came from any machine: a page that lists plugins reads again when it moves.
     plugin_changes: u64,
+    /// How many times a machine went away: its link left `connected`, or it was removed. No snapshot follows, so no gap counts it.
+    machines_left: u64,
     /// How many `drive.comments_changed` events named each document, by project id and path: a Drive view reads its comments again when the count moves.
     drive_comment_changes: HashMap<(String, String), u64>,
     /// How many `share.thread` events named each hosted share, by its id with the machine.
@@ -1156,6 +1158,7 @@ impl Shared {
             memory_changes: 0,
             daemon_config_changes: 0,
             plugin_changes: 0,
+            machines_left: 0,
             diff_changes: HashMap::new(),
             file_changes: HashMap::new(),
             drive_moves: VecDeque::new(),
@@ -1398,6 +1401,14 @@ impl Shared {
             let removed = (kind == "machine.removed").then(|| data["name"].as_str().map(str::to_owned)).flatten();
             let left = self.machines.apply(seq, &kind, data).is_some();
             request_surfaces();
+            // No snapshot follows a machine that leaves, so the lists that merge every machine read again on this. It is not a gap:
+            // the views open on that machine would read from one that cannot answer.
+            if removed.is_some() || left {
+                self.inbox_changes += 1;
+                self.memory_changes += 1;
+                self.plugin_changes += 1;
+                self.machines_left += 1;
+            }
             if let Some(name) = removed {
                 self.sessions.forget(&name);
                 self.runs.forget(&name);
@@ -1716,6 +1727,7 @@ impl Shared {
         swap(&mut self.memory_changes, &mut other.memory_changes);
         swap(&mut self.daemon_config_changes, &mut other.daemon_config_changes);
         swap(&mut self.plugin_changes, &mut other.plugin_changes);
+        swap(&mut self.machines_left, &mut other.machines_left);
         swap(&mut self.diff_changes, &mut other.diff_changes);
         swap(&mut self.file_changes, &mut other.file_changes);
     }
@@ -1856,6 +1868,18 @@ pub fn drive_changes(project: Option<&str>) -> u64 {
         let gaps = project.map_or_else(|| shared.all_gaps(), |project| shared.gaps_of(machine_of_id(project)));
         shared.drive_changes.get(&project.map(str::to_owned)).copied().unwrap_or_default() + gaps
     })
+}
+
+/// How many times a machine went offline or was removed. Drive reads its project list again when it moves, apart from
+/// `drive_changes(None)`, which also lists the open project again: a machine that left cannot answer that, and the tree would go.
+pub fn machines_left() -> u64 {
+    counted(|shared| shared.machines_left)
+}
+
+/// Counts a machine that left for the views of this test.
+#[cfg(test)]
+pub fn count_machine_left_for_test() {
+    count_here(|here| here.machines_left += 1);
 }
 
 /// How many `drive.changed` events named the document `path` of `project`, or the whole project.
@@ -5115,6 +5139,22 @@ mod tests {
         s.apply_snapshot(1, snapshot("box", vec![session("box/s-1", "box", "a")], vec![]));
         s.apply_event(event("local", 2, "machine.removed", json!({"name": "box"})));
         assert_eq!(ids(&s), ["s-1"]);
+    }
+
+    #[test]
+    fn a_machine_that_leaves_sends_the_merged_lists_to_read_again() {
+        let counts = |s: &Shared| [s.inbox_changes, s.memory_changes, s.plugin_changes, s.machines_left];
+        let mut s = Shared::new();
+        s.machines.replace(1, vec![json!({ "name": "box", "link": "connected" })]);
+        let linked = counts(&s);
+        s.apply_event(event("local", 2, "machine.updated", json!({ "name": "box", "link": "offline" })));
+        let offline = counts(&s);
+        assert_eq!(offline, linked.map(|n| n + 1), "inbox, memories, plugins and Drive's projects read again when the link drops");
+        s.apply_event(event("local", 3, "machine.updated", json!({ "name": "box", "link": "offline" })));
+        assert_eq!(counts(&s), offline, "a link that retries reads nothing again");
+        s.apply_event(event("local", 4, "machine.removed", json!({ "name": "box" })));
+        assert_eq!(counts(&s), offline.map(|n| n + 1), "a removed machine's rows leave the lists");
+        assert_eq!(s.gaps_of("box"), 0, "the views open on that machine do not read from it");
     }
 
     #[test]

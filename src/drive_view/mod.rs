@@ -196,6 +196,8 @@ pub struct DriveView {
     focus: FocusHandle,
     /// The `drive.changed` counts this view last read at: the project list's and the shown project's.
     seen: (u64, u64),
+    /// `daemon::machines_left` when this view last read the project list.
+    machines_left_seen: u64,
     /// `daemon::drive_document_changes` for the shown document when this view last read it.
     document_seen: u64,
     /// The last read of the shown document failed or did not find it, and it still shows because a comment on it is being typed.
@@ -420,6 +422,7 @@ impl DriveView {
             cursor: None,
             by_keyboard: ByKeyboard::default(),
             seen: (0, 0),
+            machines_left_seen: 0,
             document_seen: 0,
             document_held: false,
             moves_cursor: crate::daemon::drive_moves_now(),
@@ -481,6 +484,7 @@ impl DriveView {
 
     fn load_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.seen.0 = crate::daemon::drive_changes(None);
+        self.machines_left_seen = crate::daemon::machines_left();
         // A failed list is read again on any daemon news (`changed`): marked as loading, it is not asked again while
         // this read runs.
         if !matches!(self.projects, Load::Ready(_)) {
@@ -1926,7 +1930,8 @@ impl DriveView {
             return;
         }
         let root_moved = crate::daemon::drive_changes(None) != self.seen.0;
-        if root_moved || matches!(self.projects, Load::Failed(_)) || unreachable_came_back(&self.projects, crate::daemon::machine_connected) {
+        let machine_left = crate::daemon::machines_left() != self.machines_left_seen;
+        if root_moved || machine_left || matches!(self.projects, Load::Failed(_)) || unreachable_came_back(&self.projects, crate::daemon::machine_connected) {
             self.load_projects(window, cx);
         }
         self.comments_event(window, cx);
@@ -3547,6 +3552,20 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.changed(window, cx));
         cx.run_until_parked();
         view.update(cx, |v, _| assert!(matches!(v.entries, super::Load::Ready(ref e) if e.len() == 2), "a reconnect reads the tree again with no drive.changed"));
+    }
+
+    #[gpui::test]
+    fn a_machine_that_leaves_reads_the_project_list_again_and_leaves_the_tree(cx: &mut gpui::TestAppContext) {
+        let (flaky, view, cx) = restored(cx, false);
+        flaky.asked.lock().unwrap().clear();
+        flaky.entries.lock().unwrap().push(entry("plans/next.md", Kind::Markdown));
+        crate::daemon::count_machine_left_for_test();
+        for _ in 0..2 {
+            view.update_in(cx, |v, window, cx| v.changed(window, cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(*flaky.asked.lock().unwrap(), ["drive.projects"], "the project list is read once, the document is not");
+        view.update(cx, |v, _| assert!(matches!(v.entries, super::Load::Ready(ref e) if e.len() == 1), "the open tree is not listed again"));
     }
 
     /// t-idt5rde9: a failed load is tried again on any daemon news, and a launch brings many at once. A retry that is
