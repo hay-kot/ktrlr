@@ -221,10 +221,11 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         }
     };
     crate::agent_trust::trust_for_claude(inner, identity, &dir);
-    // A person who ended the agent meanwhile still has the chat.
+    // A person who ended the agent meanwhile still has the chat. A stop writes that the agent does not run before it counts as an end.
     if !in_view
         && let Err(e) = agent_sessions::start_agent_terminal(inner, &session, &row, since, Some(&token), Some(prompt), &mut |_| {}, |_| {})
         && !crate::conversation::ended_since(inner, &session.id, &row.name, since)
+        && agent_sessions::still_runs(inner, &session.id, &row.name)
     {
         drop_record(inner, &session.id);
         return Err(e);

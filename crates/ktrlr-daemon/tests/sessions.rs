@@ -27785,6 +27785,39 @@ fn a_chat_that_ends_while_core_starts_its_agent_stays_ended() {
     assert_eq!(wrong, []);
 }
 
+/// t-5hl43ix1: a chat's record shows before its agent has a terminal, so a stop can come while the create goes on. The stop writes that the
+/// agent does not run before it tells the create so, and a create that saw only the first took the chat back.
+#[cfg(unix)]
+#[test]
+fn a_chat_that_a_stop_reaches_while_it_is_created_stays_and_is_stopped() {
+    let h = schedule_harness("");
+    let mut conn = h.conn();
+    let (create_held, release_create) = h.fake.hold_wanted(1);
+    let creating = aside(&h, "session.create", json!({"name": "early", "workspace": HOME}));
+    create_held.recv_timeout(TIMEOUT).expect("the create got to its agent");
+    let id = scheduled_chats(&mut conn)[0]["id"].clone();
+    let (stop_held, release_stop) = h.fake.hold_wanted(1);
+    let stopping = aside(&h, "session.stop", json!({"session": id}));
+    stop_held.recv_timeout(TIMEOUT).expect("the stop wrote that the agent does not run");
+    release_create.send(()).unwrap();
+    let created = creating.join().unwrap();
+    release_stop.send(()).unwrap();
+    stopping.join().unwrap().expect("the stop finds the chat");
+    created.expect("the chat was made");
+    assert_eq!((state_of(&h, id.as_str().unwrap()), chat_terminals(&h)), (json!("stopped"), Vec::new()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chat_whose_agent_core_cannot_start_is_not_saved() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    h.fake.core.lock().unwrap().refuse_run = Some("claude".into());
+    let failed = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/personal:home"})).unwrap_err();
+    assert!(message(&failed).contains("core cannot start the terminal"), "{failed}");
+    assert_eq!(scheduled_chats(&mut conn), Vec::<Value>::new());
+}
+
 /// The iPhone app reads these words to tell the person that the start goes on (`stopped_too_early` in crates/ktrlr-mobile/src/lifecycle.rs).
 #[cfg(unix)]
 #[test]

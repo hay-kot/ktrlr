@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- A chat that is stopped just as it starts now stays in the list as stopped. Before, it could disappear, and the stop failed with `no session`.
+
 ### Workflows
 
 #### Fixes
