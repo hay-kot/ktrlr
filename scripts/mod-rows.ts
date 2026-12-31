@@ -6,5 +6,11 @@ const source = (await readFile(new URL("../defaults/mods/sidebar/rows.js", impor
 const names = [...source.matchAll(/^export const (\w+)/gm)].map((m) => m[1]);
 
 export function rowsModule(element: unknown): Record<string, unknown> {
-  return new Function("div", "h_flex", "shell", `${source.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)(element, element, () => shellStub());
+  const path: object = new Proxy({}, { get: () => () => path });
+  const host = {
+    div: element, h_flex: element, shell: () => shellStub(), tint: (color: string, level: string) => `${color}:${level}`,
+    PathBuilder: { fill: () => path }, Background: { linear_gradient: (...args: unknown[]) => args },
+    window: { paint_path: element },
+  };
+  return new Function(...Object.keys(host), `${source.replace(/^export /gm, "")}\nreturn { ${names.join(", ")} };`)(...Object.values(host));
 }

@@ -3002,6 +3002,10 @@ fn the_sidebar_mods_sections_draw_in_the_shared_columns(cx: &mut TestAppContext)
     check(&terminals, "sidebar-terminals-heading", &[("px", EDGE)]);
     check(&terminals, "plain-p1", &row);
     check(&terminals, "plain-p1", &[("gap", PART_GAP)]);
+    // Row buttons show on hover only (Hayden, t-iyvqguru).
+    check(&agents, "pin-t1", &[("opacity", 0.0)]);
+    let backing = format!(".bg[Str(\"{}\")] .opacity[Number(0.0)]", crate::settings::theme()["row_step_solid"]);
+    assert!(terminals.contains(&backing), "the X and its backing are hidden at rest: {terminals}");
 }
 
 /// t-whim4h90: the shown agent's row, and a shown helper's, keep the selection tint under the pointer.

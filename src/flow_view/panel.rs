@@ -331,13 +331,14 @@ impl WorkflowsPanel {
                 let note = workflow.note(now_ms);
                 let id = workflow.id.clone();
                 let alert = workflow.problem().is_some().then(|| ui::icon(ui::Icon::Alert, ui::sidebar_icons::ROW_ICON, c("danger")).into_any_element());
+                let off = workflow.off.is_some();
+                let faded = |part: Div| part.when(off, |d| d.opacity(tokens::fade::INACTIVE));
                 let el = ui::tree::SESSIONS
-                    .row(0, None, ui::icon(ui::Icon::GitBranch, ui::sidebar_icons::ROW_ICON, c("dim")), workflow.title.clone())
+                    .row(0, None, faded(div()).child(ui::icon(ui::Icon::GitBranch, ui::sidebar_icons::ROW_ICON, c("dim"))), faded(div()).truncate().child(workflow.title.clone()))
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .group(ROW)
                     .cursor_pointer()
-                    .when(workflow.off.is_some(), |d| d.opacity(tokens::fade::INACTIVE))
                     .when_some(note, |d, note| d.tooltip(move |_, cx| cx.new(|_| ui::Tip(note.clone().into())).into()));
                 let el = if selected { ui::quiet_selection(el) } else { el.hover(|s| s.bg(c("row_step"))) };
                 let (open, menu, button) = (id.clone(), id.clone(), id.clone());
@@ -355,18 +356,17 @@ impl WorkflowsPanel {
                         cx.emit(PanelEvent::Menu { workflow: menu.clone(), anchor: None });
                     }),
                 )
-                .child(ui::hidden_on_hover(section::marks(tag_mark(&workflow.tags).into_iter().chain(alert)), ROW))
-                .child(ui::hover_only(
-                    div().absolute().right(z(section::BUTTONS_END)).top_0().bottom_0().flex().items_center().child(
-                        ui::sidebar_icons::row_button(SharedString::from(anchor.clone()), ui::Icon::MoreVertical)
-                            .child(self.anchors.track(anchor.clone()))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.emit(PanelEvent::Menu { workflow: button.clone(), anchor: anchors.bounds(&anchor) });
-                            })),
-                    ),
+                .child(ui::hidden_on_hover(faded(section::marks(tag_mark(&workflow.tags).into_iter().chain(alert))), ROW))
+                .child(section::hover_buttons(
                     ROW,
+                    section::RowFill::of(selected, false),
+                    ui::sidebar_icons::row_button(SharedString::from(anchor.clone()), ui::Icon::MoreVertical)
+                        .child(self.anchors.track(anchor.clone()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(PanelEvent::Menu { workflow: button.clone(), anchor: anchors.bounds(&anchor) });
+                        })),
                 ))
                 .into_any_element()
             }

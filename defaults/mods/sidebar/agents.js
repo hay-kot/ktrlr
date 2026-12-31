@@ -2,7 +2,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents as allAgents, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, setSectionEmpty, window, layoutOptions, shell, tint } from "ktrlr";
 import { scopeOf } from "./menus.js";
-import { EDGE, FEW_ROWS, LEAF, PART_GAP, ROW_GAP, ROW_HEIGHT, ROW_INSET, fewOf, groupText, labelRow, quietSelection, stem, stemPast } from "./rows.js";
+import { EDGE, FEW_ROWS, LEAF, PART_GAP, ROW_GAP, ROW_HEIGHT, ROW_INSET, buttonFill, fewOf, groupText, labelRow, quietSelection, stem, stemPast } from "./rows.js";
 import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
@@ -172,18 +172,18 @@ export class AgentList {
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
         .text_size(TEXT.detail).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
         .when(!forced, btn => btn.h(18).px(3).rounded(RADIUS.sm).cursor_pointer()
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
+          .hover(s => s.bg(buttonFill()).text_color(t.foreground))
           .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
         .child(svg(`icons/ui/chevron-${folded ? "right" : "down"}.svg`).size(CHEVRON))
         .when(folded, btn => btn.child(String(members.length)))))
-      // The duration gives its place to the pin on hover; both stay laid out, so the label never
+      // The duration gives its place to the pin on hover; both stay laid out, with room for the wider one, so the label never
       // re-truncates (Rust's ui::hidden_on_hover, done with the row's hover state here).
-      .child(div().relative().flex_none().h(ROW_BUTTON).flex().items_center()
+      .child(div().relative().flex_none().h(ROW_BUTTON).min_w(ROW_BUTTON).flex().items_center().justify_end()
         .child(div().text_size(TEXT.detail).text_color(t.dim).opacity(hovered ? 0 : 1).child(duration))
         .child(h_flex().id(`pin-${a.address}`).absolute().right(0).top(0).size(ROW_BUTTON).items_center().justify_center().rounded(RADIUS.controlSm).text_color(t.dim)
           .opacity(hovered ? 1 : 0)
           .when(hovered, btn => btn.cursor_pointer()
-            .hover(s => s.bg(t.hover).text_color(t.foreground))
+            .hover(s => s.bg(buttonFill()).text_color(t.foreground))
             .tooltip(a.pinned ? "Unpin" : "Pin to the top")
             .on_click((_e, cx) => {
               cx.stop_propagation();

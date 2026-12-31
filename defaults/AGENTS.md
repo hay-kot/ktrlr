@@ -3381,7 +3381,9 @@ Rules:
   plain notice, `label` for a section heading, `pane_bar` for the bars around a terminal, `tab_selected`/`tab_hover`
   for a tab, `panel_border` for the rim of a panel that floats over the page,
   `popover_hover` for a floating control under the pointer (`hover` is
-  translucent in dark themes and lets the page show through).
+  translucent in dark themes and lets the page show through). A button that
+  shows over a sidebar row's title on hover sits on `row_step_solid`, or
+  `row_selected_solid` on a selected row, so the title never shows through.
 - A bar or a tab a mod draws takes its size from `shell()`: `bar` is the
   height of the page bar and of every bar right under it, `tab` the height
   and radius of a page or pane tab, so a mod's bar lines up with the app's.

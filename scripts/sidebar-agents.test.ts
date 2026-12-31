@@ -285,6 +285,8 @@ for (const rail of [false, true]) test(`the focused agent's row is marked as sel
   expect([...fills]).toEqual([["agent-t1", undefined], ["agent-t2", "selected"]]);
 });
 
+const drawing = { PathBuilder: { fill: element }, Background: { linear_gradient: () => null } };
+
 // The whole sidebar mod with its own files, on stand-ins for the modules the app provides.
 async function sidebarSection(host: Record<string, unknown>) {
   const dir = new URL("../defaults/mods/sidebar/", import.meta.url).pathname;
@@ -299,7 +301,7 @@ async function sidebarSection(host: Record<string, unknown>) {
   }
   (globalThis as any).__sidebarHost = new Proxy(host, { get: (target, key) => key in target ? target[key as string] : () => null });
   const built = await Bun.build({
-    entrypoints: [dir + "main.js"], target: "bun", define: { localStorage: "globalThis.__sidebarHost.localStorage" },
+    entrypoints: [dir + "main.js"], target: "bun", define: { localStorage: "globalThis.__sidebarHost.localStorage", "window.paint_path": "globalThis.__sidebarHost.svg" },
     plugins: [{
       name: "app-modules",
       setup(build) {
@@ -322,7 +324,7 @@ for (const part of ["agents", "terminals"]) test(`the ${part} section reads each
   const list = (name: string, rows: unknown[]) => () => { reads[name] = (reads[name] ?? 0) + 1; return locked(structuredClone(rows)); };
   const section = await sidebarSection({
     View: class {}, Rename: class { init() {} editing() { return false; } }, SIDEBAR: { id: "sidebar" }, DEFAULT_SIDEBAR_WIDTH: 268,
-    div: element, svg: element, image: element, h_flex: element, v_flex: element,
+    div: element, svg: element, image: element, h_flex: element, v_flex: element, ...drawing,
     props: () => ({ part }), shell: () => shellStub(), theme: () => colors, expanded: () => true, checking: () => true,
     layoutOptions: () => ({}), tint: () => "#000000", localStorage: { getItem: () => null, setItem() {} },
     agents: list("agents", [{ address: "t1", tab: "c1", space: "s1", space_name: "Project", program, title: "Task", status: "working", seq: 1 }]),

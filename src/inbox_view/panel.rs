@@ -1014,7 +1014,7 @@ impl InboxPanel {
                         }),
                     )
                     .child(ui::hidden_on_hover(trailing(tags, count), ROW))
-                    .child(self.more_button("folder", id.clone(), cx));
+                    .child(self.more_button("folder", id.clone(), section::RowFill::of(false, cursor), cx));
                 self.draggable(el, &row, cx).into_any_element()
             }
             PanelRow::Inbox { id, unread, depth, tags, .. } => {
@@ -1048,7 +1048,7 @@ impl InboxPanel {
                         }),
                     )
                     .child(ui::hidden_on_hover(trailing(tags, *unread), ROW))
-                    .child(self.more_button("inbox", id.clone(), cx));
+                    .child(self.more_button("inbox", id.clone(), section::RowFill::of(selected, cursor), cx));
                 self.draggable(el, &row, cx).into_any_element()
             }
         }
@@ -1063,20 +1063,19 @@ fn trailing(tags: &[String], unread: u64) -> Div {
 
 impl InboxPanel {
     /// The row's menu button, in the trailing slot while the row is hovered. The same menu opens from a right-click.
-    fn more_button(&self, kind: &'static str, id: String, cx: &mut Context<Self>) -> impl IntoElement {
+    fn more_button(&self, kind: &'static str, id: String, fill: section::RowFill, cx: &mut Context<Self>) -> impl IntoElement {
         let anchors = self.anchors.clone();
         let anchor = format!("inbox-panel-more-{id}");
-        ui::hover_only(
-            div().absolute().right(z(section::BUTTONS_END)).top_0().bottom_0().flex().items_center().child(
-                ui::sidebar_icons::row_button(SharedString::from(anchor.clone()), ui::Icon::MoreVertical)
-                    .child(self.anchors.track(anchor.clone()))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(PanelEvent::Menu { kind, id: id.clone(), anchor: anchors.bounds(&anchor) });
-                    })),
-            ),
+        section::hover_buttons(
             ROW,
+            fill,
+            ui::sidebar_icons::row_button(SharedString::from(anchor.clone()), ui::Icon::MoreVertical)
+                .child(self.anchors.track(anchor.clone()))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PanelEvent::Menu { kind, id: id.clone(), anchor: anchors.bounds(&anchor) });
+                })),
         )
     }
 }

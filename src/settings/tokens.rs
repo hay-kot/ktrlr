@@ -43,6 +43,10 @@ pub const TOKENS: &[Token] = &[
     token("row_step", "Rows under the pointer in the sidebar and in lists", Derived("a thin white or black")),
     token("row_selected", "The selected row of the sidebar, a tree or a list", Derived("a tint of `focus`, stronger in a light theme")),
     token("row_cursor", "The row the keyboard is at in a tree or list", Derived("a fainter tint of `focus` than `row_selected`")),
+    // The row fills are translucent, so the buttons over a row's title need them opaque to hide it.
+    token("row_step_solid", "Behind the buttons of a sidebar row under the pointer", Derived("`row_step` laid on `section_body`")),
+    token("row_selected_solid", "Behind the buttons of a selected sidebar row", Derived("`row_selected` laid on `section_body`")),
+    token("row_cursor_solid", "Behind the buttons of the sidebar row the keyboard is at", Derived("`row_cursor` laid on `section_body`")),
     token("border", "Dividers and the edges of cards", Derived("a thin white or black")),
     // Over the scrim the rim must show where `border`, a divider inside a surface, is too faint.
     token("panel_border", "The rim of a dialog, a popup and Settings", Follows("border")),

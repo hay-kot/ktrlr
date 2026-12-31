@@ -1,6 +1,6 @@
-import { div } from "gpui-kit";
+import { Background, PathBuilder, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { shell } from "ktrlr";
+import { shell, tint } from "ktrlr";
 
 // The app's text scale (src/ui/tokens.rs): name a step, not a size.
 const TEXT = shell().text;
@@ -16,7 +16,8 @@ export const ROW_HEIGHT = SECTION.rowHeight;
 export const ROW_GAP = SECTION.rowGap;
 export const PART_GAP = SECTION.partGap;
 export const LEAF = SECTION.leaf;
-export const BUTTONS_END = SECTION.buttonsEnd;
+const BUTTONS_END = SECTION.buttonsEnd;
+const BUTTONS_FADE = SECTION.buttonsFade;
 export const COUNT_SLOT = SECTION.countSlot;
 // `section::few_rows`: how many of a list's first elements a section keeps in view at its smallest. `labels` says of each
 // whether it is a label, which is no row; a folded one stands in for its rows, so it is not listed as a label.
@@ -55,3 +56,17 @@ export const emptyHint = (t, id, text) => div().id(id).mt(ROW_GAP).py(6).px(EDGE
 // `ui::quiet_selection` in src/ui/mod.rs: one tint across the row, the text in its normal colour. Give a row its hover
 // fill only when it is not selected, or the pointer would replace the tint.
 export const quietSelection = (el, t) => el.bg(t.row_selected).text_color(t.foreground);
+
+// `section::button_fill`: a row button's fill under the pointer.
+export const buttonFill = () => tint("foreground", "fill");
+
+// `section::hover_buttons`: a row's button over the end of its title, on the row's own colour with a short fade before it,
+// so no letter shows through or beside it. Hidden by opacity, not removed, so hovering never shifts the row.
+export const hoverButtons = (t, { shown, selected }, button) => {
+  const fill = selected ? t.row_selected_solid : t.row_step_solid;
+  const box = PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
+  const fade = window.paint_path(box, Background.linear_gradient(90, `${fill.slice(0, 7)}00`, fill)).absolute().top(0).left(0).size_full();
+  return h_flex().absolute().right(0).top(0).bottom(0).pr(BUTTONS_END).items_center().bg(fill).opacity(shown ? 1 : 0)
+    .child(div().absolute().left(-BUTTONS_FADE).top(0).bottom(0).w(BUTTONS_FADE).child(fade))
+    .child(button);
+};

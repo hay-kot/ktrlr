@@ -3,7 +3,7 @@ import { h_flex } from "gpui-base";
 import { openOverlay, panes, spaces, run, theme, shell } from "ktrlr";
 import { Rename } from "ktrlr-ui";
 import { appIcon, mark } from "./agents.js";
-import { BUTTONS_END, EDGE, PART_GAP, ROW_GAP, ROW_INSET, quietSelection } from "./rows.js";
+import { EDGE, PART_GAP, ROW_GAP, ROW_INSET, buttonFill, hoverButtons, quietSelection } from "./rows.js";
 import { ROW_BUTTON, ROW_ICON } from "./icons.js";
 import { scopeOf } from "./menus.js";
 
@@ -106,10 +106,9 @@ export class TerminalRows {
     openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: p.alone ? "tab" : "pane", target } });
   }
 
-  close(t, p, shown) {
-    // Hidden by opacity, not removed, so hovering never shifts the row.
-    return div().id(`plain-close-${p.pane}`).absolute().right(BUTTONS_END).size(ROW_BUTTON).flex_none().flex().items_center().justify_center().rounded(RADIUS.controlSm)
-      .text_color(t.dim).opacity(shown ? 1 : 0).hover(s => s.bg(t.hover).text_color(t.foreground))
+  close(t, p) {
+    return div().id(`plain-close-${p.pane}`).size(ROW_BUTTON).flex_none().flex().items_center().justify_center().rounded(RADIUS.controlSm)
+      .text_color(t.dim).hover(s => s.bg(buttonFill()).text_color(t.foreground))
       .tooltip("Close terminal")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); run("pane.close", { pane: p.pane }); })
@@ -159,7 +158,7 @@ export class TerminalRows {
           // Under a one-machine scope every row is on that machine: the picker names it.
           .when(Boolean(p.machine) && scopeOf().length === 0, el => el.child(div().text_size(TEXT.caption).text_color(t.dim).child(p.machine)))
           .when(Boolean(p.status), el => el.child(mark(t, p.status, true))))
-        .child(this.close(t, p, hovered));
+        .when(!editing, el => el.child(hoverButtons(t, { shown: hovered, selected: p.focused }, this.close(t, p))));
     });
   }
 }

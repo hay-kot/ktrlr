@@ -16,11 +16,12 @@ use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, SessionTe
 use crate::settings::{self, z};
 use crate::status::AgentStatus;
 use crate::ui::list_nav::{NavKey, nav_key};
+use crate::ui::section::RowFill;
 use crate::ui::section::{self, Drawn, drawn};
 use crate::ui::section_meter::SectionPart;
 use crate::ui::tokens;
 use crate::ui::tree;
-use crate::ui::{self, Button, ButtonKind, Icon, Tip, hover_only, icon, sidebar_icons};
+use crate::ui::{self, Button, ButtonKind, Icon, Tip, icon, sidebar_icons};
 use crate::workspace_view::strings;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -871,17 +872,16 @@ impl AppWindow {
                 }),
             )
             .child(ui::hidden_on_hover(section::marks(crate::inbox_view::panel::tag_mark(&entry.tags)), GROUP))
-            .child(hover_only(
-                div().absolute().right(z(section::BUTTONS_END)).top_0().bottom_0().flex().items_center().child(
-                    sidebar_icons::row_button(SharedString::from(anchor.clone()), Icon::MoreVertical)
-                        .child(self.tree_rows.track(anchor.clone()))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_listed_menu(kind, &button, rows.bounds(&anchor), window, cx);
-                        })),
-                ),
+            .child(section::hover_buttons(
                 GROUP,
+                RowFill::Hover,
+                sidebar_icons::row_button(SharedString::from(anchor.clone()), Icon::MoreVertical)
+                    .child(self.tree_rows.track(anchor.clone()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_listed_menu(kind, &button, rows.bounds(&anchor), window, cx);
+                    })),
             ))
             .into_any_element()
     }
@@ -1209,18 +1209,14 @@ impl AppWindow {
             _ => None,
         };
         let making = matches!(state.as_deref(), Some("creating" | "failed"));
+        // A terminal no tab shows has nothing to press, and a bare backing would only cut its title.
+        let has_buttons = matches!(row.id, NodeId::Session(_)) || self.has_menu(&row.id) || self.tree_close_command(&row.id).is_some();
         let failed_create_run = row.note.as_ref().filter(|_| state.as_deref() == Some("failed")).and_then(|n| n.run_id.clone());
         let button = |name: &str, glyph: Icon| {
             let id = format!("sessions-{name}-{key}");
             sidebar_icons::row_button(SharedString::from(id.clone()), glyph).debug_selector(move || id.clone()).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         let actions = div()
-            .absolute()
-            .right(z(section::BUTTONS_END))
-            .top_0()
-            .bottom_0()
-            .my_auto()
-            .h(z(sidebar_icons::ROW_BUTTON))
             .flex()
             .gap(z(2.0))
             .when(row.stopped && matches!(row.id, NodeId::Session(_)), |d| d.child(self.start_button(&row.id, row.offline.as_ref().map(Offline::reason), cx)))
@@ -1283,7 +1279,7 @@ impl AppWindow {
                     this.open_row_menu(&menu, window, cx);
                 }),
             )
-            .when(!renaming, |el| el.child(hover_only(actions, ROW)))
+            .when(!renaming && has_buttons, |el| el.child(section::hover_buttons(ROW, RowFill::of(row.active, false), actions)))
     }
 
     fn renaming(&self, node: &NodeId, place: Place) -> bool {
@@ -1871,15 +1867,16 @@ impl AppWindow {
             .map(|d| if row.active { ui::quiet_selection(d) } else { d.hover(|s| s.bg(c("row_step"))) })
             .when_some(offline.clone(), |d, why| d.tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .child(self.row_label(row, false, place, cx))
-            .when_some(row.machine.clone(), |d, machine| d.child(machine_label(machine)))
-            .child(tag_slot(row))
-            .child(review_dot(row))
+            .when_some(row.machine.clone(), |d, machine| d.child(ui::hidden_on_hover(machine_label(machine), ROW)))
+            .child(ui::hidden_on_hover(tag_slot(row), ROW))
+            .child(ui::hidden_on_hover(review_dot(row), ROW))
             .when(row.scheduled, |d| {
-                d.child(div().id(SharedString::from(format!("sessions-schedule-{}", row.id.key()))).flex_none().tooltip(|_, cx| cx.new(|_| Tip("Started by a schedule".into())).into()).child(icon(
-                    Icon::Clock,
-                    sidebar_icons::ROW_ICON,
-                    c("dim"),
-                )))
+                d.child(
+                    ui::hidden_on_hover(div().id(SharedString::from(format!("sessions-schedule-{}", row.id.key()))), ROW)
+                        .flex_none()
+                        .tooltip(|_, cx| cx.new(|_| Tip("Started by a schedule".into())).into())
+                        .child(icon(Icon::Clock, sidebar_icons::ROW_ICON, c("dim"))),
+                )
             })
             .child(div().flex_1())
             .when_some(row.note.clone(), |d, note| {
@@ -2234,7 +2231,10 @@ fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElem
     } else {
         tree::SESSIONS.shape(el, 0)
     };
-    el.child(drawn(div().flex_none().child(mark), Drawn::Lead(row.level))).child(label).children(row.machine.clone().map(machine_label)).children(trailing_status(row.status, closes))
+    el.child(drawn(div().flex_none().child(mark), Drawn::Lead(row.level)))
+        .child(label)
+        .children(row.machine.clone().map(|m| if closes { ui::hidden_on_hover(machine_label(m), ROW) } else { machine_label(m) }))
+        .children(trailing_status(row.status, closes))
 }
 
 /// An agent mid-turn: working, or waiting on the person inside its turn. Stopping it loses the turn.

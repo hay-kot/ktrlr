@@ -49,7 +49,7 @@ pub fn row_button(id: impl Into<ElementId>, glyph: Icon) -> Stateful<Div> {
 
 /// A row action's box.
 pub fn row_frame(id: impl Into<ElementId>) -> Stateful<Div> {
-    div().id(id).relative().flex_none().size(z(ROW_BUTTON)).flex().items_center().justify_center().rounded(z(tokens::radius::CONTROL_SM)).group(BUTTON).hover(|s| s.bg(c("selected")))
+    div().id(id).relative().flex_none().size(z(ROW_BUTTON)).flex().items_center().justify_center().rounded(z(tokens::radius::CONTROL_SM)).group(BUTTON).hover(|s| s.bg(super::section::button_fill()))
 }
 
 #[cfg(test)]

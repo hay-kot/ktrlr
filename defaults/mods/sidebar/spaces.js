@@ -5,7 +5,7 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { EDGE, LEAF, PART_GAP, ROW_GAP, ROW_HEIGHT, ROW_INSET, STEP, labelRow, machineText, quietSelection } from "./rows.js";
+import { EDGE, LEAF, PART_GAP, ROW_GAP, ROW_HEIGHT, ROW_INSET, STEP, buttonFill, labelRow, machineText, quietSelection } from "./rows.js";
 import { inkOn, spaces, machines, panes, run, openOverlay, daemonCall, hc, shared, setShared, watchFolder, window, checking, layoutOptions, shell } from "ktrlr";
 import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
 
@@ -458,7 +458,7 @@ export class SpaceList {
               .tooltip(repair?.error || "This machine was rebuilt or replaced. Click to connect to the new one.")
               .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
               .child(repair?.busy ? "Connecting…" : "Connect"))))
-          .when(connected, el => el.child(h_flex().id(`machine-add-${m ?? "local"}`).size(ROW_BUTTON).flex_none().items_center().justify_center().rounded(RADIUS.controlSm).hover(s => s.bg(t.hover).text_color(t.foreground))
+          .when(connected, el => el.child(h_flex().id(`machine-add-${m ?? "local"}`).size(ROW_BUTTON).flex_none().items_center().justify_center().rounded(RADIUS.controlSm).hover(s => s.bg(buttonFill()).text_color(t.foreground))
             .tooltip(`New terminal on ${m ?? "this computer"}`)
             .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child(svg("icons/ui/plus.svg").size(ROW_ICON))))
           .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))

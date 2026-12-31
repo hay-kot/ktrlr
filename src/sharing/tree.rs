@@ -413,20 +413,19 @@ impl ShareTree {
         cx.notify();
     }
 
-    fn more_button(&self, share: &str, part: Option<Part>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn more_button(&self, share: &str, part: Option<Part>, fill: section::RowFill, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let anchor = format!("share-tree-more-{share}-{}", part.map_or("share", Part::word));
         let (anchors, share) = (self.anchors.clone(), share.to_owned());
-        ui::hover_only(
-            div().absolute().right(z(section::BUTTONS_END)).top_0().bottom_0().flex().items_center().child(
-                sidebar_icons::row_button(SharedString::from(anchor.clone()), Icon::MoreVertical)
-                    .child(self.anchors.track(anchor.clone()))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(TreeEvent::Menu { share: share.clone(), part, anchor: anchors.bounds(&anchor) });
-                    })),
-            ),
+        section::hover_buttons(
             ROW,
+            fill,
+            sidebar_icons::row_button(SharedString::from(anchor.clone()), Icon::MoreVertical)
+                .child(self.anchors.track(anchor.clone()))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(TreeEvent::Menu { share: share.clone(), part, anchor: anchors.bounds(&anchor) });
+                })),
         )
     }
 
@@ -442,6 +441,7 @@ impl ShareTree {
 
     fn row(&self, at: usize, row: &Row, cursor: bool, cx: &mut Context<Self>) -> AnyElement {
         let sessions = tree::SESSIONS;
+        let faded = |part: Div, entry: &Entry| part.when(entry.faded, |d| d.opacity(tokens::fade::INACTIVE));
         match row {
             Row::Group(name) => section::label(section::Label::Group, name.clone(), at > 0).into_any_element(),
             Row::Share { entry, open } => {
@@ -457,9 +457,8 @@ impl ShareTree {
                     .text_color(c("foreground"))
                     .cursor_pointer();
                 let waits: usize = Part::ALL.into_iter().map(|part| entry.waits_in(part)).sum();
-                let count = (!open && waits > 0).then(|| ui::hidden_on_hover(ui::count_badge(waits), ROW));
+                let count = (!open && waits > 0).then(|| ui::hidden_on_hover(faded(ui::count_badge(waits), entry), ROW));
                 Self::look(el, selected, cursor)
-                    .when(entry.faded, |d| d.opacity(tokens::fade::INACTIVE))
                     .on_click(cx.listener(move |this, _, _, cx| this.press_share(&id, open, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -468,9 +467,9 @@ impl ShareTree {
                             cx.emit(TreeEvent::Menu { share: menu.clone(), part: None, anchor: None });
                         }),
                     )
-                    .child(drawn(div().flex_1().min_w_0().truncate().child(entry.name.clone()), Drawn::Lead(0)))
+                    .child(drawn(faded(div(), entry).flex_1().min_w_0().truncate().child(entry.name.clone()), Drawn::Lead(0)))
                     .children(count)
-                    .child(self.more_button(&entry.id, None, cx))
+                    .child(self.more_button(&entry.id, None, section::RowFill::of(selected, cursor), cx))
                     .into_any_element()
             }
             Row::Part { entry, part, last } => {
@@ -489,7 +488,7 @@ impl ShareTree {
                 };
                 let badge = format!("{selector}-count");
                 let waits = entry.waits_in(part);
-                let count = (waits > 0).then(|| ui::hidden_on_hover(ui::count_badge(waits).debug_selector(move || badge.clone()), ROW));
+                let count = (waits > 0).then(|| ui::hidden_on_hover(faded(ui::count_badge(waits), entry).debug_selector(move || badge.clone()), ROW));
                 let el = sessions
                     .leaf(drawn(div(), Drawn::Row(1)), 1)
                     .id(SharedString::from(selector.clone()))
@@ -499,7 +498,6 @@ impl ShareTree {
                     .text_color(c("foreground"))
                     .cursor_pointer();
                 Self::look(el, selected, cursor)
-                    .when(entry.faded, |d| d.opacity(tokens::fade::INACTIVE))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(TreeEvent::Open { share: id.clone(), part })))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -508,11 +506,11 @@ impl ShareTree {
                             cx.emit(TreeEvent::Menu { share: menu.clone(), part: Some(part), anchor: None });
                         }),
                     )
-                    .child(sessions.stem(*last))
-                    .child(drawn(div().w(z(tokens::size::TERMINAL_MARK_BOX)).flex_none().flex().items_center().justify_center().child(mark), Drawn::Lead(1)))
-                    .child(drawn(div().flex_1().min_w_0().truncate().child(part.label(&entry.agent)), Drawn::Text(1)))
+                    .child(faded(sessions.stem(*last), entry))
+                    .child(drawn(faded(div(), entry).w(z(tokens::size::TERMINAL_MARK_BOX)).flex_none().flex().items_center().justify_center().child(mark), Drawn::Lead(1)))
+                    .child(drawn(faded(div(), entry).flex_1().min_w_0().truncate().child(part.label(&entry.agent)), Drawn::Text(1)))
                     .children(count)
-                    .child(self.more_button(&entry.id, Some(part), cx))
+                    .child(self.more_button(&entry.id, Some(part), section::RowFill::of(selected, cursor), cx))
                     .into_any_element()
             }
         }

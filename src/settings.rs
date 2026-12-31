@@ -872,6 +872,15 @@ fn add_component_tokens(t: &mut Theme) {
             }
         }
     }
+    if let (Some(surface), Some(well)) = (t.get("surface").and_then(|v| parse_hex(v)), t.get("section_body").and_then(|v| parse_hex(v))) {
+        for (token, fill) in [("row_step_solid", "row_step"), ("row_selected_solid", "row_selected"), ("row_cursor_solid", "row_cursor")] {
+            if !t.contains_key(token)
+                && let Some(fill) = t.get(fill).and_then(|v| parse_hex(v))
+            {
+                t.insert(token.to_owned(), crate::ui::button::hex_of(surface.blend(well).blend(fill)));
+            }
+        }
+    }
     let popover_hover = t.get("popover").and_then(|p| rgba(p)).zip(t.get("hover").and_then(|h| rgba(h))).map(|((popover, _), (hover, alpha))| hex(mix(popover, hover, alpha)));
     if let Some(value) = popover_hover.filter(|_| !t.contains_key("popover_hover")) {
         t.insert("popover_hover".into(), value);
@@ -3184,6 +3193,31 @@ mod tests {
         let choices = super::parse_connection_choices(settings).unwrap();
         assert_eq!(choices.wsl.as_deref(), Some("Ubuntu"));
         assert_eq!(choices.core.as_deref(), Some("/opt/ktrlr/hc"));
+    }
+}
+
+/// t-iyvqguru: what lies behind a sidebar row's hover buttons hides the title and looks like the row, and a button under the pointer
+/// stands off it.
+#[test]
+fn every_theme_backs_a_rows_buttons_in_the_rows_own_colour() {
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, colors)) in presets.chain(shipped) {
+        let t = resolve(&p, &colors);
+        let color = |token: &str| parse_hex(&t[token]).unwrap();
+        let well = color("surface").blend(color("section_body"));
+        for fill in ["row_step", "row_selected", "row_cursor"] {
+            let solid = color(&format!("{fill}_solid"));
+            assert_eq!(solid.a, 1.0, "{name}: {fill}_solid lets the title through");
+            let row = well.blend(color(fill));
+            let distance = |a: Hsla, b: Hsla| {
+                let (a, b) = (a.to_rgb(), b.to_rgb());
+                ((a.r - b.r).powi(2) + (a.g - b.g).powi(2) + (a.b - b.b).powi(2)).sqrt() * 255.0
+            };
+            assert!(distance(solid, row) <= 1.0, "{name}: {fill}_solid is not the row's colour");
+            let button = solid.blend(crate::ui::tokens::tint(color("foreground"), crate::ui::tokens::Tint::Fill));
+            assert!(distance(button, solid) >= 20.0, "{name}: a button under the pointer is {:.1} from {fill}", distance(button, solid));
+        }
     }
 }
 

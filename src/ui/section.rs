@@ -3,11 +3,13 @@
 //! feels randomly applied").
 
 use super::sidebar_icons::{ROW_BUTTON, ROW_ICON};
-use super::tokens;
+use super::tokens::{self, Tint, tint};
 use super::tree::{ROW_HEIGHT, SESSIONS, STEP};
 use crate::settings::{color as c, z};
 use gpui::*;
 use serde_json::{Value, json};
+
+use super::hover_only;
 
 /// A header's title, a machine's or group's label and an empty section's hint start here, and every mark at a row's right end
 /// stops this far from the other side.
@@ -82,11 +84,69 @@ pub fn marks(marks: impl IntoIterator<Item = AnyElement>) -> Div {
     div().flex_none().flex().items_center().gap(z(6.0)).children(marks.into_iter().map(|mark| drawn(div().flex_none().flex(), Drawn::Mark).child(mark)))
 }
 
+/// How far the title fades out before a row's hover buttons.
+pub const BUTTONS_FADE: f32 = 16.0;
+
+/// The fill a row has while the pointer is on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RowFill {
+    Hover,
+    Selected,
+    /// The keyboard's row, in a list where it takes no hover fill.
+    Cursor,
+}
+
+impl RowFill {
+    pub fn of(selected: bool, cursor: bool) -> Self {
+        match (selected, cursor) {
+            (true, _) => Self::Selected,
+            (_, true) => Self::Cursor,
+            _ => Self::Hover,
+        }
+    }
+
+    /// The fill as it looks on a section's well, opaque.
+    pub fn solid(self) -> Hsla {
+        c(match self {
+            Self::Hover => "row_step_solid",
+            Self::Selected => "row_selected_solid",
+            Self::Cursor => "row_cursor_solid",
+        })
+    }
+}
+
+/// A row's hover buttons, over the end of its title (Hayden, t-iyvqguru). They sit on the row's own colour with a short fade before
+/// them, so no letter shows through or beside them and the title keeps its width. Never fade a row that has them with
+/// `opacity`: the backing would fade too. Fade its parts. `hoverButtons` in defaults/mods/sidebar/rows.js draws the mod's copy.
+pub fn hover_buttons(group: &'static str, fill: RowFill, buttons: impl IntoElement) -> Div {
+    let solid = fill.solid();
+    let fade = linear_gradient(90.0, linear_color_stop(solid.alpha(0.0), 0.0), linear_color_stop(solid, 1.0));
+    hover_only(
+        div()
+            .absolute()
+            .right_0()
+            .top_0()
+            .bottom_0()
+            .pr(z(BUTTONS_END))
+            .flex()
+            .items_center()
+            .bg(solid)
+            .child(div().absolute().left(z(-BUTTONS_FADE)).top_0().bottom_0().w(z(BUTTONS_FADE)).bg(fade))
+            .child(buttons),
+        group,
+    )
+}
+
+/// A row button's fill under the pointer: a step of the ink, so it stands off every row fill in every theme.
+pub fn button_fill() -> Hsla {
+    tint(c("foreground"), Tint::Fill)
+}
+
 /// The columns as `shell().section` gives them to a mod.
 pub fn spec() -> Value {
     json!({
         "edge": EDGE, "row": ROW, "step": STEP, "rowHeight": ROW_HEIGHT, "rowGap": ROW_GAP, "partGap": PART_GAP, "leaf": LEAF, "label": LABEL, "labelGap": LABEL_GAP,
-        "buttonsEnd": BUTTONS_END, "fewRows": FEW_ROWS, "rowsEnd": tokens::size::SECTION_ROWS_END, "hintEnd": tokens::size::SECTION_HINT_END, "countSlot": tokens::size::SECTION_COUNT_SLOT,
+        "buttonsEnd": BUTTONS_END, "buttonsFade": BUTTONS_FADE, "fewRows": FEW_ROWS, "rowsEnd": tokens::size::SECTION_ROWS_END, "hintEnd": tokens::size::SECTION_HINT_END, "countSlot": tokens::size::SECTION_COUNT_SLOT,
     })
 }
 

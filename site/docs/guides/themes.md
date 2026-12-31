@@ -167,6 +167,9 @@ Every shipped theme holds these contrast floors, and they are a good aim for you
 | `row_step` | Rows under the pointer in the sidebar and in lists | a thin white or black |
 | `row_selected` | The selected row of the sidebar, a tree or a list | a tint of `focus`, stronger in a light theme |
 | `row_cursor` | The row the keyboard is at in a tree or list | a fainter tint of `focus` than `row_selected` |
+| `row_step_solid` | Behind the buttons of a sidebar row under the pointer | `row_step` laid on `section_body` |
+| `row_selected_solid` | Behind the buttons of a selected sidebar row | `row_selected` laid on `section_body` |
+| `row_cursor_solid` | Behind the buttons of the sidebar row the keyboard is at | `row_cursor` laid on `section_body` |
 | `border` | Dividers and the edges of cards | a thin white or black |
 | `panel_border` | The rim of a dialog, a popup and Settings | `border` |
 | `input` | Behind the find field, small marks at rest, and fields in plugins | a thin white or black, stronger than `border` |

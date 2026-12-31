@@ -22,6 +22,7 @@ class FakeInput {
   blur() { if (this.focused) { this.focused = false; this.handlers.blur?.({}, cx); } }
 }
 const cx = { notify() {}, stop_propagation() {} };
+const colors = new Proxy({}, { get: (_, name) => `#${String(name)}` });
 
 async function source(file: string, exported: string) {
   const text = await readFile(new URL(`../defaults/mods/sidebar/${file}`, import.meta.url), "utf8");
@@ -60,7 +61,7 @@ async function list() {
   const TerminalRows = modFunction(values, await source("terminals.js", "TerminalRows"));
   const rows = new TerminalRows();
   rows.init();
-  const row = (pane: string, rail = false) => rows.rows({}, rail).find((r: Element) => r.calls.id[0] === `plain-${pane}`) as Element;
+  const row = (pane: string, rail = false) => rows.rows(colors, rail).find((r: Element) => r.calls.id[0] === `plain-${pane}`) as Element;
   return { rows, ran, opened, row };
 }
 
@@ -98,8 +99,11 @@ test("a click elsewhere saves, as in Hive, and the second click does not focus t
 
 test("the X keeps its place, shows on hover only, and closes the terminal", async () => {
   const { ran, rows, row } = await list();
-  const opacity = (pane: string) => row(pane).findById(`plain-close-${pane}`)!.calls.opacity[0];
+  // The X's backing, in the row's own colour.
+  const backing = (pane: string) => row(pane).nodes.find((n) => n?.ids?.("plain-close-").length)!;
+  const opacity = (pane: string) => backing(pane).calls.opacity[0];
   expect([opacity("p1"), opacity("p4")]).toEqual([0, 0]);
+  expect([backing("p1").calls.bg[0], backing("p4").calls.bg[0]]).toEqual(["#row_step_solid", "#row_selected_solid"]);
   (row("p1").calls.on_hover[0] as Handler)(true, cx);
   expect(opacity("p1")).toBe(1);
   click(row("p1").findById("plain-close-p1")!);

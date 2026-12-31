@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- The buttons that show when you point at a sidebar row are now easy to read when the title is long: they sit on the row's own colour, and the title fades out just before them. Before, the letters showed through. A button under the pointer also stands out more from its row, in every theme.
+
 ### Machines
 
 #### Fixes
