@@ -1263,8 +1263,8 @@ pub(crate) fn switched_jobs(inner: &Inner) -> Vec<String> {
 }
 
 /// The pieces an op of this machine just made run here: each one that has no switch yet is switched on. One that has a switch keeps it, so
-/// a workspace edit never turns back on a schedule that the person switched off.
-pub(crate) fn made_here(inner: &Arc<Inner>, pieces: &[Piece]) {
+/// a workspace edit never turns back on a schedule that the person switched off. Answers the jobs it switched on.
+pub(crate) fn made_here(inner: &Arc<Inner>, pieces: &[Piece]) -> Vec<String> {
     let edits: Vec<JobEdit> = {
         let view = lock(&inner.plugins.view);
         pieces
@@ -1277,7 +1277,9 @@ pub(crate) fn made_here(inner: &Arc<Inner>, pieces: &[Piece]) {
     };
     if let Err(e) = write_jobs(inner, &edits) {
         tracing::warn!(error = %e.message, "cannot switch on the jobs this machine made; they show as new");
+        return Vec::new();
     }
+    edits.into_iter().map(|edit| edit.job).collect()
 }
 
 /// Drops the switches of jobs that an op deleted, so a piece made again later under the same id does not inherit one.

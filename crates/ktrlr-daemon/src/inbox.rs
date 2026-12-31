@@ -1691,6 +1691,13 @@ fn run_now(inner: &Arc<Inner>, input: &WorkflowRunIn) -> Result<WorkflowRunOut, 
     Ok(WorkflowRunOut { machine: LOCAL.to_owned(), workflow: workflow.id.clone(), node: node.id.clone(), session, task, run_id })
 }
 
+/// Switches a workflow that an op makes on here, then runs `write`, which makes its file. In the other order the loader can publish
+/// `workflow.changed` first, and a switch sends no event, so a client that lists at once would keep showing the workflow as off.
+fn write_switched_on(inner: &Arc<Inner>, id: &str, write: impl FnOnce() -> Result<(), RpcError>) -> Result<(), RpcError> {
+    let switched_on = plugins::made_here(inner, &[Piece::Workflow(id)]);
+    write().inspect_err(|_| plugins::forget_jobs(inner, |job| switched_on.iter().any(|made| made == job)))
+}
+
 fn workflow_create(inner: &Arc<Inner>, input: &WorkflowCreateIn) -> Result<WorkflowCreateOut, RpcError> {
     let title = input.title.trim();
     let target = crate::plugin_move::create_target(inner, input.plugin.as_deref())?;
@@ -1698,19 +1705,19 @@ fn workflow_create(inner: &Arc<Inner>, input: &WorkflowCreateIn) -> Result<Workf
     let qualified = |stem: &str| format!("{}:{stem}", target.name);
     std::fs::create_dir_all(&folder).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot make the workflow folder: {e}")))?;
     let text = graph::to_text(&json!({ "name": title, "nodes": [] })).map_err(invalid_workflow)?;
-    // `create_new` makes a clash with a hand-named file an error instead of an overwrite; ids are random, so one retry is plenty.
+    let path_of = |stem: &str| folder.join(format!("{stem}.{WORKFLOW_EXTENSION}"));
     let mut stem = ::inbox::new_workflow_id();
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(folder.join(format!("{stem}.{WORKFLOW_EXTENSION}")));
-    if file.is_err() {
+    // Ids are random, so one retry is plenty.
+    if path_of(&stem).exists() {
         stem = ::inbox::new_workflow_id();
-        file = std::fs::OpenOptions::new().write(true).create_new(true).open(folder.join(format!("{stem}.{WORKFLOW_EXTENSION}")));
     }
     let id = qualified(&stem);
-    let mut file = file.map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}")))?;
-    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}")))?;
-    drop(file);
+    write_switched_on(inner, &id, || {
+        // `create_new` makes a clash with a hand-named file an error instead of an overwrite.
+        let written = std::fs::OpenOptions::new().write(true).create_new(true).open(path_of(&stem)).and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
+        written.map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot write the workflow file: {e}")))
+    })?;
     reload(inner);
-    plugins::made_here(inner, &[Piece::Workflow(&id)]);
     Ok(WorkflowCreateOut { id, machine: LOCAL.to_owned(), title: title.to_owned() })
 }
 
@@ -2049,11 +2056,12 @@ fn workflow_put(inner: &Arc<Inner>, input: &WorkflowPutIn) -> Result<WorkflowPut
     let path = writable_file(inner, id)?.path;
     make_workflow_folder(&path)?;
     let created = !path.exists();
-    write_workflow_file(&path, text)?;
-    reload(inner);
     if created {
-        plugins::made_here(inner, &[Piece::Workflow(id)]);
+        write_switched_on(inner, id, || write_workflow_file(&path, text))?;
+    } else {
+        write_workflow_file(&path, text)?;
     }
+    reload(inner);
     Ok(WorkflowPutOut { id: id.to_owned(), machine: LOCAL.to_owned(), created })
 }
 

@@ -4735,6 +4735,51 @@ fn two_machines_workflow_rename() {
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
 }
 
+/// The app reads its Workflows and Inbox sections again only on these events.
+#[test]
+fn a_workflow_made_edited_renamed_or_deleted_on_a_linked_machine_is_an_event_here() {
+    let machines = inbox_machines();
+    let (mut events, _) = subscribe_to(&machines.local, &["inbox"]);
+    let mut from_box = |kind: &str, what: &str| {
+        let line = events.next_line(Duration::from_secs(30), |line| is_event_of(REMOTE)(line) && line["params"]["type"] == kind);
+        line.unwrap_or_else(|| panic!("no {kind} from box after {what}"))["params"]["data"].clone()
+    };
+    let id = workflow_on_box(&machines, "On box");
+    let changed = json!({"machine": REMOTE, "workflow": id, "error": null});
+    assert_eq!(from_box("workflow.changed", "a create"), changed);
+    machines.local.json(&["workflow", "put", &id, "--text", WORKFLOW]);
+    assert_eq!(from_box("workflow.changed", "an edit"), changed);
+    machines.local.json(&["workflow", "rename", &id, "Renamed on box"]);
+    assert_eq!(from_box("workflow.changed", "a rename"), changed);
+    machines.local.json(&["workflow", "delete", &id]);
+    assert_eq!(from_box("workflow.changed", "a delete"), changed);
+
+    let inbox = inbox_on_box(&machines, "Made on box");
+    assert_eq!(from_box("inbox.changed", "an inbox create")["inbox"], inbox.as_str());
+}
+
+/// The switch sends no event of its own, so a view that lists on `workflow.changed` would keep a new workflow as off.
+#[test]
+fn a_new_workflow_is_already_on_when_its_event_comes() {
+    let machines = inbox_machines();
+    let (mut events, _) = subscribe_to(&machines.local, &["inbox"]);
+    let mut lists = Relay::spawn(&machines.local.stdio_argv());
+    lists.call("hello", json!({"generation": 1}));
+    let mut on_at_its_event = |machine: &'static str, make: &[&str]| {
+        std::thread::scope(|scope| {
+            scope.spawn(|| machines.local.json(make));
+            let event = events.next_line(Duration::from_secs(30), |line| is_event_of(machine)(line) && line["params"]["type"] == "workflow.changed").expect("workflow.changed");
+            let listed = lists.call("workflow.list", json!({"machine": machine}));
+            let row = listed["result"]["workflows"].as_array().unwrap().iter().find(|row| row["id"] == event["params"]["data"]["workflow"]).cloned();
+            row.unwrap_or_else(|| panic!("{event} names a workflow that does not list: {listed}"))["on"].clone()
+        })
+    };
+    for machine in ["local", REMOTE] {
+        assert_eq!(on_at_its_event(machine, &["workflow", "create", "Made", "--plugin", "personal", "--machine", machine]), true, "workflow.create on {machine}");
+        assert_eq!(on_at_its_event(machine, &["workflow", "put", &format!("{machine}/personal:put"), "--text", WORKFLOW]), true, "workflow.put on {machine}");
+    }
+}
+
 #[test]
 fn two_machines_workflow_change() {
     let machines = inbox_machines();

@@ -8033,6 +8033,28 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
     assert_eq!(leftovers, ["fresh.yaml"], "no temporary file stays");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_workflow_put_that_cannot_write_leaves_the_job_switches_as_they_were() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let text = "name: Kept\nnodes: []\n";
+    conn.call("workflow.put", json!({"workflow": "personal:kept", "text": text})).unwrap();
+    conn.call("plugin_job.set", json!({"job": "workflow:personal:kept", "on": false})).unwrap();
+    let folder = personal(&h.paths.config_home).join("workflows");
+    std::fs::remove_file(folder.join("kept.yaml")).unwrap();
+
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = ["personal:kept", "personal:new"].map(|workflow| conn.call("workflow.put", json!({"workflow": workflow, "text": text})));
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for refused in refused {
+        assert_eq!(kind(&refused.unwrap_err()), "unavailable");
+    }
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.config_home.join("plugins.json")).unwrap()).unwrap();
+    assert_eq!(file["plugins"]["personal"]["jobs"], json!({"workflow:personal:kept": false}), "{file}");
+}
+
 #[test]
 fn a_preview_runs_a_workflow_on_the_last_poll_and_commits_nothing() {
     let h = Harness::start();

@@ -372,39 +372,45 @@ pub(super) fn apply_line(inner: &Inner, machine: &str, text: &str) {
     }
 }
 
+/// The topic a machine publishes `kind` under. None for a kind the hub does not relay, such as those of its own `machines` and `pins`.
+fn topic_of(kind: &str) -> Option<Topic> {
+    let topic = if kind.starts_with("session.") || kind.starts_with("diff.") || kind.starts_with("conversation.") || kind.starts_with("ask.") {
+        Topic::Sessions
+    } else if kind.starts_with("run.") {
+        Topic::Runs
+    } else if kind.starts_with("task.") || kind == "task_group.changed" {
+        Topic::Tasks
+    } else if kind.starts_with("workspace.") || kind.starts_with("schedule.") {
+        Topic::Workspaces
+    } else if kind.starts_with("drive.") || kind.starts_with("file.") {
+        Topic::Drive
+    } else if kind.starts_with("tag.") {
+        Topic::Tags
+    } else if kind.starts_with("review.") {
+        Topic::Reviews
+    } else if kind.starts_with("inbox.") || kind.starts_with("workflow.") || kind.starts_with("action.") {
+        Topic::Inbox
+    } else if kind.starts_with("memory.") {
+        Topic::Memories
+    } else if kind == "ship.notify" {
+        Topic::Sessions
+    } else if kind.starts_with("kv.") {
+        Topic::Kv
+    } else if kind.starts_with("plugin.") {
+        Topic::Plugins
+    } else if kind.starts_with("share.") {
+        Topic::Shares
+    } else {
+        return None;
+    };
+    Some(topic)
+}
+
 fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
     if event.machine != LOCAL_MACHINE {
         return;
     }
-    let topic = if event.kind.starts_with("session.") || event.kind.starts_with("diff.") || event.kind.starts_with("conversation.") || event.kind.starts_with("ask.") {
-        Topic::Sessions
-    } else if event.kind.starts_with("run.") {
-        Topic::Runs
-    } else if event.kind.starts_with("task.") || event.kind == "task_group.changed" {
-        Topic::Tasks
-    } else if event.kind.starts_with("workspace.") || event.kind.starts_with("schedule.") {
-        Topic::Workspaces
-    } else if event.kind.starts_with("drive.") || event.kind.starts_with("file.") {
-        Topic::Drive
-    } else if event.kind.starts_with("tag.") {
-        Topic::Tags
-    } else if event.kind.starts_with("review.") {
-        Topic::Reviews
-    } else if event.kind.starts_with("inbox.") {
-        Topic::Inbox
-    } else if event.kind.starts_with("memory.") {
-        Topic::Memories
-    } else if event.kind == "ship.notify" {
-        Topic::Sessions
-    } else if event.kind.starts_with("kv.") {
-        Topic::Kv
-    } else if event.kind.starts_with("plugin.") {
-        Topic::Plugins
-    } else if event.kind.starts_with("share.") {
-        Topic::Shares
-    } else {
-        return;
-    };
+    let Some(topic) = topic_of(&event.kind) else { return };
     let mut state = inner.state();
     if !state.links.entries.contains_key(machine) {
         return;
@@ -576,6 +582,35 @@ mod tests {
 
     fn ask_of_box(id: &str) -> Value {
         json!({"id": id, "machine": "local", "questions": [{"id": "q1", "question": "Ship it?", "options": [], "other": true}], "status": "pending", "created_at": "2026-12-24T10:00:00Z"})
+    }
+
+    /// A kind with no topic is dropped without a word, so a view of the hub keeps a linked machine's old rows (t-1xihsdu1).
+    #[test]
+    fn every_event_of_a_topic_the_hub_asks_for_is_relayed_under_it() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
+            for path in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        let mut texts = Vec::new();
+        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut texts);
+        let every_feature = [TAGS, REVIEWS, INBOX, MEMORIES, KV, PLUGINS, SHARES].map(str::to_owned);
+        let asked = topics(&every_feature);
+        let mut checked = std::collections::BTreeSet::new();
+        for call in texts.iter().flat_map(|text| text.split(".publish(").skip(1)) {
+            let Some((topic, rest)) = call.trim_start().strip_prefix("Topic::").and_then(|call| call.split_once(',')) else { continue };
+            // A kind held in a variable is not readable here.
+            let Some((kind, _)) = rest.trim_start().strip_prefix('"').and_then(|rest| rest.split_once('"')) else { continue };
+            if asked.contains(&topic.to_lowercase().as_str()) {
+                assert_eq!(topic_of(kind).map(|topic| format!("{topic:?}")).as_deref(), Some(topic), "the hub does not relay {kind} of a linked machine under its topic");
+                checked.insert(kind.to_owned());
+            }
+        }
+        assert!(checked.contains("workflow.changed") && checked.contains("inbox.changed"), "the scan found no publish calls: {checked:?}");
     }
 
     #[test]

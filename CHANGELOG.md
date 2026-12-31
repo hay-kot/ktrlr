@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Workflows
+
+#### Fixes
+
+- A workflow that is made, edited, renamed or deleted on a linked machine now shows in the Workflows section by itself, also when an agent or `ktrl` does it. Before, the section kept the old list until something else changed. A workflow you make no longer shows as off when it is on.
+
 ### Notifications
 
 #### Fixes
