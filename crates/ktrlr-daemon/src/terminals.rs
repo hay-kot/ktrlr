@@ -4,12 +4,12 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use core_client::types::{KeysResult, Labels, ReadResult, RunSpec, SendOptions, SendResult, Terminal};
 use core_client::watch::{Change, Filter, Watch};
-use core_client::{ConnectOptions, Core, NoReply, PaintEnd};
+use core_client::{ConnectError, ConnectOptions, Core, HelloTimeout, NoReply, PaintEnd};
 use ktrlr_ops::agent::terminals::{HC_TIMEOUT_DEFAULT_S, TERMINAL_COMMANDS, TerminalHc, TerminalHcIn, TerminalHcOut};
 use ktrlr_ops::core::terminals::{SendText, SentOut, TerminalInfo, TerminalKeys, TerminalList, TerminalListOut, TerminalRead, TerminalReadOut, TerminalReport, TerminalSend, split_label};
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -72,7 +72,64 @@ pub fn core_connect_command() -> Command {
     command
 }
 
-type Connect = Box<dyn Fn() -> Result<Arc<Core>, RpcError> + Send + Sync>;
+/// Opens a connection to the core, waiting at most the given time for its hello. It starts a core that is down.
+type Connect = Arc<dyn Fn(Duration) -> Result<Arc<Core>, ConnectFailure> + Send + Sync>;
+
+/// How long a call waits for the core's hello.
+const HELLO_WAIT: Duration = Duration::from_secs(15);
+/// When a start of the core counts as hung and its process is killed. Far above any start seen, because a kill throws the
+/// work of a slow start away; callers stop waiting after [`HELLO_WAIT`].
+const START_HUNG: Duration = Duration::from_secs(180);
+
+#[derive(Clone)]
+struct ConnectFailure {
+    error: RpcError,
+    /// `hc` ran and got no core. False when there was no `hc` to run, or a core answered something unusable.
+    no_core: bool,
+}
+
+/// One `hc connect` that every caller waits for, on a thread of its own: a caller that gives up leaves it running for the next.
+#[derive(Default)]
+struct Attempt {
+    result: Mutex<Option<Result<Arc<Core>, ConnectFailure>>>,
+    ended: Condvar,
+}
+
+impl Attempt {
+    fn start(connect: Connect) -> Arc<Attempt> {
+        let attempt = Arc::new(Attempt::default());
+        let running = attempt.clone();
+        let spawned = std::thread::Builder::new().name("ktrl-core-start".into()).spawn(move || {
+            // A panic that left the attempt without a result would hold every later caller at a start that nobody runs.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| connect(START_HUNG)));
+            running.end(result.unwrap_or_else(|_| Err(ConnectFailure { error: RpcError::new(ErrorKind::Internal, "the connection to herdr-core panicked"), no_core: true })));
+        });
+        if let Err(e) = spawned {
+            attempt.end(Err(ConnectFailure { error: RpcError::new(ErrorKind::Internal, format!("cannot start a thread to reach herdr-core: {e}")), no_core: true }));
+        }
+        attempt
+    }
+
+    fn end(&self, result: Result<Arc<Core>, ConnectFailure>) {
+        *crate::lock(&self.result) = Some(result);
+        self.ended.notify_all();
+    }
+
+    /// None when it still runs after `wait`.
+    fn wait(&self, wait: Duration) -> Option<Result<Arc<Core>, ConnectFailure>> {
+        let (result, _) = self.ended.wait_timeout_while(crate::lock(&self.result), wait, |result| result.is_none()).unwrap_or_else(|e| e.into_inner());
+        result.clone()
+    }
+
+    /// Whether a new caller can use it: it still runs, or its connection is open.
+    fn usable(&self) -> bool {
+        crate::lock(&self.result).as_ref().is_none_or(|result| result.as_ref().is_ok_and(|core| !core.is_closed()))
+    }
+
+    fn holds(&self, core: &Core) -> bool {
+        matches!(&*crate::lock(&self.result), Some(Ok(held)) if std::ptr::eq(Arc::as_ptr(held), core))
+    }
+}
 
 /// The pinned herdr-core, in the app's core session (`HC_SESSION`, from
 /// `KTRLR_HC_SESSION` or `ktrlr`), connected on first use and again after a loss.
@@ -81,44 +138,74 @@ type Connect = Box<dyn Fn() -> Result<Arc<Core>, RpcError> + Send + Sync>;
 /// every call behind it. Sends can be held (a turn to wait for, a person's unsent
 /// draft), so each send gets a connection of its own, as `hc send` does; the
 /// other calls share one.
+///
+/// Any `hc` that finds no core starts one, and a kill of that `hc` throws the start away. So only the shared connection
+/// starts the core, and everything else waits for it first: a send, and `HcMachines` through [`CoreLink::await_core`].
 pub struct CoreLink {
     connect: Connect,
-    core: Mutex<Option<Arc<Core>>>,
+    hello_wait: Duration,
+    shared: Mutex<Option<Arc<Attempt>>>,
 }
 
 impl CoreLink {
     /// `KTRLR_HC`, else the core the app installs under the home folder.
     pub fn pinned() -> Self {
-        let hc = pinned_hc();
-        CoreLink::connecting(move || {
+        CoreLink::to(pinned_hc(), HELLO_WAIT)
+    }
+
+    pub(crate) fn to(hc: PathBuf, hello_wait: Duration) -> Self {
+        let connect = move |hello_timeout| {
             let mut command = Command::new(&hc);
             command.env("HC_SESSION", core_client::pin::session_name());
-            let options = ConnectOptions { hello_timeout: Some(Duration::from_secs(15)) };
-            Core::connect(command, options).map_err(|e| {
-                RpcError::new(ErrorKind::Unavailable, format!("cannot reach herdr-core at {}: {e:#}", hc.display()))
-                    .hint("start the ktrlr app once to install herdr-core, or set KTRLR_HC to an hc binary")
+            Core::connect(command, ConnectOptions { hello_timeout: Some(hello_timeout) }).map_err(|e| ConnectFailure {
+                no_core: e.is::<ConnectError>() || e.is::<HelloTimeout>(),
+                error: RpcError::new(ErrorKind::Unavailable, format!("cannot reach herdr-core at {}: {e:#}", hc.display()))
+                    .hint("start the ktrlr app once to install herdr-core, or set KTRLR_HC to an hc binary"),
             })
-        })
+        };
+        CoreLink { hello_wait, ..CoreLink::connecting(connect) }
     }
 
     /// A link to no core: every call answers that the core is unavailable.
     #[cfg(test)]
     pub(crate) fn unreachable() -> Self {
-        CoreLink::connecting(|| Err(RpcError::new(ErrorKind::Unavailable, "a unit test has no herdr-core")))
+        CoreLink::connecting(|_| Err(ConnectFailure { error: RpcError::new(ErrorKind::Unavailable, "a unit test has no herdr-core"), no_core: true }))
     }
 
-    fn connecting(connect: impl Fn() -> Result<Arc<Core>, RpcError> + Send + Sync + 'static) -> Self {
-        CoreLink { connect: Box::new(connect), core: Mutex::new(None) }
+    fn connecting(connect: impl Fn(Duration) -> Result<Arc<Core>, ConnectFailure> + Send + Sync + 'static) -> Self {
+        CoreLink { connect: Arc::new(connect), hello_wait: HELLO_WAIT, shared: Mutex::new(None) }
     }
 
     fn core(&self) -> Result<Arc<Core>, RpcError> {
-        let mut slot = crate::lock(&self.core);
-        if let Some(core) = slot.as_ref().filter(|core| !core.is_closed()) {
-            return Ok(core.clone());
+        self.shared_within(self.hello_wait).map_err(|failure| failure.error)
+    }
+
+    fn shared_within(&self, wait: Duration) -> Result<Arc<Core>, ConnectFailure> {
+        let attempt = {
+            let mut shared = crate::lock(&self.shared);
+            match shared.as_ref().filter(|attempt| attempt.usable()) {
+                Some(attempt) => attempt.clone(),
+                None => shared.insert(Attempt::start(self.connect.clone())).clone(),
+            }
+        };
+        attempt.wait(wait).unwrap_or_else(|| {
+            let error = RpcError::new(ErrorKind::Unavailable, format!("herdr-core did not respond within {} seconds and is still starting", wait.as_secs()));
+            Err(ConnectFailure { error: error.hint("the start goes on: try again in a moment"), no_core: true })
+        })
+    }
+
+    /// Waits at most `wait` until a core runs, so that an `hc` run next does not start one. A failure that is not about a
+    /// missing core passes: `hc` then says in its own words what is wrong.
+    pub(crate) fn await_core(&self, wait: Duration) -> Result<(), RpcError> {
+        match self.shared_within(wait) {
+            Err(failure) if failure.no_core => Err(failure.error),
+            _ => Ok(()),
         }
-        let core = (self.connect)()?;
-        *slot = Some(core.clone());
-        Ok(core)
+    }
+
+    /// Drops the shared connection when it is still `core`: another caller may already be on the next one.
+    fn forget(&self, core: &Core) {
+        crate::lock(&self.shared).take_if(|attempt| attempt.holds(core));
     }
 
     /// Whether a read of this terminal's history would scroll the program in it. A terminal that shows nothing in time
@@ -141,7 +228,7 @@ impl CoreLink {
         f(&core).map_err(|e| {
             let error = core_error(&e);
             if core_client::error_kind(&e).is_none() {
-                crate::lock(&self.core).take();
+                self.forget(&core);
             }
             error
         })
@@ -193,7 +280,8 @@ impl Terminals for CoreLink {
     }
 
     fn send(&self, terminal: &str, text: &str, options: &SendOptions) -> Result<SendResult, RpcError> {
-        let core = (self.connect)()?;
+        self.core()?;
+        let core = (self.connect)(self.hello_wait).map_err(|failure| failure.error)?;
         core.send_text(terminal, text, options).map_err(|e| send_error(terminal, &e))
     }
 
@@ -253,7 +341,7 @@ impl Terminals for CoreLink {
         match core.watch(&Filter::default()) {
             Ok(watch) => Ok(Box::new(watch)),
             Err(e) => {
-                crate::lock(&self.core).take();
+                self.forget(&core);
                 Err(core_error(&e))
             }
         }
@@ -580,7 +668,7 @@ mod tests {
         let held = Arc::new(Mutex::new(held));
         let connections = Arc::new(AtomicUsize::new(0));
         let counted = connections.clone();
-        let link = CoreLink::connecting(move || {
+        let link = CoreLink::connecting(move |_| {
             counted.fetch_add(1, Ordering::SeqCst);
             let held = held.clone();
             Ok(Core::scripted(move |method, params| {
@@ -618,9 +706,37 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_start_is_not_held_to_the_limit_of_a_caller() {
+        let (told, heard) = mpsc::channel();
+        let link = CoreLink::connecting(move |limit| {
+            told.send(limit).unwrap();
+            Ok(Core::offline())
+        });
+        link.await_core(Duration::from_secs(60)).unwrap();
+        assert_eq!(heard.recv().unwrap(), START_HUNG);
+        const { assert!(START_HUNG.as_secs() > HELLO_WAIT.as_secs()) };
+    }
+
+    #[test]
+    fn a_start_that_fails_or_panics_leaves_the_next_caller_a_new_one() {
+        let tries = AtomicUsize::new(0);
+        let link = CoreLink::connecting(move |_| match tries.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(ConnectFailure { error: RpcError::new(ErrorKind::Unavailable, "core did not start"), no_core: true }),
+            1 => panic!("a test's panic"),
+            _ => Ok(Core::scripted(|_, _| Ok(json!({"terminals": []})))),
+        });
+        let list = || link.list(&Labels::new(), false);
+        assert_eq!(list().unwrap_err().message, "core did not start");
+        assert!(list().unwrap_err().message.contains("panicked"));
+        assert!(list().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_cached_connection_the_core_closed_connects_again_before_the_call() {
         let (link, connections, _release) = link_with_a_held_send();
-        *crate::lock(&link.core) = Some(Core::offline());
+        let closed = Attempt::default();
+        closed.end(Ok(Core::offline()));
+        *crate::lock(&link.shared) = Some(Arc::new(closed));
         link.list(&Labels::new(), false).unwrap();
         assert_eq!(connections.load(Ordering::SeqCst), 1);
     }

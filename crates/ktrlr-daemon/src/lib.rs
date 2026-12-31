@@ -251,6 +251,9 @@ pub struct DaemonOptions {
     /// The core the terminal and session ops use. Unset: the pinned core,
     /// connected on first use. Tests put a fake here.
     pub terminals: Option<Arc<dyn Terminals>>,
+    /// The real core's link, shared with `machines`, so that both wait for the same start. Not in `terminals`: a core there is
+    /// injected, and `agent_launches::run_checked` does not check the sign-in of an agent on one.
+    pub core: Option<Arc<CoreLink>>,
     /// Where the machine list comes from: core's `hc machine`. Unset: no machines, so a daemon that tests open on their own never reads the real list.
     pub machines: Option<Arc<dyn MachineCatalog>>,
     /// Puts ktrl on a machine for `machine.add`. Unset: copy over ssh.
@@ -351,6 +354,7 @@ impl DaemonOptions {
             write_timeout: Duration::from_secs(30),
             on_config: None,
             terminals: None,
+            core: None,
             machines: None,
             installer: None,
             releases: Arc::new(GithubReleases),
@@ -657,7 +661,7 @@ impl Daemon {
         let live_config = Arc::new(Mutex::new(initial.clone()));
         let mut router = Router::default();
         all_handlers(&mut router);
-        let terminals = options.terminals.clone().unwrap_or_else(|| Arc::new(CoreLink::pinned()));
+        let terminals = options.terminals.clone().unwrap_or_else(|| options.core.clone().unwrap_or_else(|| Arc::new(CoreLink::pinned())));
         let hub = machines::Hub::open(&options.paths.data_home, options.machines.clone(), options.installer.clone())?;
         let mut state = State::new(tasks, sessions, runs);
         state.kv = kv::KvStore::open(&options.paths.data_home.join("kv.db"))?;

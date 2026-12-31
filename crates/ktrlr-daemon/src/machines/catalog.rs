@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -12,6 +13,7 @@ use serde_json::Value;
 use spawn::Drain;
 
 use super::install::KtrlVersion;
+use crate::terminals::CoreLink;
 
 /// What `hc` printed and how it ended.
 pub struct HcOutput {
@@ -29,16 +31,37 @@ pub trait MachineCatalog: Send + Sync {
 /// The pinned `hc`, as the terminal ops find it (`KTRLR_HC`, `KTRLR_HC_SESSION`).
 pub struct HcMachines {
     hc: PathBuf,
+    core: Arc<CoreLink>,
 }
 
 impl HcMachines {
-    pub fn pinned() -> Self {
-        HcMachines { hc: crate::terminals::pinned_hc() }
+    /// `core` is the daemon's link to the same core: it starts the core, and an `hc` that needs one waits for it.
+    pub fn pinned(core: Arc<CoreLink>) -> Self {
+        HcMachines { hc: crate::terminals::pinned_hc(), core }
+    }
+}
+
+/// Whether `hc <args>` talks to a core, and so starts one that is down. `hc server stop` and its like do not wait for a
+/// core: they are how a person gets out of a broken one.
+fn needs_core(args: &[&str]) -> bool {
+    let mut words = args.iter().filter(|arg| !arg.starts_with('-'));
+    match words.next() {
+        None | Some(&("help" | "update")) => false,
+        Some(&"server") => words.next() == Some(&"status"),
+        Some(_) => true,
     }
 }
 
 impl MachineCatalog for HcMachines {
     fn hc(&self, args: &[&str], input: Option<&[u8]>, timeout: Duration) -> io::Result<HcOutput> {
+        let started = Instant::now();
+        // Not `TimedOut`, which says that hc ran and may have acted.
+        if needs_core(args) {
+            self.core.await_core(timeout).map_err(|e| io::Error::new(io::ErrorKind::NotConnected, e.message))?;
+        }
+        // A caller such as a hub's forward counts on `timeout` for the whole call. The second is for an hc whose core came up
+        // at the last moment.
+        let timeout = timeout.saturating_sub(started.elapsed()).max(Duration::from_secs(1).min(timeout));
         let mut command = Command::new(&self.hc);
         command.args(args).env("HC_SESSION", core_client::pin::session_name());
         let output = capture_command(command, input, timeout)?;
@@ -322,9 +345,63 @@ mod tests {
         let hc = dir.path().join("hc");
         std::fs::write(&hc, "#!/bin/sh\nkill -9 $$\n").unwrap();
         std::fs::set_permissions(&hc, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let output = HcMachines { hc }.hc(&["machine", "add"], None, Duration::from_secs(60)).unwrap();
+        let core = Arc::new(CoreLink::to(hc.clone(), Duration::from_secs(60)));
+        let output = HcMachines { hc, core }.hc(&["machine", "add"], None, Duration::from_secs(60)).unwrap();
         assert_eq!(output.code, -1);
         assert_eq!(hc_error(&output).message, "hc: hc ended on signal 9");
+    }
+
+    /// An `hc` that, like the real one, starts a core that is down whatever it was asked, and logs that in `starts`. The start
+    /// lasts until `go` exists.
+    #[cfg(unix)]
+    const SLOW_START_HC: &str = r#"#!/bin/sh
+d=${0%/*}
+if [ ! -e "$d/up" ]; then
+  echo "$1" >> "$d/starts"
+  while [ ! -e "$d/go" ]; do [ -d "$d" ] || exit 1; sleep 0.05; done
+  : > "$d/up"
+fi
+case $1 in
+  connect) read -r hello; echo '{"jsonrpc":"2.0","id":0,"result":{}}'; cat > /dev/null ;;
+  machine) echo '{"machines":[]}' ;;
+esac
+"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn callers_that_give_up_on_a_slow_core_start_leave_it_running_for_the_next() {
+        use crate::terminals::Terminals;
+        let dir = tempfile::tempdir().unwrap();
+        let hc = dir.path().join("hc");
+        std::fs::write(&hc, SLOW_START_HC).unwrap();
+        std::fs::set_permissions(&hc, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let starts = || std::fs::read_to_string(dir.path().join("starts")).unwrap_or_default();
+        let brief = Duration::from_millis(100); // timing: callers that give up while the start still runs
+        let core = Arc::new(CoreLink::to(hc.clone(), brief));
+        let machines = HcMachines { hc, core: core.clone() };
+
+        test_support::wait_for("the start", || machines.hc(&["machine", "ls", "--json"], None, brief).is_err() && !starts().is_empty());
+        for _ in 0..2 {
+            assert!(core.watch().is_err());
+            assert!(core.send("t1", "hello", &Default::default()).is_err());
+            assert!(machines.hc(&["machine", "ls", "--json"], None, brief).is_err());
+        }
+        assert_eq!(starts(), "connect\n", "nobody started the core again");
+        let late = machines.hc(&["machine", "ls", "--json"], None, brief).err().unwrap();
+        assert_eq!(late.kind(), io::ErrorKind::NotConnected, "hc never ran: {late}");
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        test_support::wait_for("the machine list", || list(&machines).is_ok_and(|m| m.is_empty()));
+        assert_eq!(starts(), "connect\n", "one start, by the shared connection");
+    }
+
+    #[test]
+    fn only_an_hc_command_that_can_start_a_core_waits_for_one() {
+        for args in [&["machine", "ls", "--json"][..], &["--json", "read", "t1"], &["exec", "--on", "box", "--", "x"], &["server", "status"]] {
+            assert!(needs_core(args), "{args:?}");
+        }
+        for args in [&["--version"][..], &["help"], &["update"], &["server", "stop"], &["server", "restart", "--fresh"], &["server"], &[]] {
+            assert!(!needs_core(args), "{args:?}");
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@
 
 - A session or chat that is stopped while it starts again, opens an agent or switches to another agent no longer shows as active in open windows.
 - A stopped session that is deleted just as something starts or opens it now stays deleted. Before, it could come back.
+- A slow start of herdr-core is no longer cut off and begun again by the next part of ktrlr that needs it. Before, on a computer where that start took longer than 15 seconds, a new session could fail again and again with `herdr-core did not respond`. Now the start goes on, and the next try finds it running.
 
 ## [0.1.373] - 2026-12-31
 

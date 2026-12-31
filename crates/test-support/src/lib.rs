@@ -7,7 +7,10 @@
 //! The deadline only matters when a test fails: tests share the machine with
 //! other builds, so it is long enough that load alone never trips it.
 
+mod cores;
 pub mod scratch;
+
+pub use cores::{CoreSession, core_state_dir, end_core_session};
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -52,27 +55,6 @@ pub async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
     while !check().await {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         tokio::time::sleep(EVERY).await;
-    }
-}
-
-/// The folder where herdr-core keeps the state of core session `name`: `$XDG_STATE_HOME/herdr-core/<name>`, else
-/// `~/.local/state/herdr-core/<name>`. None on Windows, where core keeps it elsewhere, and without a home.
-pub fn core_state_dir(name: &str) -> Option<PathBuf> {
-    if cfg!(windows) {
-        return None;
-    }
-    let state = std::env::var_os("XDG_STATE_HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;
-    Some(state.join("herdr-core").join(name))
-}
-
-/// Stops core session `name` of `hc` and removes its state folder. Core keeps a folder per session and never removes one, so a
-/// test that starts a session of its own calls this when it ends; otherwise every run leaves folders behind (6,141 of them by
-/// 2026-12-12). Refuses the names the app and other clients use, so a slip cannot delete a real session's state.
-pub fn end_core_session(hc: &Path, name: &str) {
-    assert!(!name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.') && !["ktrlr", "ktrlr-dev", "default"].contains(&name), "{name:?} is not a test's own core session");
-    let _ = spawn::output(Command::new(hc).args(["server", "stop"]).env("HC_SESSION", name).stdin(Stdio::null()));
-    if let Some(dir) = core_state_dir(name) {
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

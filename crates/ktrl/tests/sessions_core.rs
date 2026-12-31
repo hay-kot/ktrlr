@@ -8,7 +8,7 @@ mod common;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use test_support::wait_for;
+use test_support::{CoreSession, wait_for};
 
 use common::Scratch;
 use serde_json::Value;
@@ -58,18 +58,6 @@ fn pinned_hc() -> Option<PathBuf> {
     String::from_utf8_lossy(&version.stdout).contains(core_client::pin::pinned_version()).then_some(hc)
 }
 
-/// Stops the test's own core session, also when the test panics.
-struct CoreSession {
-    hc: PathBuf,
-    name: String,
-}
-
-impl Drop for CoreSession {
-    fn drop(&mut self) {
-        test_support::end_core_session(&self.hc, &self.name);
-    }
-}
-
 struct Run<'a> {
     scratch: &'a Scratch,
     core: &'a CoreSession,
@@ -113,7 +101,7 @@ fn core_or_skip() -> Option<PathBuf> {
 fn a_session_runs_its_agent_in_core_and_reports_its_status() {
     let Some(hc) = core_or_skip() else { return };
     let scratch = Scratch::new();
-    let core = CoreSession { hc, name: format!("tks{}", std::process::id()) };
+    let core = CoreSession::new(hc, format!("tks{}", std::process::id()));
     let run = Run { scratch: &scratch, core: &core };
 
     let folder = scratch.dir.path().join("work");
@@ -149,7 +137,7 @@ fn a_session_runs_its_agent_in_core_and_reports_its_status() {
 fn stopping_the_daemon_leaves_its_sessions_terminals_running_in_core() {
     let Some(hc) = core_or_skip() else { return };
     let scratch = Scratch::new();
-    let core = CoreSession { hc, name: format!("tkd{}", std::process::id()) };
+    let core = CoreSession::new(hc, format!("tkd{}", std::process::id()));
     let run = Run { scratch: &scratch, core: &core };
     let folder = scratch.dir.path().join("work");
     std::fs::create_dir(&folder).unwrap();
@@ -168,12 +156,31 @@ fn stopping_the_daemon_leaves_its_sessions_terminals_running_in_core() {
     wait_for("the agent's reply", || run.json(&["session", "read", "kept"])["text"].as_str().unwrap().contains("got: still here"));
 }
 
+/// The daemon as `ktrl` starts it checks the sign-in of a terminal agent. A daemon with a fake core skips that check, so only
+/// this test sees whether it runs.
+#[cfg(unix)]
+#[test]
+fn a_signed_out_agent_in_core_gets_the_sign_in_label() {
+    let Some(hc) = core_or_skip() else { return };
+    let scratch = Scratch::new();
+    let core = CoreSession::new(hc, format!("tkl{}", std::process::id()));
+    let run = Run { scratch: &scratch, core: &core };
+    let codex = scratch.dir.path().join("codex");
+    std::fs::write(&codex, "#!/bin/sh\nif [ \"$1 $2\" = \"login status\" ]; then echo 'Not logged in'; exit 1; fi\nexec cat\n").unwrap();
+    std::fs::set_permissions(&codex, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let folder = scratch.dir.path().join("work");
+    std::fs::create_dir(&folder).unwrap();
+    test_support::git(&folder, &["init", "-q"]);
+    run.json(&["session", "create", "demo", "--path", folder.to_str().unwrap(), "--agent", codex.to_str().unwrap(), "--wait"]);
+    wait_for("the sign-in label", || run.json(&["terminal", "list"])["terminals"].as_array().unwrap().iter().any(|t| t["labels"].get("ktrlr.startup-login").is_some()));
+}
+
 /// The fake core in the daemon tests cannot show what core reports when a kept terminal's program ends; this does.
 #[test]
 fn a_failed_setup_command_in_core_fails_its_step_and_the_agent_still_starts() {
     let Some(hc) = core_or_skip() else { return };
     let scratch = Scratch::new();
-    let core = CoreSession { hc, name: format!("tku{}", std::process::id()) };
+    let core = CoreSession::new(hc, format!("tku{}", std::process::id()));
     let run = Run { scratch: &scratch, core: &core };
     scratch.write_daemon_json(&serde_json::json!({"rules": [{"pattern": "", "setup": ["echo one", "exit 7", "echo never"]}]}));
 
@@ -195,7 +202,7 @@ fn a_failed_setup_command_in_core_fails_its_step_and_the_agent_still_starts() {
 fn a_shell_only_session_runs_in_core_and_answers_a_command() {
     let Some(hc) = core_or_skip() else { return };
     let scratch = Scratch::new();
-    let core = CoreSession { hc, name: format!("tkh{}", std::process::id()) };
+    let core = CoreSession::new(hc, format!("tkh{}", std::process::id()));
     let run = Run { scratch: &scratch, core: &core };
     let folder = scratch.dir.path().join("work");
     std::fs::create_dir(&folder).unwrap();
@@ -271,7 +278,7 @@ fn spread(mut times: Vec<std::time::Duration>) -> String {
 fn measure_reads_beside_typing() {
     let Some(hc) = core_or_skip() else { return };
     let scratch = Scratch::new();
-    let core = CoreSession { hc: hc.clone(), name: format!("tkm{}", std::process::id()) };
+    let core = CoreSession::new(hc.clone(), format!("tkm{}", std::process::id()));
     let run = Run { scratch: &scratch, core: &core };
     let folder = scratch.dir.path().join("work");
     std::fs::create_dir(&folder).unwrap();
@@ -393,7 +400,7 @@ while True:
 fn a_read_never_scrolls_a_full_screen_agent() {
     let Some(hc) = core_or_skip() else { return };
     let scratch = Scratch::new();
-    let core = CoreSession { hc, name: format!("tkf{}", std::process::id()) };
+    let core = CoreSession::new(hc, format!("tkf{}", std::process::id()));
     let run = Run { scratch: &scratch, core: &core };
     let folder = scratch.dir.path().join("work");
     std::fs::create_dir(&folder).unwrap();
@@ -464,7 +471,7 @@ fn measure_tui_echo_under_load_with_and_without_reads() {
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
 
     let scratch = Scratch::new();
-    let core = CoreSession { hc: hc.clone(), name: format!("tkt{}", std::process::id()) };
+    let core = CoreSession::new(hc.clone(), format!("tkt{}", std::process::id()));
     let run = Run { scratch: &scratch, core: &core };
     let folder = scratch.dir.path().join("work");
     std::fs::create_dir(&folder).unwrap();

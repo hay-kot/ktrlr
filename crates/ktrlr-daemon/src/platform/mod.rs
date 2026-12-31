@@ -51,7 +51,9 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
     let log = crate::init_logging(&crate::Config::default(), paths.log());
     let mut options = DaemonOptions::new(paths.clone());
     options.on_config = Some(std::sync::Arc::new(move |config| log.apply(config)));
-    options.machines = Some(std::sync::Arc::new(crate::HcMachines::pinned()));
+    let core = std::sync::Arc::new(crate::CoreLink::pinned());
+    options.machines = Some(std::sync::Arc::new(crate::HcMachines::pinned(core.clone())));
+    options.core = Some(core);
     let daemon = match Daemon::open(options) {
         Ok(daemon) => daemon,
         Err(e) => {

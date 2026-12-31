@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::Scratch;
 use core_client::types::{Labels, RunSpec};
 use core_client::{ConnectOptions, Core, Stream};
-use test_support::{wait_for, wait_for_some};
+use test_support::{CoreSession, wait_for, wait_for_some};
 
 /// The write half of `ktrl core stdio`'s stdin, which the test can close while the core still holds it.
 #[derive(Clone)]
@@ -69,18 +69,6 @@ fn pinned_hc() -> Option<PathBuf> {
     String::from_utf8_lossy(&version.stdout).contains(core_client::pin::pinned_version()).then_some(hc)
 }
 
-/// Stops the test's own core session, also when the test panics.
-struct CoreSession {
-    hc: PathBuf,
-    name: String,
-}
-
-impl Drop for CoreSession {
-    fn drop(&mut self) {
-        test_support::end_core_session(&self.hc, &self.name);
-    }
-}
-
 #[test]
 #[cfg(unix)]
 fn a_terminal_of_the_real_core_attaches_and_types_through_core_stdio() {
@@ -90,7 +78,7 @@ fn a_terminal_of_the_real_core_attaches_and_types_through_core_stdio() {
         return;
     };
     let scratch = Scratch::new();
-    let session = CoreSession { hc, name: std::env::var("KTRLR_TEST_CORE_SESSION").unwrap_or_else(|_| format!("kcs{}", std::process::id())) };
+    let session = CoreSession::new(hc, std::env::var("KTRLR_TEST_CORE_SESSION").unwrap_or_else(|_| format!("kcs{}", std::process::id())));
     let mut command = scratch.command(&["core", "stdio"]);
     command.env("KTRLR_HC", &session.hc).env("KTRLR_HC_SESSION", &session.name);
     let (mut child, stdin, core) = connect(command);

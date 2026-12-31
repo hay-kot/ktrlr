@@ -172,8 +172,8 @@ impl std::fmt::Display for ConnectError {
 impl std::error::Error for ConnectError {}
 
 fn connect_error(stderr: &str) -> Option<ConnectError> {
-    let reply: Value = serde_json::from_str(stderr.trim()).ok()?;
-    let error = reply.get("error")?;
+    // hc may print notices first, such as launchd's "starting directly", so the error is a line and not the whole text.
+    let error = stderr.lines().rev().find_map(|line| serde_json::from_str::<Value>(line).ok()?.get("error").cloned())?;
     let message = error.get("message")?.as_str()?;
     Some(ConnectError(match error.get("hint").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         Some(hint) => format!("{message}\n\n{hint}"),
@@ -728,6 +728,8 @@ mod tests {
         }})
         .to_string();
         assert_eq!(connect_error(&stderr).unwrap().to_string(), "the core pipe cannot be accessed\n\nstop it with hc server stop in an elevated terminal");
+        let after_a_notice = format!("hc: launchd startup failed; starting directly\n{stderr}\n");
+        assert_eq!(connect_error(&after_a_notice).unwrap().to_string(), connect_error(&stderr).unwrap().to_string());
         assert!(connect_error("not JSON").is_none());
     }
 
