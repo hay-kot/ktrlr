@@ -304,6 +304,8 @@ pub struct DiffView {
     review_error: Option<String>,
     /// The last read of the reviews failed: the next daemon news reads them again.
     reviews_failed: bool,
+    /// The reviews as last read have one the person has not seen. The next draw marks it, as only a pane on screen is drawn.
+    unseen: bool,
     /// Open agent comments of the files in the diff, in the order a walk takes them. Empty outside the Branch comparison, where cards are not drawn.
     cards: Vec<CardInfo>,
     /// The Markdown of review summaries (`rv:<id>`) and comments (their id).
@@ -620,6 +622,7 @@ impl DiffView {
             reviews_reading: Reading::default(),
             review_error: None,
             reviews_failed: false,
+            unseen: false,
             cards: Vec::new(),
             markdown: HashMap::new(),
             drafts: Vec::new(),
@@ -1907,16 +1910,19 @@ impl DiffView {
         .detach();
     }
 
-    /// Takes the daemon's word on the reviews. A review the person has not looked at is marked seen: the pane is open on it.
+    /// Takes the daemon's word on the reviews.
     fn apply_state(&mut self, state: ReviewState, cx: &mut Context<Self>) {
-        let unseen = state.unseen;
+        self.unseen = state.unseen;
         if !self.overview_settled {
             self.overview_settled = true;
             self.overview |= Self::has_overview(&state);
         }
         self.reviews = Some(state);
         self.rebuild(cx);
-        if unseen {
+    }
+
+    fn mark_seen(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.unseen) {
             let (source, session) = (self.source.clone(), self.session.clone());
             crate::daemon::spawn_calls(cx.background_executor(), move || source.seen(&session)).detach();
         }
@@ -4107,6 +4113,7 @@ impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _view = crate::bench::view("diff", cx);
         self.start(cx);
+        self.mark_seen(cx);
         self.sync_thread_rows(cx);
         self.settle_nudge(cx);
         self.settle_box(cx);
@@ -4539,6 +4546,26 @@ mod tests {
         show(&tab, cx, false);
         show(&tab, cx, true);
         assert_eq!(calls(), (1, 1, 1, 1), "showing it again reads nothing new");
+    }
+
+    #[gpui::test]
+    fn a_review_that_comes_while_the_pane_is_hidden_stays_new_until_it_is_drawn(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(false))), ..Fake::default() };
+        let spare = fake.spare();
+        let (tab, view, cx) = open_hidden(cx, fake);
+        let seen = || *spare.seen_calls.lock().unwrap();
+        show(&tab, cx, true);
+        show(&tab, cx, false);
+        *spare.reviews.lock().unwrap() = reviewed(true);
+        view.update(cx, |v, cx| v.on_review_changed(cx));
+        cx.run_until_parked();
+        cx.read(|cx| assert!(view.read(cx).reviews.as_ref().unwrap().unseen, "the hidden pane has read it"));
+        assert_eq!(seen(), 0, "and nobody has seen it");
+        show(&tab, cx, true);
+        assert_eq!(seen(), 1);
+        show(&tab, cx, false);
+        show(&tab, cx, true);
+        assert_eq!(seen(), 1, "one draw marks it");
     }
 
     #[gpui::test]
