@@ -69,6 +69,8 @@ pub enum EnvRefs {
     Native,
     /// codex's fields that name a variable: `env_vars`, `env_http_headers`, `bearer_token_env_var`.
     Codex,
+    /// pi expands references in a remote server's headers. A stdio server needs the `sh -c` wrapper of `Shell`.
+    Pi,
     /// Only what a `sh -c` wrapper around a stdio server can expand.
     #[default]
     Shell,

@@ -102,7 +102,11 @@ fn run_case(case: &str) {
     }
 
     let got: Tree = plugin.generated();
-    let want = read_tree(&testdata().join("golden").join(format!("{case}.tree")));
+    let mut want = read_tree(&testdata().join("golden").join(format!("{case}.tree")));
+    // Hive writes a remote server's headers under `headers`, a key codex ignores.
+    if let Some(tree::Entry::File { data, .. }) = want.get_mut(".codex/config.toml") {
+        *data = String::from_utf8(std::mem::take(data)).unwrap().replace("\nheaders = {", "\nhttp_headers = {").into_bytes();
+    }
     let report = tree::diff(&want, &got);
     assert!(report.is_empty(), "{case}: the port's output differs from Hive's\n{report}");
     // The encoding holds modes, which only Unix has; off Unix the diff above checked the rest.

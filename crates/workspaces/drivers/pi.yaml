@@ -23,6 +23,7 @@ mcp:
   # pi reads claude's format, but only from a project it trusts: --approve trusts it for the run.
   format: claude-json
   file: .pi/mcp.json
+  env_refs: pi
   args: ["--approve"]
 
 skills:

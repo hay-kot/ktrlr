@@ -3,7 +3,7 @@
 //! A plugin's server takes tokens and per-machine paths as references to the chat's env (`${GRAFANA_TOKEN}`,
 //! `${KTRLR_WORKSPACE_PATH}`), never as values, because the generated files sit in a folder other machines may share. Claude expands them itself. Codex and pi do not, so a stdio server that uses one starts through `sh -c`, where the shell
 //! expands them from the env the agent hands its servers; Codex also needs those names in `env_vars`, or it hands over only a
-//! fixed few. A reference that an agent's file cannot carry leaves the server out of that file, with a problem.
+//! fixed few. In a remote server's headers pi expands them too. A reference that an agent's file cannot carry leaves the server out of that file, with a problem.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -81,7 +81,8 @@ fn express_remote(agent: Agent, server: &Server) -> Result<Server, String> {
     }
     let mut out = Server { headers: Default::default(), ..server.clone() };
     for (header, value) in &server.headers {
-        let Some(name) = references(value).into_iter().next() else {
+        let name = references(value).into_iter().next().filter(|_| agent.refs != EnvRefs::Pi);
+        let Some(name) = name else {
             out.headers.insert(header.clone(), value.clone());
             continue;
         };
@@ -134,7 +135,8 @@ mod tests {
 
     const CLAUDE: Agent = Agent { name: "claude", refs: EnvRefs::Native };
     const CODEX: Agent = Agent { name: "codex", refs: EnvRefs::Codex };
-    const PI: Agent = Agent { name: "pi", refs: EnvRefs::Shell };
+    const PI: Agent = Agent { name: "pi", refs: EnvRefs::Pi };
+    const OTHER: Agent = Agent { name: "other", refs: EnvRefs::Shell };
 
     fn stdio(command: &str, args: &[&str], env: &[(&str, &str)]) -> Server {
         Server { env: env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), ..Server::stdio(command, args) }
@@ -178,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_references_go_to_codex_env_headers_and_leave_pi_out() {
+    fn remote_references_go_to_codex_env_headers_and_stay_as_they_are_for_pi() {
         let mut server = Server { transport: Transport::Http, url: "https://x/mcp".into(), ..Server::default() };
         server.headers.insert("Authorization".into(), "Bearer ${KTRLR_INPUT_TOKEN}".into());
         server.headers.insert("X-Org".into(), "${KTRLR_INPUT_ORG}".into());
@@ -187,11 +189,13 @@ mod tests {
         assert_eq!(codex.bearer_token_env_var, "KTRLR_INPUT_TOKEN");
         assert_eq!(codex.env_http_headers["X-Org"], "KTRLR_INPUT_ORG");
         assert_eq!(codex.headers.keys().collect::<Vec<_>>(), ["X-Plain"]);
-        assert!(express(PI, &server).unwrap_err().contains("pi cannot expand ${KTRLR_INPUT_"));
+        assert_eq!(express(PI, &server).unwrap(), server);
+        assert!(express(OTHER, &server).unwrap_err().contains("other cannot expand ${KTRLR_INPUT_"));
 
         server.headers.insert("X-Mixed".into(), "id=${KTRLR_INPUT_ORG}".into());
         assert!(express(CODEX, &server).unwrap_err().contains("X-Mixed"));
         let url = Server { transport: Transport::Sse, url: "https://${HOST}/mcp".into(), ..Server::default() };
         assert!(express(CODEX, &url).unwrap_err().contains("url"));
+        assert!(express(PI, &url).unwrap_err().contains("url"));
     }
 }

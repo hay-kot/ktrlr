@@ -42,7 +42,11 @@ pub(crate) fn wirings<'a>(drivers: impl IntoIterator<Item = &'a Driver>) -> Vec<
             };
             // Only a shipped layout can reconcile its whole directory. A user driver can name an authored directory.
             let owns_dir = driver.mcp.owns_dir && driver::built_in(&driver.name).is_some_and(|original| original.mcp.file == driver.mcp.file && original.mcp.owns_dir);
-            Some(Wiring { agent: &driver.name, env_refs: driver.mcp.env_refs, file: &driver.mcp.file, render, owns_dir })
+            // A person's copy of pi's driver may predate `env_refs: pi`. Two drivers of one file must write the same bytes, or no
+            // workspace opens.
+            let pi_file = driver::built_in("pi").is_some_and(|pi| pi.mcp.file == driver.mcp.file && pi.mcp.format == driver.mcp.format);
+            let env_refs = if driver.mcp.env_refs == EnvRefs::Shell && pi_file { EnvRefs::Pi } else { driver.mcp.env_refs };
+            Some(Wiring { agent: &driver.name, env_refs, file: &driver.mcp.file, render, owns_dir })
         })
         .collect()
 }
@@ -139,7 +143,7 @@ pub(crate) fn render_codex_toml(servers: &BTreeMap<String, Server>) -> Result<Ve
             out.push_str(&format!("url = {}\n", toml_string(&server.url)));
         }
         if !server.headers.is_empty() {
-            out.push_str(&format!("headers = {}\n", toml_string_map(&server.headers)));
+            out.push_str(&format!("http_headers = {}\n", toml_string_map(&server.headers)));
         }
         if !server.env_http_headers.is_empty() {
             out.push_str(&format!("env_http_headers = {}\n", toml_string_map(&server.env_http_headers)));
@@ -230,6 +234,14 @@ mod tests {
     }
 
     #[test]
+    fn a_persons_copy_of_pis_driver_writes_what_pis_own_writes() {
+        let copy = Driver::parse("version: 1\nname: mypi\ncommand: pi\nmcp: { format: claude-json, file: .pi/mcp.json }\n").unwrap();
+        let other = Driver::parse("version: 1\nname: other\ncommand: other\nmcp: { format: claude-json, file: .other/mcp.json }\n").unwrap();
+        let refs: Vec<EnvRefs> = wirings([&copy, &other]).iter().map(|w| w.env_refs).collect();
+        assert_eq!(refs, [EnvRefs::Pi, EnvRefs::Shell]);
+    }
+
+    #[test]
     fn codex_toml_escapes_reserved_strings() {
         let mut server = Server::stdio("npx \"pkg\" \\bin", &["line1\nline2"]);
         server.env.insert("TOKEN".into(), "a\\b\"c".into());
@@ -270,7 +282,7 @@ mod tests {
     #[test]
     fn codex_toml_renders_remote_servers_with_sorted_headers() {
         let got = text(render_codex_toml(&servers(&[("r", remote("https://example.com/mcp", &[("b", "2"), ("a", "1"), ("x.y", "3")]))])).unwrap());
-        assert_eq!(got, "[mcp_servers.r]\nurl = \"https://example.com/mcp\"\nheaders = { a = \"1\", b = \"2\", \"x.y\" = \"3\" }\n");
+        assert_eq!(got, "[mcp_servers.r]\nurl = \"https://example.com/mcp\"\nhttp_headers = { a = \"1\", b = \"2\", \"x.y\" = \"3\" }\n");
     }
 
     #[test]
