@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::SessionError;
 use crate::git::{GitRunner, default_branch, git, origin, refresh_index};
@@ -94,7 +95,7 @@ pub fn remove(runner: &dyn GitRunner, base: &Path, path: &Path, branch: Option<&
         // git refuses a worktree it no longer knows (its metadata lost some other
         // way than a deleted folder); the folder is still ours to delete.
         if git(runner, Some(base), &["worktree", "remove", "--force", &path.to_string_lossy()]).is_err() {
-            std::fs::remove_dir_all(path).map_err(|e| SessionError::Git(format!("cannot remove {}: {e}", path.display())))?;
+            remove_folder(path).map_err(|e| SessionError::Git(format!("cannot remove {}: {e}", path.display())))?;
             git(runner, Some(base), &["worktree", "prune"])?;
         }
     }
@@ -104,6 +105,21 @@ pub fn remove(runner: &dyn GitRunner, base: &Path, path: &Path, branch: Option<&
         git(runner, Some(base), &["branch", "-D", branch])?;
     }
     Ok(())
+}
+
+/// How long a checkout's folder may take to go while something still writes in it.
+const STILL_WRITTEN: Duration = Duration::from_secs(5);
+
+/// Removes a checkout's folder. The session's programs were told to end, but one of them, or a git it started, can still put a file in a
+/// folder that was just emptied. The removal then stops halfway, so it goes on until the folder is gone or `STILL_WRITTEN` is over.
+pub fn remove_folder(path: &Path) -> std::io::Result<()> {
+    let since = Instant::now();
+    loop {
+        match std::fs::remove_dir_all(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty && since.elapsed() < STILL_WRITTEN => std::thread::sleep(Duration::from_millis(20)),
+            removed => return removed,
+        }
+    }
 }
 
 /// A checkout whose `.git` is a file: a worktree (or a submodule).
@@ -117,6 +133,29 @@ mod tests {
     use crate::git::{SYSTEM, branch};
 
     use test_support::git as run;
+
+    /// A delete ends the session's programs first, but one that still ends can write a file while the folder goes.
+    #[test]
+    fn a_checkout_that_a_program_still_writes_in_goes_once_the_program_is_done() {
+        let root = tempfile::tempdir().unwrap();
+        let checkout = root.path().join("checkout");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        let (started, writes) = std::sync::mpsc::channel();
+        let at = checkout.clone();
+        let writer = std::thread::spawn(move || {
+            for n in 0..600 {
+                let _ = std::fs::write(at.join(format!("late-{n}")), "x");
+                if n == 100 {
+                    started.send(()).unwrap();
+                }
+            }
+        });
+        writes.recv().unwrap();
+        let removed = remove_folder(&checkout);
+        writer.join().unwrap();
+        removed.unwrap();
+        assert!(!checkout.exists());
+    }
 
     fn origin_repo(root: &Path) -> String {
         test_support::bare_origin(root).to_string_lossy().into_owned()

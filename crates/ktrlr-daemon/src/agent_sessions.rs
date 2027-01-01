@@ -1369,6 +1369,10 @@ pub(crate) fn added_worktree(inner: &Inner, session: &Session) -> Option<(PathBu
     Some((worktree::base_dir(&inner.repos_dir, &session.remote), branch))
 }
 
+pub(crate) fn remove_checkout_folder(path: &Path) -> Result<(), RpcError> {
+    worktree::remove_folder(path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", path.display())))
+}
+
 /// Removes a worktree and its branch under the shared clone's lock. When the
 /// shared clone is gone, only the worktree folder is left to delete.
 pub(crate) fn remove_worktree(runner: &dyn GitRunner, session: &Session, base: &Path, branch: &str) -> Result<bool, RpcError> {
@@ -1378,7 +1382,7 @@ pub(crate) fn remove_worktree(runner: &dyn GitRunner, session: &Session, base: &
     if base.join("HEAD").is_file() {
         worktree::remove(runner, base, Path::new(&session.path), Some(branch)).map_err(store_error)?;
     } else if existed {
-        std::fs::remove_dir_all(&session.path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", session.path)))?;
+        remove_checkout_folder(Path::new(&session.path))?;
     }
     Ok(existed)
 }
@@ -2033,7 +2037,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
             let path = Path::new(&session.path);
             let existed = path.exists();
             if existed {
-                std::fs::remove_dir_all(path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", session.path)))?;
+                remove_checkout_folder(path)?;
             }
             existed
         }

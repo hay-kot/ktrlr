@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Sessions
+
+#### Fixes
+
+- Deleting or recycling a session no longer fails with `Directory not empty` when one of its programs still writes a file as it ends. Before, the session stayed in the list with half of its checkout gone.
+
 ## [0.1.375] - 2027-01-01
 
 ### Sessions

@@ -26,8 +26,8 @@ use sessions::{AgentRecord, Launch, Session, SessionError, State as SessionState
 
 use crate::agent_rows;
 use crate::agent_sessions::{
-    self, COPY_INFIX, DEFAULT_SHELL, added_worktree, copied_clone, kill_terminals, live_terminals, main_folder, owned_clone_folder, publish, refuse_at_risk, refuse_for_kind, remove_worktree, resolve,
-    spawn_terminals, update_record, worktree_branch, wrong_state,
+    self, COPY_INFIX, DEFAULT_SHELL, added_worktree, copied_clone, kill_terminals, live_terminals, main_folder, owned_clone_folder, publish, refuse_at_risk, refuse_for_kind, remove_checkout_folder,
+    remove_worktree, resolve, spawn_terminals, update_record, worktree_branch, wrong_state,
 };
 use crate::chats;
 use crate::errors::store_error;
@@ -811,7 +811,7 @@ impl Create {
             return Err(RpcError::new(ErrorKind::Conflict, format!("{} is in the way and is not a folder ktrlr made", dest.display())));
         }
         step.log(&format!("removing the incomplete checkout at {}", dest.display()));
-        std::fs::remove_dir_all(dest).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", dest.display())))
+        remove_checkout_folder(dest)
     }
 
     /// A full clone copied on write from the cached clone, which is fetched and cleaned first under its lock. Where files
@@ -1025,7 +1025,7 @@ fn recycle_steps(inner: &Arc<Inner>, run: &RunHandle, session: &Session) -> Resu
         in_step(run, "Remove copy", |step| {
             let path = Path::new(&session.path);
             if path.exists() {
-                std::fs::remove_dir_all(path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", session.path)))?;
+                remove_checkout_folder(path)?;
             }
             step.log(&format!("removed {}: a copy-on-write clone is copied again for the next session, not kept", session.path));
             Ok::<_, RpcError>(())
