@@ -290,6 +290,8 @@ pub(crate) struct ModelNews {
     pub(crate) mode: Option<String>,
     /// codex's approval and sandbox as its reply to the thread request reported them.
     pub(crate) approval: Option<codex_host::Approval>,
+    /// The settings of a conversation that is open again after the terminal, for a row that gave up its own.
+    pub(crate) after_terminal: on_record::Values,
     /// A mode, model or effort change the agent refused, with what it said.
     pub(crate) refused: Option<(Refused, String)>,
     /// The model or effort it refused, when the fold knows which.
@@ -2772,7 +2774,8 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, st
     if starting.ended() {
         return Err(crate::agent_launches::ended_meanwhile());
     }
-    let used = on_record::take(inner, key, id.as_deref());
+    let in_row = on_record::Values { mode: mode.clone(), model: model.clone(), effort: effort.clone() };
+    let used = on_record::take(inner, key, id.as_deref(), &in_row);
     // The record changes first: the agent terminal's end must not close an agent that moved to the conversation view.
     agent_rows::change(inner, &key.session, &key.agent, |agent_row| {
         agent_row.view = AgentView::Conversation.as_str().to_owned();
@@ -2784,7 +2787,8 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, st
                 field.clone_from(value);
             }
         }
-        // An empty setting asks for nothing, so the agent's own stays, also when a restart comes before its session opens.
+        // A setting on record was used, so the one the terminal left wins. The empty row asks for nothing, also when a restart comes before
+        // the agent's session opens.
         for (field, used) in [(&mut agent_row.mode, &used.mode), (&mut agent_row.model, &used.model), (&mut agent_row.effort, &used.effort)] {
             field.take_if(|value| used.as_ref() == Some(value));
         }
@@ -3436,6 +3440,9 @@ fn send_item(inner: &Arc<Inner>, input: ConversationSendIn, verbatim: bool, send
         let mut records = conversation.driver.as_mut().map(|d| d.send(&text, &attachments)).unwrap_or_default();
         if let Some(driver) = &conversation.driver {
             records.iter_mut().for_each(|record| driver.name_message(record, &id));
+        }
+        if !conversation.replaying {
+            keep_on_record(inner, &slot.key, conversation);
         }
         let draft = Draft { text: input.text.clone(), attachments: input.attachments.clone() };
         if let Some(link) = conversation.process.as_ref().and_then(|p| p.host.as_ref()) {
@@ -4209,6 +4216,22 @@ fn keep_setting(inner: &Arc<Inner>, key: &ConvKey, setting: Setting, value: Opti
         return;
     }
     publish_changed(&mut inner.state(), key);
+}
+
+/// Gives the row the settings of the conversation that the terminal left, where it has none: a new conversation has only the row to take
+/// them from. A pick made since stays.
+fn fill_after_terminal(inner: &Arc<Inner>, key: &ConvKey, settings: on_record::Values) {
+    if settings == on_record::Values::default() {
+        return;
+    }
+    let filled = agent_rows::change(inner, &key.session, &key.agent, move |row| {
+        for (field, value) in [(&mut row.mode, settings.mode), (&mut row.model, settings.model), (&mut row.effort, settings.effort)] {
+            *field = field.take().or(value);
+        }
+    });
+    if let Err(e) = filled {
+        tracing::warn!(conversation = %key.address(), "cannot keep the settings the terminal left: {}", e.message);
+    }
 }
 
 /// Puts the pick that last worked back in place of the refused one. The person can have picked again before the refusal came, and a replay
@@ -5096,14 +5119,13 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
             waiting.iter().for_each(|item| link.note_last(&item.id));
         }
         conversation.transcript.put_last(waiting);
+        keep_on_record(inner, key, conversation);
         push_released(inner, key, conversation, records);
         let refused = conversation.driver.as_mut().map(|driver| driver.take_refused()).unwrap_or_default();
         let refused = conversation.take_refused(refused);
         conversation.handed_back.extend(refused);
     }
-    if let Some(record) = conversation.driver.as_mut().and_then(|driver| driver.take_on_record()) {
-        on_record::keep(inner, key, &record);
-    }
+    keep_on_record(inner, key, conversation);
     conversation.refresh_activity();
     let handed_back = std::mem::take(&mut conversation.handed_back);
     let gone = queue::put_back(inner, &mut state, key, handed_back);
@@ -5173,6 +5195,13 @@ fn requeue_held(inner: &Arc<Inner>, state: &mut State, key: &ConvKey, held: Vec<
     }
     let queued = queue::put_back_first(inner, state, key, held);
     note_gone(state, key, &queued);
+}
+
+/// Keeps what the agent has on record now. That comes before a message goes out: the agent can file its settings with it and end without a word.
+fn keep_on_record(inner: &Inner, key: &ConvKey, conversation: &mut Conversation) {
+    if let Some(record) = conversation.driver.as_mut().and_then(|driver| driver.take_on_record()) {
+        on_record::keep(inner, key, &record);
+    }
 }
 
 /// Writes what the fold sends by itself to the agent. The messages it held until the agent was ready are the last of these records, one
@@ -5266,6 +5295,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     let mut status_moved = false;
     let mut began_unsent = false;
     let mut mode_seen = news.mode.take();
+    let after_terminal = std::mem::take(&mut news.after_terminal);
     // codex names its mode only through the settings its thread reply reports. A share's Skip reads it; the agent's stored mode does not
     // take it, since codex's own config may set what no preset names.
     let settings_seen = news.approval.as_ref().map(|approval| approval.mode().to_owned());
@@ -5535,6 +5565,7 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
     if named && let Some(conversation) = inner.state().conversations.by_key.get_mut(key) {
         conversation.between_conversations = false;
     }
+    fill_after_terminal(inner, key, after_terminal);
     // A replay names modes the agent had before it went into the skip mode. One of them must not end what it still owes, nor take the place
     // of the stored mode it goes back to: only a live report says where the agent is.
     let is_old_mode = replaying && crate::share::skip::has_row(&inner.state(), key);
@@ -5793,7 +5824,7 @@ fn remove(state: &mut State, key: &ConvKey) -> Option<Conversation> {
     conversation
 }
 
-/// Drops the messages a recycled session never sent: its clone goes to another session.
+/// Drops the messages a recycled session never sent, and what its agents have on record: its clone goes to another session.
 pub(crate) fn forget_unsent(inner: &Inner, session: &str) {
     let mut state = inner.state();
     for key in state.conversations.keys_of(session) {

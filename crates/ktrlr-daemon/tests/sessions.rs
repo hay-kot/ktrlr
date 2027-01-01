@@ -20641,7 +20641,11 @@ fn acp_that_files_its_settings(h: &Harness) -> (String, PathBuf) {
         ("mode=build\n", "mode=build\nif [ -e \"$0.stored\" ]; then . \"$0.stored\"; fi\n"),
         (
             "    session/prompt)\n",
-            "    session/prompt)\n      case \"$line\" in *'\"text\":\"/'*) ;; *) printf 'model=%s effort=%s mode=%s\\n' \"$model\" \"$effort\" \"$mode\" > \"$0.stored\" ;; esac\n      while [ -e \"$0.busy\" ]; do sleep 0.05; done\n",
+            "    session/prompt)\n      case \"$line\" in *'\"text\":\"/'*) ;; *) printf 'model=%s effort=%s mode=%s\\n' \"$model\" \"$effort\" \"$mode\" > \"$0.stored\" ;; esac\n      if [ -e \"$0.dies\" ]; then exit 1; fi\n      while [ -e \"$0.busy\" ]; do sleep 0.05; done\n      : > \"$0.ended\"\n",
+        ),
+        (
+            "      while [ -e \"$0.hold\" ]; do sleep 0.05; done\n",
+            "      while [ -e \"$0.hold\" ]; do sleep 0.05; done\n      if [ \"$method\" = session/new ]; then model=fast effort=low mode=build; elif [ -e \"$0.gone\" ]; then send '{\"jsonrpc\":\"2.0\",\"id\":'\"$id\"',\"error\":{\"code\":-32603,\"message\":\"no such session\"}}'; continue; fi\n",
         ),
     ] {
         assert_eq!(stub.matches(from).count(), 1, "{from}");
@@ -20724,7 +20728,8 @@ fn settings_a_message_used_give_way_to_what_an_acp_agents_terminal_left() {
         conversation_until(&mut conn, &id, as_left);
         acp_says(&h, &id, &opencode, "go on");
         assert_eq!(acp_asked(&opencode, "session/set_config_option"), 0, "{restarts}: {}", beside(&opencode, "lines"));
-        assert!(settings_on_record(&h, &id).exists());
+        let (folder, mode) = (settings_on_record(&h, &id), |path: &Path| std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(path).unwrap().permissions()) & 0o777);
+        assert_eq!((mode(&folder), mode(&folder.join("opencode.json"))), (0o700, 0o600));
         conn.call("session.delete", json!({"session": id, "force": true})).unwrap();
         wait_until("what was kept for the session to go", || !settings_on_record(&h, &id).exists());
     }
@@ -20837,6 +20842,113 @@ fn an_acp_agent_that_opens_its_first_conversation_after_its_terminal_gets_the_mo
     conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && v["mode"] == "plan");
     acp_says(&h, &id, &opencode, "go");
     assert_eq!((acp_asked(&opencode, "session/new"), acp_asked_option(&opencode, "mode")), (1, 1), "{}", beside(&opencode, "lines"));
+}
+
+/// The next daemon finds the end of the turn in the replay, and with it that a message used the plan.
+#[cfg(unix)]
+#[test]
+fn a_mode_used_in_a_turn_that_ended_with_no_daemon_gives_way_to_an_acp_agents_terminal() {
+    let mut h = Harness::start();
+    let (id, opencode) = acp_that_files_its_settings(&h);
+    acp_picks(&h, &id, &opencode, &[("mode", "plan")]);
+    flag(&opencode, "busy");
+    h.conn().call("conversation.send", json!({"session": id, "text": "in plan"})).unwrap();
+    wait_until("the turn", || beside(&opencode, "stored").contains("mode=plan"));
+    h.restart_after(|_| {
+        let _ = std::fs::remove_file(format!("{}.ended", opencode.display()));
+        std::fs::remove_file(format!("{}.busy", opencode.display())).unwrap();
+        wait_until("the turn to end", || flagged(&opencode, "ended"));
+    });
+    // The view can say idle before the replay. The record has the plan only once the end of the turn is read.
+    wait_until("the plan to be on record", || std::fs::read_to_string(settings_on_record(&h, &id).join("opencode.json")).is_ok_and(|text| text.contains(r#""mode":"plan""#)));
+    conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && v["mode"] == "plan");
+    acp_goes_to_its_terminal(&h, &id, &opencode, "model=fast effort=low mode=review\n");
+    h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle" && v["mode"] == "review");
+    acp_says(&h, &id, &opencode, "go");
+    assert_eq!(acp_asked(&opencode, "session/set_config_option"), 0, "{}", beside(&opencode, "lines"));
+}
+
+/// A new conversation has only the row to take its settings from, so the row gets what the terminal left of the ones the person picked. The
+/// others are the agent's own, which the row never had.
+#[cfg(unix)]
+#[test]
+fn a_new_conversation_after_an_acp_agents_terminal_gets_the_settings_the_terminal_left() {
+    for (picks, left) in [(&[("mode", "plan"), ("model", "smart"), ("effort", "high")][..], &["review", "own", "max"][..]), (&[("mode", "plan")], &["review"])] {
+        let h = Harness::start();
+        let (id, opencode) = acp_that_files_its_settings(&h);
+        acp_picks(&h, &id, &opencode, picks);
+        acp_says(&h, &id, &opencode, "in plan");
+        acp_goes_to_its_terminal(&h, &id, &opencode, "model=own effort=max mode=review\n");
+        let mut conn = h.conn();
+        conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        let as_left = |v: &Value| v["status"] == "idle" && v["mode"] == "review" && v["model"] == "own" && v["effort"] == "max";
+        conversation_until(&mut conn, &id, as_left);
+        conn.call("conversation.new", json!({"session": id})).unwrap();
+        wait_until("the new conversation", || acp_asked(&opencode, "session/new") == 1);
+        conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+        acp_says(&h, &id, &opencode, "go");
+        let lines = beside(&opencode, "lines");
+        for value in left {
+            assert_eq!(lines.matches(&format!(r#""value":"{value}""#)).count(), 1, "{value}: {lines}");
+        }
+        assert_eq!(acp_asked(&opencode, "session/set_config_option"), left.len(), "{lines}");
+    }
+}
+
+/// The agent no longer has the conversation its terminal held, so nothing of the terminal's is left to win: plan must not become build.
+#[cfg(unix)]
+#[test]
+fn an_acp_agent_that_lost_its_conversation_in_the_terminal_gets_the_settings_from_before_it() {
+    for restarts in [false, true] {
+        let mut h = Harness::start();
+        let (id, opencode) = acp_that_files_its_settings(&h);
+        acp_picks(&h, &id, &opencode, &[("mode", "plan"), ("model", "smart"), ("effort", "high")]);
+        acp_says(&h, &id, &opencode, "in plan");
+        acp_goes_to_its_terminal(&h, &id, &opencode, "model=own effort=max mode=review\n");
+        for name in ["gone", "hold"] {
+            flag(&opencode, name);
+        }
+        h.conn().call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+        wait_until("the agent to be asked for its session", || acp_asked(&opencode, "session/load") == 1);
+        if restarts {
+            h.restart();
+        }
+        std::fs::remove_file(format!("{}.hold", opencode.display())).unwrap();
+        wait_until("the new conversation", || acp_asked(&opencode, "session/new") == 1);
+        conversation_until(&mut h.conn(), &id, |v| v["status"] == "idle");
+        acp_says(&h, &id, &opencode, "go");
+        let lines = beside(&opencode, "lines");
+        for value in ["plan", "smart", "high"] {
+            assert_eq!(lines.matches(&format!(r#""value":"{value}""#)).count(), 1, "{restarts}, {value}: {lines}");
+        }
+        assert!(lines.find(r#""value":"plan""#) < lines.find("session/prompt"), "{restarts}: {lines}");
+    }
+}
+
+/// The agent filed build with the message and died before it said a word, so the plan it had on record is no longer there.
+#[cfg(unix)]
+#[test]
+fn a_mode_picked_after_an_acp_agent_died_in_a_turn_goes_to_it_again_after_its_terminal() {
+    let h = Harness::start();
+    let (id, opencode) = acp_that_files_its_settings(&h);
+    acp_picks(&h, &id, &opencode, &[("mode", "plan")]);
+    acp_says(&h, &id, &opencode, "in plan");
+    acp_picks(&h, &id, &opencode, &[("mode", "build")]);
+    flag(&opencode, "dies");
+    let mut conn = h.conn();
+    conn.call("conversation.send", json!({"session": id, "text": "in build"})).unwrap();
+    wait_until("the agent's host to end", || conversation_hosts(&h, bare(&id)).is_empty());
+    conversation_until(&mut conn, &id, |v| v["status"] != "working");
+    assert!(beside(&opencode, "stored").contains("mode=build"));
+    std::fs::remove_file(format!("{}.dies", opencode.display())).unwrap();
+    conn.call("conversation.mode", json!({"session": id, "mode": "plan"})).unwrap();
+    acp_goes_to_its_terminal(&h, &id, &opencode, "model=fast effort=low mode=build\n");
+    conn.call("conversation.switch", json!({"session": id, "view": "conversation"})).unwrap();
+    conversation_until(&mut conn, &id, |v| v["status"] == "idle");
+    acp_says(&h, &id, &opencode, "go");
+    let lines = beside(&opencode, "lines");
+    assert!(lines.contains(r#""value":"plan""#) && lines.find(r#""value":"plan""#) < lines.find("session/prompt"), "{lines}");
 }
 
 /// What gemini answers to `session/load` after a change in its terminal is not known, so it still gets the row's mode.

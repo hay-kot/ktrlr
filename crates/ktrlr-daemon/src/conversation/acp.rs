@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, settle};
 use super::attachments::Attachments;
-use super::on_record::{OnRecord, Values};
+use super::on_record::{self, OnRecord, Values};
 use super::store::TranscriptStore;
 use super::{ModelNews, Refused, RefusedPick, Settings, Signal, Slot, Transcript};
 use crate::Inner;
@@ -66,6 +66,9 @@ impl Program {
     fn new_fold(&self, inner: &Arc<Inner>, slot: &Slot, settings: &Settings) -> Fold {
         let mut fold = Fold::new(self.name, slot.conversation().map(str::to_owned), &slot.session.path);
         fold.wanted = Wanted { mode: settings.mode.map(str::to_owned), model: settings.model.map(str::to_owned), effort: settings.effort.map(str::to_owned) };
+        if self.reopens_as_left {
+            fold.gave_way = on_record::gave_way(inner, &slot.key, slot.conversation());
+        }
         fold.mcp_servers = mcp_servers(inner, slot.identity.as_ref().map_or(self.name, |identity| &identity.driver), self.name, &slot.session.id, slot.agent_name());
         fold
     }
@@ -314,6 +317,8 @@ pub(crate) struct Fold {
     /// The settings the agent has on record, as far as known, and what `take_on_record` last told of them.
     on_record: Values,
     told_on_record: Option<OnRecord>,
+    /// The row's settings that gave way to the terminal's, until the session is open.
+    gave_way: Values,
     /// Where to report what `initialize` says the agent can do: the daemon's cache and the command line this process ran.
     known: Option<(super::acp_list::CapabilityCache, String)>,
 }
@@ -347,6 +352,7 @@ impl Fold {
             news: ModelNews::default(),
             on_record: Values::default(),
             told_on_record: None,
+            gave_way: Values::default(),
             known: None,
         }
     }
@@ -359,6 +365,11 @@ impl Fold {
     }
 
     fn new_session(&mut self) -> Value {
+        // It has nothing of what the terminal left, so what gave way to that is wanted after all.
+        let gave_way = self.gave_way.clone();
+        for (wanted, gave_way) in [(&mut self.wanted.mode, gave_way.mode), (&mut self.wanted.model, gave_way.model), (&mut self.wanted.effort, gave_way.effort)] {
+            *wanted = wanted.take().or(gave_way);
+        }
         self.request("session/new", json!({ "cwd": self.cwd, "mcpServers": self.mcp_servers }), Pending::New)
     }
 
@@ -424,6 +435,13 @@ impl Fold {
         }
     }
 
+    /// The options in the answer to a pick. Another one can have moved with it, as an effort does that the new model does not have.
+    fn read_answer(&mut self, options: &Value) {
+        let before = self.current();
+        self.read_options(options);
+        self.moved_from(&before);
+    }
+
     /// The agent never had `refused`, so it filed something else with a prompt that went out after that request.
     fn never_had(&mut self, refused: &Values) {
         for filed in self.filed() {
@@ -458,6 +476,13 @@ impl Fold {
                 self.on_record.keep_same(values);
             }
         }
+        let now = self.current();
+        let gave_way = std::mem::take(&mut self.gave_way);
+        self.news.after_terminal = Values {
+            mode: gave_way.mode.and(self.wanted.mode.clone().or(now.mode)),
+            model: gave_way.model.and(self.wanted.model.clone().or(now.model)),
+            effort: gave_way.effort.and(self.wanted.effort.clone().or(now.effort)),
+        };
         // The daemon keeps the mode it hears of. The agent's own one would replace the mode it is about to ask for, which a restart
         // before that request then loses.
         let asks = self.mode_to_ask().is_some();
@@ -660,7 +685,7 @@ impl Fold {
             }
             (Pending::Mode(mode), None) => {
                 self.mode_is(&mode);
-                self.read_options(&result["configOptions"]);
+                self.read_answer(&result["configOptions"]);
                 (Vec::new(), Signal::None, Vec::new())
             }
             (Pending::Mode(mode), Some(error)) => {
@@ -673,7 +698,7 @@ impl Fold {
                 let current = if self.options.effort.as_ref() == Some(&id) { &mut self.options.current_effort } else { &mut self.options.current_model };
                 *current = Some(value);
                 self.options.taken.push(id);
-                self.read_options(&result["configOptions"]);
+                self.read_answer(&result["configOptions"]);
                 (Vec::new(), Signal::None, Vec::new())
             }
             (Pending::Option { id, value }, Some(error)) => {
@@ -1165,7 +1190,7 @@ impl FoldApi for Fold {
 
     fn take_on_record(&mut self) -> Option<OnRecord> {
         let conversation = self.session.clone().filter(|_| named(self.agent).is_some_and(|program| program.reopens_as_left))?;
-        let now = Some(OnRecord { conversation, values: self.on_record.clone() });
+        let now = Some(OnRecord { conversation, values: self.on_record.clone(), gave_way: Values::default() });
         if now == self.told_on_record {
             return None;
         }
@@ -1804,8 +1829,34 @@ mod tests {
         let (mut fold, mut items, _) = start();
         let prompt = fold.prompt("s-1", "go", &none);
         run(&mut fold, &mut items, update(json!({ "sessionUpdate": "config_option_update", "configOptions": with_mode("plan", "fast") })));
-        answer(&mut fold, &mut items, &prompt, ended);
+        answer(&mut fold, &mut items, &prompt, ended.clone());
         assert_eq!(on_record(&fold), (None, Some("fast")), "the agent moved by itself");
+
+        let (mut fold, mut items, _) = start();
+        let prompt = fold.prompt("s-1", "go", &none);
+        run(&mut fold, &mut items, update(json!({ "sessionUpdate": "current_mode_update", "currentModeId": "plan" })));
+        answer(&mut fold, &mut items, &prompt, ended.clone());
+        assert_eq!(on_record(&fold), (None, Some("fast")), "the agent moved by itself and told only its mode");
+
+        let (mut fold, mut items, _) = start();
+        let pick = fold.choose(Some("smart"), None).remove(0);
+        let prompt = fold.prompt("s-1", "go", &none);
+        run(&mut fold, &mut items, json!({ "id": pick["id"], "error": { "message": "no such model" } }));
+        answer(&mut fold, &mut items, &prompt, ended);
+        assert_eq!(on_record(&fold), (Some("build"), None), "the agent refused the model");
+    }
+
+    #[test]
+    fn an_effort_that_the_agent_changed_with_the_model_is_not_on_record() {
+        let options = |model: &str, effort: &str| json!({ "configOptions": [{ "id": "m", "category": "model", "currentValue": model, "options": [{ "value": "fast" }, { "value": "smart" }] }, { "id": "e", "category": "thought_level", "currentValue": effort, "options": [{ "value": "low" }, { "value": "high" }] }] });
+        let mut opened = options("fast", "high");
+        opened["sessionId"] = json!("s-1");
+        let (mut fold, mut items, _) = opened_with(opened, Wanted::default());
+        let pick = fold.choose(Some("smart"), None).remove(0);
+        let prompt = fold.prompt("s-1", "go", &Attachments::default());
+        answer(&mut fold, &mut items, &pick, options("smart", "low"));
+        answer(&mut fold, &mut items, &prompt, json!({ "stopReason": "end_turn" }));
+        assert_eq!((fold.on_record.model.as_deref(), fold.on_record.effort.as_deref()), (Some("smart"), None));
     }
 
     #[test]
