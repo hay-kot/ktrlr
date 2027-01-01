@@ -18,6 +18,7 @@
 
 - The `headers` of a remote MCP server now reach Codex. Before, Codex ignored them unless the value came from a variable.
 - pi now gets a remote MCP server that has `${NAME}` in a header. Before, ktrlr left the server out for pi.
+- A workspace with `${NAME}` in an MCP server now opens when a driver of your own writes the same MCP file as Claude Code or Codex and does not set `env_refs`. Before, it stopped with `different agent drivers generate incompatible MCP config`.
 
 ## [0.1.376] - 2027-01-01
 
