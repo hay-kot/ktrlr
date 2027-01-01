@@ -2128,21 +2128,28 @@ fn read_remote_with(path: &str, mut run: impl FnMut(&str, &[String]) -> Result<(
     Ok(Some(String::from_utf8_lossy(&out).into_owned()))
 }
 
+/// Runs the blocking part of a mod's async function on a thread of its own. A host function whose promise waits for one
+/// answer starts its work here. `spawn` and `watchFolder` keep their threads: what they wait for comes later, so a window
+/// test that uses one can still be woken by another thread.
+///
+/// Tests run it at once instead: GPUI's test scheduler fails a test that another thread wakes, so the answer has to be
+/// there before the promise is first polled.
+pub(crate) fn off_window_thread(work: impl FnOnce() + Send + 'static) {
+    #[cfg(not(test))]
+    std::thread::spawn(work);
+    #[cfg(test)]
+    work();
+}
+
 fn exec_future(command: String, args: Vec<String>, on: Option<String>, opts: ExecOptions) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
-    let run = move || {
+    off_window_thread(move || {
         let r = match on {
             Some(m) => run_remote_with(&m, &command, &args, opts).map(|(c, o, e)| (c, String::from_utf8_lossy(&o).into_owned(), String::from_utf8_lossy(&e).into_owned())),
             None => run_with(&command, &args, opts),
         };
         let _ = tx.send_blocking(r);
-    };
-    #[cfg(not(test))]
-    std::thread::spawn(run);
-    // GPUI tests cannot be woken from a foreign thread. Queue the real result
-    // before polling the receiver, without changing production dispatch.
-    #[cfg(test)]
-    run();
+    });
     async move {
         let (code, stdout, stderr) = rx.recv().await.map_err(|_| HostError::new("the command was lost"))?.map_err(HostError::new)?;
         Ok(HostObject::new().field("code", code as f64).field("stdout", stdout).field("stderr", stderr).into())
@@ -2152,13 +2159,9 @@ fn exec_future(command: String, args: Vec<String>, on: Option<String>, opts: Exe
 /// One daemon op for a mod: `{ ok: true, result }`, or `{ ok: false, error: { kind, message, hint, reason, detail } }`. It never rejects, so a mod reads the daemon's own error kinds. `reason` is core's own word for a machine failure (`host_key`, `login_needed`, ...) when the daemon names one. `detail` is the error's structured facts as the daemon sent them, such as the `conflicts` of a refused `branch.sync`.
 fn daemon_call_future(method: String, input: Value) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
-    let run = move || {
+    off_window_thread(move || {
         let _ = tx.send_blocking(crate::daemon::call(&method, input));
-    };
-    #[cfg(not(test))]
-    std::thread::spawn(run);
-    #[cfg(test)]
-    run();
+    });
     async move {
         let answer = rx.recv().await.map_err(|_| HostError::new("the daemon call was lost"))?;
         Ok(to_host(&match answer {
@@ -2249,7 +2252,7 @@ fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
         // Off the window thread: ~170 releases parse and their media is looked up on disk.
         .async_function("releaseNotes", |_| {
             let (tx, rx) = async_channel::bounded(1);
-            std::thread::spawn(move || {
+            off_window_thread(move || {
                 let _ = tx.send_blocking(crate::update_notes::feed());
             });
             Ok(async move {
@@ -2262,7 +2265,7 @@ fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
             // The table is loaded on the window thread; workers have only defaults.
             let list = crate::programs::catalog();
             let (tx, rx) = async_channel::bounded(1);
-            std::thread::spawn(move || {
+            off_window_thread(move || {
                 let _ = tx.send_blocking(known_agents(on, list));
             });
             Ok(async move {
@@ -2278,7 +2281,7 @@ fn module(inst: Instance, copy: u64, dir: &Path) -> HostModule {
                 let path = picked.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next());
                 let Some(path) = path else { return Ok(HostValue::Null) };
                 let (tx, rx) = async_channel::bounded(1);
-                std::thread::spawn(move || {
+                off_window_thread(move || {
                     let _ = tx.send_blocking(crate::wsl::linux_path_if_active(&path));
                 });
                 let path = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;

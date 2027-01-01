@@ -74,22 +74,32 @@ pub(crate) fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(
 
 /// Reads off the UI thread: the text, or null when absent.
 pub fn read_with(on: Option<String>, path: String, read: impl FnOnce(Option<&str>, &str) -> ReadResult + Send + 'static) -> async_channel::Receiver<ReadResult> {
+    let (rx, work) = join_read(on, path, read);
+    if let Some(work) = work {
+        crate::mods::off_window_thread(work);
+    }
+    rx
+}
+
+/// Waits for the read of this file that is already under way, or returns the work that does it.
+fn join_read(on: Option<String>, path: String, read: impl FnOnce(Option<&str>, &str) -> ReadResult + Send + 'static) -> (async_channel::Receiver<ReadResult>, Option<impl FnOnce() + Send + 'static>) {
     let (tx, rx) = async_channel::bounded(1);
     let key = (on, path);
     match READS.lock().unwrap().entry(key.clone()) {
-        Entry::Occupied(mut entry) => entry.get_mut().push(tx),
-        Entry::Vacant(entry) => {
-            entry.insert(vec![tx]);
-            std::thread::spawn(move || {
-                let result = read(key.0.as_deref(), &key.1);
-                let waiting = READS.lock().unwrap().remove(&key).unwrap_or_default();
-                for tx in waiting {
-                    let _ = tx.try_send(result.clone());
-                }
-            });
+        Entry::Occupied(mut entry) => {
+            entry.get_mut().push(tx);
+            return (rx, None);
         }
-    }
-    rx
+        Entry::Vacant(entry) => entry.insert(vec![tx]),
+    };
+    let work = move || {
+        let result = read(key.0.as_deref(), &key.1);
+        let waiting = READS.lock().unwrap().remove(&key).unwrap_or_default();
+        for tx in waiting {
+            let _ = tx.try_send(result.clone());
+        }
+    };
+    (rx, Some(work))
 }
 
 fn write_in_namespace(path: &Path, text: &str, expected: Option<&str>, distro: Option<&str>) -> Result<(), String> {
@@ -106,7 +116,7 @@ fn write_in_namespace(path: &Path, text: &str, expected: Option<&str>, distro: O
 
 pub fn write_text(path: String, text: String, expected: Option<String>) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
-    std::thread::spawn(move || {
+    crate::mods::off_window_thread(move || {
         // Guest writes must retain POSIX permissions; do not save through UNC.
         let _ = tx.send_blocking(write_in_namespace(Path::new(&path), &text, expected.as_deref(), crate::wsl::active()));
     });
@@ -175,16 +185,26 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_read_answers_everyone_who_waited_and_the_next_read_starts_again() {
+        let path = "failed-preview-test".to_string();
+        let (first, work) = join_read(None, path.clone(), |_, _| Err("no access".into()));
+        let (second, duplicate) = join_read(None, path.clone(), |_, _| Ok(None));
+        assert!(duplicate.is_none(), "the second read waits for the first");
+        work.expect("the first read does the work")();
+        assert_eq!(first.try_recv().unwrap(), Err("no access".into()));
+        assert_eq!(second.try_recv().unwrap(), Err("no access".into()));
+        let again = read_with(None, path, |_, _| Ok(Some("back".into())));
+        assert_eq!(again.try_recv().unwrap().unwrap().as_deref(), Some("back"));
+    }
+
+    #[test]
     fn same_file_reads_share_outstanding_work_only_on_the_same_machine() {
-        let (release, blocked) = std::sync::mpsc::channel();
         let path = "duplicate-preview-test".to_string();
-        let first = read_with(None, path.clone(), move |_, _| {
-            blocked.recv().unwrap();
-            Ok(Some("first".into()))
-        });
-        let second = read_with(None, path.clone(), |_, _| Ok(Some("duplicate".into())));
+        let (first, work) = join_read(None, path.clone(), |_, _| Ok(Some("first".into())));
+        let (second, duplicate) = join_read(None, path.clone(), |_, _| Ok(Some("duplicate".into())));
+        assert!(duplicate.is_none(), "the second read waits for the first");
         let remote = read_with(Some("remote".into()), path.clone(), |_, _| Ok(Some("remote".into())));
-        release.send(()).unwrap();
+        work.expect("the first read does the work")();
         assert_eq!(first.recv_blocking().unwrap().unwrap().as_deref(), Some("first"));
         assert_eq!(second.recv_blocking().unwrap().unwrap().as_deref(), Some("first"));
         assert_eq!(remote.recv_blocking().unwrap().unwrap().as_deref(), Some("remote"));

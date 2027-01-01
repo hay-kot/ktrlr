@@ -18516,6 +18516,40 @@ mod tests {
     }
 
     #[test]
+    fn a_mods_file_calls_answer_before_the_test_goes_on() {
+        in_own_process("mod_calls_answer_in_order");
+    }
+
+    /// t-uqmryepr: a mod's file read ended on a thread of its own. When that thread woke the mod's promise while a
+    /// window test ran, GPUI's scheduler failed the test.
+    #[gpui::test]
+    fn mod_calls_answer_in_order(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("mod_calls_answer_in_order") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"block", "content":{"mod": "probe"} });
+        let probe = r#"import { View, div } from "gpui-kit";
+            import { appHome, knownAgents, readTextFile, releaseNotes, setShared, writeTextFile } from "ktrlr";
+            export default class Probe extends View {
+                init(_, cx) {
+                    cx.spawn(async () => {
+                        const file = `${appHome()}/probe.txt`;
+                        await writeTextFile(file, "written", null);
+                        const text = await readTextFile(file);
+                        const notes = Array.isArray(await releaseNotes());
+                        await knownAgents().catch(() => null);
+                        setShared("probe", { text, notes });
+                    });
+                }
+                render() { return div(); }
+            }"#;
+        let (_view, cx) = open_window(cx, "probe", probe, layout);
+        cx.run_until_parked();
+        assert_eq!(crate::mods::shared("probe"), Some(json!({ "text": "written", "notes": true })));
+    }
+
+    #[test]
     fn a_closed_tab_reopens_in_its_place() {
         in_own_process("reopen_closed_tab");
     }
