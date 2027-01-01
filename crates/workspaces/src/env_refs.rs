@@ -1,11 +1,15 @@
-//! `${NAME}` references in an MCP server definition, and how each agent's config file carries them.
+//! `${NAME}` references and header commands in an MCP server definition, and how each agent's config file carries them.
 //!
 //! A plugin's server takes tokens and per-machine paths as references to the chat's env (`${GRAFANA_TOKEN}`,
 //! `${KTRLR_WORKSPACE_PATH}`), never as values, because the generated files sit in a folder other machines may share. Claude expands them itself. Codex and pi do not, so a stdio server that uses one starts through `sh -c`, where the shell
 //! expands them from the env the agent hands its servers; Codex also needs those names in `env_vars`, or it hands over only a
 //! fixed few. In a remote server's headers pi expands them too. A reference that an agent's file cannot carry leaves the server out of that file, with a problem.
+//!
+//! Claude and codex each have a key for `headers_helper` and get the command as it is. Pi runs one command per header, so its
+//! file names `ktrl mcp-header`, which runs the helper and prints `Authorization`.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -18,6 +22,8 @@ use crate::driver::EnvRefs;
 pub(crate) struct Agent<'a> {
     pub name: &'a str,
     pub refs: EnvRefs,
+    /// This machine's `ktrl`, which pi's file names for a `headers_helper`.
+    pub ktrl: Option<&'a Path>,
 }
 
 static REFERENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}").expect("the reference pattern compiles"));
@@ -101,7 +107,31 @@ fn express_remote(agent: Agent, server: &Server) -> Result<Server, String> {
         }
         return Err(format!("{} cannot expand ${{{name}}} in a header", agent.name));
     }
+    if !server.headers_helper.is_empty() {
+        match agent.refs {
+            EnvRefs::Native | EnvRefs::Codex => {}
+            EnvRefs::Pi => {
+                out.headers.insert("Authorization".into(), pi_header_command(agent, &server.headers_helper)?);
+                out.headers_helper.clear();
+            }
+            EnvRefs::Shell => return Err(format!("{} cannot run a headers_helper", agent.name)),
+        }
+    }
     Ok(out)
+}
+
+fn pi_header_command(agent: Agent, helper: &str) -> Result<String, String> {
+    // The command is quoted for a POSIX shell.
+    if cfg!(windows) {
+        return Err(format!("{} on Windows cannot run a headers_helper", agent.name));
+    }
+    let ktrl = agent.ktrl.ok_or_else(|| format!("{} runs a headers_helper through ktrl, and ktrl's path is not known", agent.name))?;
+    Ok(format!("!{} mcp-header Authorization {}", quoted(&ktrl.to_string_lossy()), quoted(helper)))
+}
+
+/// `text` as one shell word that the shell expands nothing in.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// `text` as one shell word: literal parts single-quoted, references left for the shell to expand.
@@ -113,9 +143,7 @@ fn shell_word(text: &str) -> String {
     let mut rest = 0;
     let literal = |out: &mut String, part: &str| {
         if !part.is_empty() {
-            out.push('\'');
-            out.push_str(&part.replace('\'', r"'\''"));
-            out.push('\'');
+            out.push_str(&quoted(part));
         }
     };
     for found in REFERENCE.find_iter(text) {
@@ -133,10 +161,10 @@ fn shell_word(text: &str) -> String {
 mod tests {
     use super::*;
 
-    const CLAUDE: Agent = Agent { name: "claude", refs: EnvRefs::Native };
-    const CODEX: Agent = Agent { name: "codex", refs: EnvRefs::Codex };
-    const PI: Agent = Agent { name: "pi", refs: EnvRefs::Pi };
-    const OTHER: Agent = Agent { name: "other", refs: EnvRefs::Shell };
+    const CLAUDE: Agent = Agent { name: "claude", refs: EnvRefs::Native, ktrl: None };
+    const CODEX: Agent = Agent { name: "codex", refs: EnvRefs::Codex, ktrl: None };
+    const PI: Agent = Agent { name: "pi", refs: EnvRefs::Pi, ktrl: None };
+    const OTHER: Agent = Agent { name: "other", refs: EnvRefs::Shell, ktrl: None };
 
     fn stdio(command: &str, args: &[&str], env: &[(&str, &str)]) -> Server {
         Server { env: env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), ..Server::stdio(command, args) }
@@ -197,5 +225,36 @@ mod tests {
         let url = Server { transport: Transport::Sse, url: "https://${HOST}/mcp".into(), ..Server::default() };
         assert!(express(CODEX, &url).unwrap_err().contains("url"));
         assert!(express(PI, &url).unwrap_err().contains("url"));
+    }
+
+    const HELPER: &str = r#"t=$(read-token 'my vault') && printf '{"Authorization":"Bearer %s"}' "${t}""#;
+
+    fn helped() -> Server {
+        let mut server = Server { transport: Transport::Http, url: "https://x/mcp".into(), headers_helper: HELPER.into(), ..Server::default() };
+        server.headers.insert("X-Org".into(), "acme".into());
+        server
+    }
+
+    #[test]
+    fn claude_and_codex_get_the_helper_as_it_is() {
+        assert_eq!(express(CLAUDE, &helped()).unwrap(), helped());
+        assert_eq!(express(CODEX, &helped()).unwrap(), helped());
+        assert!(express(OTHER, &helped()).unwrap_err().contains("other cannot run a headers_helper"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pi_gets_a_command_for_authorization_that_hands_ktrl_the_helper_whole() {
+        assert!(express(PI, &helped()).unwrap_err().contains("ktrl's path is not known"));
+        let dir = tempfile::tempdir().unwrap();
+        // Stands in for ktrl: it prints its arguments, one per line.
+        let ktrl = dir.path().join("it's ktrl");
+        std::fs::write(&ktrl, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        let out = express(Agent { ktrl: Some(&ktrl), ..PI }, &helped()).unwrap();
+        assert!(out.headers_helper.is_empty(), "pi has no key for it");
+        assert_eq!(out.headers["X-Org"], "acme");
+        let command = out.headers["Authorization"].strip_prefix('!').unwrap();
+        let ran = std::process::Command::new("sh").arg("-c").arg(command.replacen('\'', "sh '", 1)).output().unwrap();
+        assert_eq!(String::from_utf8(ran.stdout).unwrap(), format!("mcp-header\nAuthorization\n{HELPER}\n"));
     }
 }

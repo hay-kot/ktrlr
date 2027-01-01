@@ -59,6 +59,8 @@ pub struct Server {
     pub env: BTreeMap<String, String>,
     pub url: String,
     pub headers: BTreeMap<String, String>,
+    /// A shell command that prints a JSON object of more headers. The agent runs it, ktrlr never does.
+    pub headers_helper: String,
     /// Codex only: variables of the agent's own env it passes on to a stdio server, which otherwise gets a fixed few.
     pub env_vars: Vec<String>,
     /// Codex only: headers whose whole value comes from a variable of the agent's env, by header name.
@@ -185,6 +187,7 @@ pub(crate) fn server_from_library(server: &McpServer) -> Server {
         env: server.env.clone(),
         url: server.url.clone(),
         headers: server.headers.clone(),
+        headers_helper: server.headers_helper.clone(),
         ..Server::default()
     }
 }

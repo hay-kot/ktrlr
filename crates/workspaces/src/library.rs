@@ -31,7 +31,7 @@ pub struct McpLibrary {
 /// One user-declared server. `type` defaults to `stdio` when empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(description = "One MCP server. A stdio server needs command and takes no url or headers. An http or sse server needs url and takes no command, args or env.")]
+#[schemars(description = "One MCP server. A stdio server needs command and takes no url, headers or headers_helper. An http or sse server needs url and takes no command, args or env.")]
 pub struct McpServer {
     /// The name to show.
     #[serde(default, deserialize_with = "null_default")]
@@ -61,6 +61,10 @@ pub struct McpServer {
     #[serde(default, deserialize_with = "null_default")]
     #[schemars(with = "Option<BTreeMap<String, String>>")]
     pub headers: BTreeMap<String, String>,
+    /// A shell command that prints a JSON object of request headers, for a secret that is read at each connection and never written to a file. http and sse only. Authorization cannot also be in headers. pi takes only Authorization from it.
+    #[serde(default, deserialize_with = "null_default")]
+    #[schemars(with = "Option<String>")]
+    pub headers_helper: String,
 }
 
 impl McpLibrary {
@@ -78,8 +82,9 @@ impl McpLibrary {
 
 impl McpServer {
     /// Checks the field set against what the server's transport can express:
-    /// stdio requires `command` and rejects `url` and `headers`, http and sse
-    /// require `url` and reject `command`, `args` and `env`.
+    /// stdio requires `command` and rejects `url`, `headers` and
+    /// `headers_helper`, http and sse require `url` and reject `command`,
+    /// `args` and `env`.
     pub fn validate(&self) -> Result<(), String> {
         let transport = if self.r#type.is_empty() { Transport::Stdio } else { Transport::parse(&self.r#type).ok_or_else(|| format!("invalid type {}", go_quote(&self.r#type)))? };
         match transport {
@@ -90,6 +95,9 @@ impl McpServer {
                 if !self.url.is_empty() || !self.headers.is_empty() {
                     return Err("stdio does not accept url or headers".into());
                 }
+                if !self.headers_helper.is_empty() {
+                    return Err("stdio does not accept headers_helper".into());
+                }
             }
             Transport::Http | Transport::Sse => {
                 if self.url.is_empty() {
@@ -97,6 +105,10 @@ impl McpServer {
                 }
                 if !self.command.is_empty() || !self.args.is_empty() || !self.env.is_empty() {
                     return Err(format!("{transport} does not accept command, args or env"));
+                }
+                // With both, codex sends the static one and claude the helper's.
+                if !self.headers_helper.is_empty() && self.headers.keys().any(|name| name.eq_ignore_ascii_case("authorization")) {
+                    return Err("Authorization is in headers and headers_helper is set too: keep one of them".into());
                 }
             }
         }
@@ -202,6 +214,29 @@ mod tests {
         assert!(remote(|s| s.command = "npx".into()).validate().is_err());
         assert!(remote(|s| s.args = vec!["x".into()]).validate().is_err());
         assert!(remote(|s| s.env = map(&[("a", "b")])).validate().is_err());
+    }
+
+    #[test]
+    fn a_headers_helper_is_for_remote_servers_and_excludes_a_static_authorization() {
+        let remote = |kind: &str, header: &str| {
+            server(|s| {
+                s.r#type = kind.into();
+                s.url = "http://example.com".into();
+                s.headers = map(&[(header, "x")]);
+                s.headers_helper = "print-headers".into();
+            })
+        };
+        for kind in ["http", "sse"] {
+            assert_eq!(remote(kind, "X-Org").validate(), Ok(()));
+            for name in ["Authorization", "authorization", "AUTHORIZATION"] {
+                assert!(remote(kind, name).validate().unwrap_err().contains("keep one of them"), "{kind} {name}");
+            }
+        }
+        let stdio = server(|s| {
+            s.command = "npx".into();
+            s.headers_helper = "print-headers".into();
+        });
+        assert_eq!(stdio.validate().unwrap_err(), "stdio does not accept headers_helper");
     }
 
     #[test]

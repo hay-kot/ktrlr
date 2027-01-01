@@ -42,10 +42,13 @@ pub(crate) fn wirings<'a>(drivers: impl IntoIterator<Item = &'a Driver>) -> Vec<
             };
             // Only a shipped layout can reconcile its whole directory. A user driver can name an authored directory.
             let owns_dir = driver.mcp.owns_dir && driver::built_in(&driver.name).is_some_and(|original| original.mcp.file == driver.mcp.file && original.mcp.owns_dir);
-            // A person's copy of pi's driver may predate `env_refs: pi`. Two drivers of one file must write the same bytes, or no
-            // workspace opens.
-            let pi_file = driver::built_in("pi").is_some_and(|pi| pi.mcp.file == driver.mcp.file && pi.mcp.format == driver.mcp.format);
-            let env_refs = if driver.mcp.env_refs == EnvRefs::Shell && pi_file { EnvRefs::Pi } else { driver.mcp.env_refs };
+            // A person's copy of a shipped driver may name no env_refs. Two drivers of one file must write the same bytes, or the
+            // workspace does not open, so the copy gets those of the shipped one.
+            let shipped = driver::built_ins().iter().find(|shipped| shipped.mcp.file == driver.mcp.file && shipped.mcp.format == driver.mcp.format);
+            let env_refs = match (driver.mcp.env_refs, shipped) {
+                (EnvRefs::Shell, Some(shipped)) => shipped.mcp.env_refs,
+                (own, _) => own,
+            };
             Some(Wiring { agent: &driver.name, env_refs, file: &driver.mcp.file, render, owns_dir })
         })
         .collect()
@@ -85,6 +88,8 @@ struct McpJsonServer<'a> {
     url: &'a str,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     headers: &'a BTreeMap<String, String>,
+    #[serde(rename = "headersHelper", skip_serializing_if = "is_empty_str")]
+    headers_helper: &'a str,
 }
 
 #[derive(Serialize)]
@@ -104,9 +109,9 @@ pub(crate) fn render_mcp_json(servers: &BTreeMap<String, Server>) -> Result<Vec<
     for (id, server) in servers {
         let remote = matches!(server.transport, Transport::Http | Transport::Sse);
         let entry = if remote {
-            McpJsonServer { kind: server.transport.as_str(), command: "", args: &[], env: &NO_VALUES, url: &server.url, headers: &server.headers }
+            McpJsonServer { kind: server.transport.as_str(), command: "", args: &[], env: &NO_VALUES, url: &server.url, headers: &server.headers, headers_helper: &server.headers_helper }
         } else {
-            McpJsonServer { kind: "", command: &server.command, args: &server.args, env: &server.env, url: &server.url, headers: &server.headers }
+            McpJsonServer { kind: "", command: &server.command, args: &server.args, env: &server.env, url: &server.url, headers: &server.headers, headers_helper: "" }
         };
         out.mcp_servers.insert(id, entry);
     }
@@ -144,6 +149,9 @@ pub(crate) fn render_codex_toml(servers: &BTreeMap<String, Server>) -> Result<Ve
         }
         if !server.headers.is_empty() {
             out.push_str(&format!("http_headers = {}\n", toml_string_map(&server.headers)));
+        }
+        if !server.headers_helper.is_empty() {
+            out.push_str(&format!("http_headers_helper = {}\n", toml_string(&server.headers_helper)));
         }
         if !server.env_http_headers.is_empty() {
             out.push_str(&format!("env_http_headers = {}\n", toml_string_map(&server.env_http_headers)));
@@ -234,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn a_persons_copy_of_pis_driver_writes_what_pis_own_writes() {
+    fn a_persons_copy_of_a_shipped_driver_writes_what_the_shipped_one_writes() {
         let copy = Driver::parse("version: 1\nname: mypi\ncommand: pi\nmcp: { format: claude-json, file: .pi/mcp.json }\n").unwrap();
         let other = Driver::parse("version: 1\nname: other\ncommand: other\nmcp: { format: claude-json, file: .other/mcp.json }\n").unwrap();
         let refs: Vec<EnvRefs> = wirings([&copy, &other]).iter().map(|w| w.env_refs).collect();

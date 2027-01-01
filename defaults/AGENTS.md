@@ -6329,7 +6329,7 @@ use as a release.
 - **MCP servers of plugins and workspaces.** A plugin defines servers under `mcps:`
   in its `plugin.yaml`, and a workspace defines its own under `mcp_servers:` in its
   `agent-workspace.yaml`, in the shape of `mcps.yaml` entries (`command`, `args`,
-  `env`, or `type: http|sse` with `url` and `headers`, plus `title`). A workspace's
+  `env`, or `type: http|sse` with `url`, `headers` and `headers_helper`, plus `title`). A workspace's
   `mcps:` names what it loads: a bare name is its own `mcp_servers` entry, then its
   plugin's, then the shipped catalogue (`ktrl`, `playwright`, `chrome-devtools`);
   `<plugin>:<server>` loads another plugin's (`homelab:grafana`). Each agent file
@@ -6340,7 +6340,19 @@ use as a release.
   them; Codex's `.codex/config.toml` and pi's `.pi/mcp.json` start such a server
   through `sh -c` so the shell expands them (Codex also gets `env_vars`, and a header
   that is all `${NAME}` or `Bearer ${NAME}` goes to `env_http_headers` or
-  `bearer_token_env_var`). A server an agent's file cannot carry is left out of that
+  `bearer_token_env_var`; pi expands a header itself).
+  For a secret that must not sit in the chat's env, a remote server takes
+  `headers_helper`: one shell command that prints a JSON object of headers, such as
+  `headers_helper: op read op://Private/acme/mcp-headers`. ktrlr writes the command into
+  the files, never its output: Claude's `headersHelper`, Codex's
+  `http_headers_helper`, and for pi `ktrl mcp-header`, which runs it and hands over
+  `Authorization`. The agent runs it each time it connects and gives it about 10
+  seconds. In pi it may print no header but `Authorization`, and pi on Windows leaves
+  the server out. Codex runs it with little more than `PATH` and `HOME`, so put what it
+  needs in the command. `Authorization` in `headers` beside it is refused; any other
+  header it prints wins over `headers`. To see why it fails, run it in a shell on the
+  machine that runs the chat, but not from an agent: its output is the secret. A server
+  an agent's file cannot carry is left out of that
   file with a problem. A bad definition is a problem on its plugin (piece
   `mcp:<server>`) and on the workspaces that load it, never on other plugins'
   workspaces; a server of a plugin that is off or missing on that machine is a

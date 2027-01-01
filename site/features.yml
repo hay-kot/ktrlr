@@ -153,6 +153,7 @@ features:
   - { id: plugins, area: Plugins, title: Install, update and configure plugins, page: guides/plugins.md, status: page, media: shot, since: 0.1.162 }
   - { id: plugin-git-url, area: Plugins, title: Install a plugin from a pasted git URL at a ref, page: guides/plugins.md#install-a-plugin, status: page, media: none, since: 0.1.271 }
   - { id: write-plugin, area: Plugins, title: Write a plugin, page: guides/write-a-plugin.md, status: page, media: none, since: 0.1.163 }
+  - { id: mcp-headers-helper, area: Plugins, title: Read a remote MCP server's headers from a command (headers_helper), page: guides/write-a-plugin.md#read-a-remote-servers-secret-from-a-command, status: page, media: none, since: 0.1.377 }
   - { id: settings, area: Settings, title: Settings pages, page: guides/settings.md, status: page, media: shot, since: 0.1.139 }
   - { id: keys, area: Settings, title: Keys and the command palette, page: guides/keys.md, status: page, media: shot, since: 0.1.0 }
   - { id: page-tab-pins, area: Sessions, title: Pin page tabs to the left of the page bar, page: guides/layouts.md#pages-and-layouts, status: page, media: none, since: 0.1.337 }

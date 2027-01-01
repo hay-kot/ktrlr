@@ -292,7 +292,7 @@ impl Store {
         if status.installed {
             prepare_run_folder(&status.path, &status.run_path)?;
         }
-        let mut outcome = crate::generate::generate_for(&GenerateInput { dir: &status.run_path, workspace, servers: &servers.servers, skills: &skills.skills }, drivers)?;
+        let mut outcome = crate::generate::generate_for(&GenerateInput { dir: &status.run_path, workspace, servers: &servers.servers, skills: &skills.skills, ktrl: self.ktrl.as_deref() }, drivers)?;
         outcome.missing_packages = skills.missing;
         outcome.missing_mcps = servers.missing;
         outcome.problems.splice(0..0, servers.problems.into_iter().chain(skills.problems));
@@ -970,6 +970,51 @@ mod tests {
         assert_eq!(broken.missing_mcps, ["oops"]);
         assert!(broken.problems.iter().any(|p| p.contains("MCP server \"oops\" of plugin bad: http requires url")), "{:?}", broken.problems);
         assert_eq!(store.plugin_server_problems(), [("bad".to_owned(), "mcp:oops".to_owned(), "plugin.yaml: MCP server \"oops\": http requires url".to_owned())]);
+    }
+
+    /// The helper reads the secret from a file, so a generated file that holds the secret would mean ktrlr ran it.
+    #[cfg(unix)]
+    #[test]
+    fn a_headers_helper_reaches_each_agents_file_as_a_command_and_never_as_its_output() {
+        let plugins = tempfile::tempdir().unwrap();
+        let notes = plugins.path().join("notes");
+        let secret = plugins.path().join("headers.json");
+        write(&secret, r#"{"Authorization":"Bearer s3cr3t"}"#);
+        let helper = format!("cat '{}'", secret.display());
+        write(
+            &notes.join("workspaces/daily").join(MANIFEST_FILE),
+            &format!(
+                "version: 7\nname: Daily\nmcps: [own, shared, both]\nmcp_servers:\n  own:\n    type: http\n    url: https://x/mcp\n    headers: {{ X-Org: acme }}\n    headers_helper: {helper}\n  both:\n    type: http\n    url: https://x/mcp\n    headers: {{ authorization: static }}\n    headers_helper: {helper}\n"
+            ),
+        );
+        let folders = [plugin_folder("notes", &notes, &format!("shared: {{ type: http, url: https://y/mcp, headers_helper: \"{helper}\" }}"))];
+        let store = Store::new().with_plugins(&folders);
+
+        let outcome = store.with_ktrl(Some(PathBuf::from("/opt/k trl"))).open("notes:daily", &[]).unwrap();
+        assert_eq!(outcome.missing_mcps, ["both"]);
+        assert!(outcome.problems.len() == 1 && outcome.problems[0].contains("keep one of them"), "{:?}", outcome.problems);
+
+        let read = |file: &str| fs::read_to_string(notes.join("workspaces/daily").join(file)).unwrap();
+        let claude: serde_json::Value = serde_json::from_str(&read(".mcp.json")).unwrap();
+        let pi: serde_json::Value = serde_json::from_str(&read(".pi/mcp.json")).unwrap();
+        let codex = read(".codex/config.toml");
+        let pi_command = format!(r"!'/opt/k trl' mcp-header Authorization 'cat '\''{}'\'''", secret.display());
+        assert_eq!(claude["mcpServers"]["own"], serde_json::json!({ "type": "http", "url": "https://x/mcp", "headers": { "X-Org": "acme" }, "headersHelper": helper }));
+        assert_eq!(claude["mcpServers"]["shared"], serde_json::json!({ "type": "http", "url": "https://y/mcp", "headersHelper": helper }));
+        assert_eq!(pi["mcpServers"]["own"], serde_json::json!({ "type": "http", "url": "https://x/mcp", "headers": { "X-Org": "acme", "Authorization": pi_command } }));
+        assert_eq!(pi["mcpServers"]["shared"]["headers"], serde_json::json!({ "Authorization": pi_command }));
+        assert_eq!(
+            codex,
+            format!(
+                "[mcp_servers.own]\nurl = \"https://x/mcp\"\nhttp_headers = {{ X-Org = \"acme\" }}\nhttp_headers_helper = \"{helper}\"\n\n[mcp_servers.shared]\nurl = \"https://y/mcp\"\nhttp_headers_helper = \"{helper}\"\n"
+            )
+        );
+        for file in [".mcp.json", ".pi/mcp.json", ".codex/config.toml"] {
+            assert!(!read(file).contains("s3cr3t"), "{file}");
+        }
+
+        let unhelped = Store::new().with_plugins(&folders).open("notes:daily", &[]).unwrap();
+        assert!(unhelped.problems.iter().any(|p| p.contains("left out of .pi/mcp.json") && p.contains("ktrl's path is not known")), "{:?}", unhelped.problems);
     }
 
     #[test]

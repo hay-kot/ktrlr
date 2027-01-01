@@ -32,6 +32,9 @@ pub struct GenerateInput<'a> {
     /// rendered. Packages are not a concept here: the generator installs the
     /// skills it is handed and never asks where they came from.
     pub skills: &'a [RenderedSkill],
+    /// This machine's `ktrl`, which pi's file names for a server with a
+    /// `headers_helper`. Without it pi's file leaves such a server out.
+    pub ktrl: Option<&'a Path>,
 }
 
 /// What an open reports back to the caller.
@@ -66,7 +69,7 @@ pub(crate) fn generate_for(input: &GenerateInput, drivers: &[&crate::driver::Dri
         outcome.problems.push(problem);
     }
 
-    outcome.problems.extend(generate_mcp_files(input.dir, input.servers, drivers)?);
+    outcome.problems.extend(generate_mcp_files(input.dir, input.servers, input.ktrl, drivers)?);
 
     let skill_files = skill_tree(input.skills)?;
     for skills in skill_dirs(drivers.iter().copied()) {
@@ -84,13 +87,13 @@ pub(crate) fn generate_for(input: &GenerateInput, drivers: &[&crate::driver::Dri
 /// whichever file its CLI reads, so generating all of them is what lets an
 /// agent this build has never heard of still receive the declared servers.
 /// Answers the servers an agent's file had to leave out, and why.
-fn generate_mcp_files(dir: &Path, servers: &BTreeMap<String, Server>, drivers: &[&crate::driver::Driver]) -> Result<Vec<String>, Error> {
+fn generate_mcp_files(dir: &Path, servers: &BTreeMap<String, Server>, ktrl: Option<&Path>, drivers: &[&crate::driver::Driver]) -> Result<Vec<String>, Error> {
     let mut problems = Vec::new();
     let mut rendered = BTreeMap::new();
     for wiring in wirings(drivers.iter().copied()) {
         let mut expressed = BTreeMap::new();
         for (id, server) in servers {
-            match express(Agent { name: wiring.agent, refs: wiring.env_refs }, server) {
+            match express(Agent { name: wiring.agent, refs: wiring.env_refs, ktrl }, server) {
                 Ok(server) => {
                     expressed.insert(id.clone(), server);
                 }
@@ -344,7 +347,7 @@ mod tests {
     }
 
     fn run(dir: &Path, ws: &Workspace, servers: &BTreeMap<String, Server>, skills: &[RenderedSkill]) -> Result<Outcome, Error> {
-        generate(&GenerateInput { dir, workspace: ws, servers, skills })
+        generate(&GenerateInput { dir, workspace: ws, servers, skills, ktrl: None })
     }
 
     fn skill(slug: &str, body: &str) -> RenderedSkill {

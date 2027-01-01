@@ -57,7 +57,7 @@
     },
     "McpServer": {
       "additionalProperties": false,
-      "description": "One MCP server. A stdio server needs command and takes no url or headers. An http or sse server needs url and takes no command, args or env.",
+      "description": "One MCP server. A stdio server needs command and takes no url, headers or headers_helper. An http or sse server needs url and takes no command, args or env.",
       "properties": {
         "args": {
           "description": "Arguments for command. Stdio only.",
@@ -93,6 +93,13 @@
           "description": "Request headers. http and sse only.",
           "type": [
             "object",
+            "null"
+          ]
+        },
+        "headers_helper": {
+          "description": "A shell command that prints a JSON object of request headers, for a secret that is read at each connection and never written to a file. http and sse only. Authorization cannot also be in headers. pi takes only Authorization from it.",
+          "type": [
+            "string",
             "null"
           ]
         },

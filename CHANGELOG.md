@@ -8,6 +8,17 @@
 
 - A mode, model or effort you change in OpenCode's own terminal and use in a message there now stays when you go back to the conversation view. Before, ktrlr put back the one from before the terminal. One you pick in the conversation view and have not used in a message yet still wins.
 
+### Plugins
+
+#### Features
+
+- A remote MCP server can get its token from a command, such as `op read`, when an agent connects. Set `headers_helper` on an `http` or `sse` server in `plugin.yaml` or `agent-workspace.yaml` to a command that prints the headers as JSON. The token is in no file ktrlr writes and not in the agent's environment. It works in Claude Code, Codex and pi; pi takes only the `Authorization` header. A machine with an older ktrlr does not load a definition that has this key.
+
+#### Fixes
+
+- The `headers` of a remote MCP server now reach Codex. Before, Codex ignored them unless the value came from a variable.
+- pi now gets a remote MCP server that has `${NAME}` in a header. Before, ktrlr left the server out for pi.
+
 ## [0.1.376] - 2027-01-01
 
 ### Sessions
