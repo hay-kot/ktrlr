@@ -19,7 +19,7 @@ use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
 mod common;
-use common::{Conn, TIMEOUT};
+use common::{Conn, TIMEOUT, first_run};
 use test_support::wait_for as wait_until;
 
 #[derive(Default)]
@@ -17911,12 +17911,6 @@ fn executable(path: &Path, text: &str) -> PathBuf {
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     path.to_owned()
-}
-
-/// Runs a script the test just wrote, before a step with a time limit does. macOS scans each new executable on its first run, one at a
-/// time for the whole Mac, so under load that run alone can outlast the step's limit, and the step runs again only at its next interval.
-fn first_run(script: &mut Command) {
-    assert!(spawn::output(script.stdin(std::process::Stdio::null())).unwrap().status.success(), "{script:?}");
 }
 
 /// Slice 9's done-when: Hayden's feed and printing work as plugins. Feed brings `ktrl-feed` on PATH and the `agent-feed` skill;

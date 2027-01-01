@@ -49,6 +49,12 @@ pub fn socket_tempdir(prefix: &str) -> Home {
     home
 }
 
+/// Runs a script the test just wrote, before a step with a time limit does. macOS scans each new executable on its first run, one at a
+/// time for the whole Mac, so under load that run alone can outlast the step's limit, and the step runs again late or never.
+pub fn first_run(script: &mut std::process::Command) {
+    assert!(spawn::output(script.stdin(std::process::Stdio::null())).unwrap().status.success(), "{script:?}");
+}
+
 /// Binds the daemon's socket and serves it on a thread of its own.
 pub fn serve(daemon: &Daemon, paths: &Paths) -> JoinHandle<anyhow::Result<()>> {
     let listener = Listener::bind(&paths.socket).unwrap();

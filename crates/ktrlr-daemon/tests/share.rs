@@ -22,7 +22,7 @@ use share_mailbox::{MailboxConfig, MailboxServer, RateKey, RateLimit, websocket_
 use test_support::wait_for;
 
 mod common;
-use common::Conn;
+use common::{Conn, first_run};
 
 /// A core in memory: it starts and lists terminals, which is all the sessions here ask of it.
 #[derive(Default)]
@@ -238,10 +238,17 @@ impl Host {
         let asked = |name: &str| paths.data_home.join(name).exists();
         // The login shell the Editor brake asks for codex's home: a stub that logs each run (`probe-calls`) and answers with the test's codex home.
         if asked("probe-shell") {
-            options.codex_probe_shell = Some(executable(
+            let shell = executable(
                 &paths.data_home.join("probe-shell-bin/sh"),
-                &format!("#!/bin/sh\necho run >> '{}'\nexport CODEX_HOME='{}'\nexec /bin/sh -c \"$2\"\n", paths.data_home.join("probe-calls").display(), paths.data_home.join("codex").display()),
-            ));
+                &format!(
+                    "#!/bin/sh\n[ -n \"$FIRST_RUN\" ] && exit 0\necho run >> '{}'\nexport CODEX_HOME='{}'\nexec /bin/sh -c \"$2\"\n",
+                    paths.data_home.join("probe-calls").display(),
+                    paths.data_home.join("codex").display()
+                ),
+            );
+            // The daemon gives the shell 10 s and asks it once per codex process.
+            first_run(std::process::Command::new(&shell).env("FIRST_RUN", "1"));
+            options.codex_probe_shell = Some(shell);
         }
         if asked("compact-at-once") {
             options.conversation_compact_after = 1;
