@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use super::adapter::{self, AgentAdapter, Fold as FoldApi, MAX_OUTPUT, clip, settle};
 use super::attachments::Attachments;
+use super::on_record::{OnRecord, Values};
 use super::store::TranscriptStore;
 use super::{ModelNews, Refused, RefusedPick, Settings, Signal, Slot, Transcript};
 use crate::Inner;
@@ -38,14 +39,16 @@ pub(crate) struct Program {
     pub(crate) acp_args: &'static [&'static str],
     /// The terminal's flag that resumes a conversation by id. None: the terminal starts a new one.
     pub(crate) resume_flag: Option<&'static str>,
+    /// Whether `session/load` is known to answer with the mode, model and effort of the conversation's last message, also one from the terminal.
+    pub(crate) reopens_as_left: bool,
 }
 
 /// The agents that get the conversation view through ACP. claude, codex and pi keep their native adapters: claude's
 /// ACP bridge wraps the Agent SDK, not the CLI under the person's login, and the native ones show more.
 pub(crate) const PROGRAMS: &[Program] = &[
-    Program { name: "gemini", acp_args: &["--acp"], resume_flag: Some("--resume") },
-    Program { name: "copilot", acp_args: &["--acp"], resume_flag: Some("--resume") },
-    Program { name: "opencode", acp_args: &["acp"], resume_flag: Some("--session") },
+    Program { name: "gemini", acp_args: &["--acp"], resume_flag: Some("--resume"), reopens_as_left: false },
+    Program { name: "copilot", acp_args: &["--acp"], resume_flag: Some("--resume"), reopens_as_left: false },
+    Program { name: "opencode", acp_args: &["acp"], resume_flag: Some("--session"), reopens_as_left: true },
 ];
 
 pub(crate) fn named(program: &str) -> Option<&'static Program> {
@@ -223,7 +226,11 @@ enum Pending {
     Initialize,
     New,
     Load,
-    Prompt,
+    /// A prompt, and the settings in effect when it went out, which the agent files with it. A command files none.
+    Prompt {
+        command: bool,
+        values: Values,
+    },
     /// `session/set_mode` to this mode, or the same through the config option that holds the modes.
     Mode(String),
     /// `session/set_config_option` of this option to this value.
@@ -304,6 +311,9 @@ pub(crate) struct Fold {
     current_mode: Option<String>,
     mcp_servers: Value,
     news: ModelNews,
+    /// The settings the agent has on record, as far as known, and what `take_on_record` last told of them.
+    on_record: Values,
+    told_on_record: Option<OnRecord>,
     /// Where to report what `initialize` says the agent can do: the daemon's cache and the command line this process ran.
     known: Option<(super::acp_list::CapabilityCache, String)>,
 }
@@ -335,6 +345,8 @@ impl Fold {
             current_mode: None,
             mcp_servers: json!([]),
             news: ModelNews::default(),
+            on_record: Values::default(),
+            told_on_record: None,
             known: None,
         }
     }
@@ -358,7 +370,67 @@ impl Fold {
             let name = std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
             prompt.push(json!({ "type": "resource_link", "uri": format!("file://{path}"), "name": name }));
         }
-        self.request("session/prompt", json!({ "sessionId": session, "prompt": prompt }), Pending::Prompt)
+        let pending = self.prompts(text, self.next);
+        self.request("session/prompt", json!({ "sessionId": session, "prompt": prompt }), pending)
+    }
+
+    /// The prompt `text` goes out as request `id`. Until its answer the agent may have filed its settings or not.
+    fn prompts(&mut self, text: &str, id: u64) -> Pending {
+        let command = text.trim_start().starts_with('/');
+        // A command of the person's own can name a mode and a model, so after one nothing is known.
+        let values = if command { Values::default() } else { self.in_effect(id) };
+        self.on_record.keep_same(&values);
+        Pending::Prompt { command, values }
+    }
+
+    /// The settings the agent runs request `id` with: those asked for before it, else the ones it has.
+    fn in_effect(&self, id: u64) -> Values {
+        let asked = |option: &Option<String>, is_mode: bool| {
+            let earlier = self.pending.iter().filter(|(at, _)| **at < id);
+            let values = earlier.filter_map(|(at, pending)| match pending {
+                Pending::Mode(value) if is_mode => Some((at, value)),
+                Pending::Option { id, value } if option.as_ref() == Some(id) => Some((at, value)),
+                _ => None,
+            });
+            values.max_by_key(|(at, _)| **at).map(|(_, value)| value.clone())
+        };
+        Values {
+            mode: asked(&self.options.mode, true).or_else(|| self.current_mode.clone()),
+            model: asked(&self.options.model, false).or_else(|| self.options.current_model.clone()),
+            effort: asked(&self.options.effort, false).or_else(|| self.options.current_effort.clone()),
+        }
+    }
+
+    fn current(&self) -> Values {
+        Values { mode: self.current_mode.clone(), model: self.options.current_model.clone(), effort: self.options.current_effort.clone() }
+    }
+
+    /// Each list of settings the agent has or will have on record.
+    fn filed(&mut self) -> impl Iterator<Item = &mut Values> {
+        let prompts = self.pending.values_mut().filter_map(|pending| match pending {
+            Pending::Prompt { values, .. } => Some(values),
+            _ => None,
+        });
+        prompts.chain([&mut self.on_record])
+    }
+
+    /// The agent moved from `before` to what it has now without a request's answer. Whether it filed that is not known.
+    fn moved_from(&mut self, before: &Values) {
+        let now = self.current();
+        for filed in self.filed() {
+            for ((value, was), is) in filed.each_mut().into_iter().zip(before.each()).zip(now.each()) {
+                value.take_if(|value| was != is && is.as_ref() != Some(value));
+            }
+        }
+    }
+
+    /// The agent never had `refused`, so it filed something else with a prompt that went out after that request.
+    fn never_had(&mut self, refused: &Values) {
+        for filed in self.filed() {
+            for (value, refused) in filed.each_mut().into_iter().zip(refused.each()) {
+                value.take_if(|value| refused.as_ref() == Some(value));
+            }
+        }
     }
 
     /// The session is open and its history in: the session's mode, model and effort go to the agent, then the
@@ -373,6 +445,19 @@ impl Fold {
         self.session = Some(session.clone());
         self.read_modes(&result["modes"]);
         self.read_options(&result["configOptions"]);
+        self.on_record = self.current();
+        // In a replay a prompt can come before this answer, which tells the options that its settings are in.
+        let prompts: Vec<(u64, Values)> = self.pending.iter().filter(|(_, p)| matches!(p, Pending::Prompt { command: false, .. })).map(|(id, _)| (*id, self.in_effect(*id))).collect();
+        for (id, in_effect) in prompts {
+            if let Some(Pending::Prompt { values, .. }) = self.pending.get_mut(&id) {
+                *values = in_effect;
+            }
+        }
+        for pending in self.pending.values() {
+            if let Pending::Prompt { values, .. } = pending {
+                self.on_record.keep_same(values);
+            }
+        }
         // The daemon keeps the mode it hears of. The agent's own one would replace the mode it is about to ask for, which a restart
         // before that request then loses.
         let asks = self.mode_to_ask().is_some();
@@ -578,7 +663,8 @@ impl Fold {
                 self.read_options(&result["configOptions"]);
                 (Vec::new(), Signal::None, Vec::new())
             }
-            (Pending::Mode(_), Some(error)) => {
+            (Pending::Mode(mode), Some(error)) => {
+                self.never_had(&Values { mode: Some(mode), ..Values::default() });
                 self.news.mode = self.current_mode.clone();
                 self.news.refused = Some((Refused::Mode, error));
                 (Vec::new(), Signal::None, Vec::new())
@@ -591,6 +677,8 @@ impl Fold {
                 (Vec::new(), Signal::None, Vec::new())
             }
             (Pending::Option { id, value }, Some(error)) => {
+                let asked = Some(value.clone());
+                self.never_had(&if self.options.effort.as_ref() == Some(&id) { Values { effort: asked, ..Values::default() } } else { Values { model: asked, ..Values::default() } });
                 let (refused, current) = if self.options.effort.as_ref() == Some(&id) { (Refused::Effort, &self.options.current_effort) } else { (Refused::Model, &self.options.current_model) };
                 let works = current.clone().filter(|_| self.options.taken.contains(&id));
                 self.news.refused = Some((refused, error));
@@ -603,7 +691,7 @@ impl Fold {
                 self.loading = false;
                 (Vec::new(), Signal::None, vec![self.new_session()])
             }
-            (Pending::Prompt, error) => {
+            (Pending::Prompt { values, .. }, error) => {
                 self.open = None;
                 self.asking.clear();
                 let error = error.or_else(|| match result["stopReason"].as_str() {
@@ -612,6 +700,10 @@ impl Fold {
                     Some("max_turn_requests") => Some(format!("{} reached its limit of model requests for one turn", self.agent)),
                     _ => None,
                 });
+                // One that was cut off may have ended before the agent filed it, and a later one may have filed others.
+                if error.is_none() && result["stopReason"] != "cancelled" && !self.pending.values().any(|p| matches!(p, Pending::Prompt { .. })) {
+                    self.on_record = values;
+                }
                 (Vec::new(), Signal::TurnDone { error }, Vec::new())
             }
         }
@@ -686,22 +778,25 @@ impl Fold {
             Some("user_message_chunk") => self.grow(items, ItemKind::User, update),
             Some("current_mode_update") => {
                 if let Some(mode) = update["currentModeId"].as_str() {
+                    let before = self.current();
                     // Once its session is open, a change is the agent's own and stays.
                     if self.session.is_some() && self.current_mode.as_deref() != Some(mode) {
                         self.wanted.mode = None;
                     }
                     self.mode_is(mode);
+                    self.moved_from(&before);
                 }
                 Vec::new()
             }
             Some("config_option_update") => {
-                let before = (self.options.current_model.clone(), self.options.current_effort.clone(), self.current_mode.clone());
+                let before = self.current();
                 self.read_options(&update["configOptions"]);
                 if self.session.is_some() {
-                    self.wanted.model.take_if(|_| before.0 != self.options.current_model);
-                    self.wanted.effort.take_if(|_| before.1 != self.options.current_effort);
-                    self.wanted.mode.take_if(|_| before.2 != self.current_mode);
+                    self.wanted.model.take_if(|_| before.model != self.options.current_model);
+                    self.wanted.effort.take_if(|_| before.effort != self.options.current_effort);
+                    self.wanted.mode.take_if(|_| before.mode != self.current_mode);
                 }
+                self.moved_from(&before);
                 Vec::new()
             }
             Some("available_commands_update") => {
@@ -1068,6 +1163,16 @@ impl FoldApi for Fold {
         std::mem::take(&mut self.news)
     }
 
+    fn take_on_record(&mut self) -> Option<OnRecord> {
+        let conversation = self.session.clone().filter(|_| named(self.agent).is_some_and(|program| program.reopens_as_left))?;
+        let now = Some(OnRecord { conversation, values: self.on_record.clone() });
+        if now == self.told_on_record {
+            return None;
+        }
+        self.told_on_record.clone_from(&now);
+        now
+    }
+
     /// The model and effort as the agent's config options. One it does not offer is left alone. Before the session is open they wait for it.
     fn choose(&mut self, model: Option<&str>, effort: Option<&str>) -> Vec<Value> {
         let waits = self.session.is_none();
@@ -1142,7 +1247,7 @@ impl FoldApi for Fold {
                 self.wanted = Wanted::default();
                 self.turn += 1;
                 self.open = None;
-                Pending::Prompt
+                self.prompts(params["prompt"][0]["text"].as_str().unwrap_or_default(), record["id"].as_u64().unwrap_or(self.next))
             }
             "session/set_mode" => {
                 self.wanted.mode = None;
@@ -1646,6 +1751,84 @@ mod tests {
                 assert_eq!(refused, Some(if asks == ["plan"] { Refused::Model } else { Refused::Mode }), "{name}: the answer to a replayed request");
             }
         }
+    }
+
+    fn answer(fold: &mut Fold, items: &mut Transcript, sent: &Value, result: Value) {
+        run(fold, items, json!({ "id": sent["id"], "result": result }));
+    }
+
+    fn on_record(fold: &Fold) -> (Option<&str>, Option<&str>) {
+        (fold.on_record.mode.as_deref(), fold.on_record.model.as_deref())
+    }
+
+    #[test]
+    fn a_setting_is_on_record_once_the_agent_answered_a_message_that_went_out_with_it() {
+        let options = |mode: &str| json!({ "configOptions": with_mode(mode, "fast") });
+        let start = || opened_with(json!({ "sessionId": "s-1", "configOptions": with_mode("build", "fast") }), Wanted::default());
+        let (ended, none) = (json!({ "stopReason": "end_turn" }), Attachments::default());
+
+        let (mut fold, mut items, _) = start();
+        assert_eq!(on_record(&fold), (Some("build"), Some("fast")), "what the session opened with");
+        let pick = fold.set_mode("plan").remove(0);
+        let prompt = fold.prompt("s-1", "go", &none);
+        assert_eq!(on_record(&fold), (None, Some("fast")), "the agent may have filed it or not");
+        answer(&mut fold, &mut items, &pick, options("plan"));
+        let in_turn = fold.set_mode("build").remove(0);
+        answer(&mut fold, &mut items, &in_turn, options("build"));
+        answer(&mut fold, &mut items, &prompt, ended.clone());
+        assert_eq!(on_record(&fold), (Some("plan"), Some("fast")), "not the pick from during the turn");
+
+        for (name, result) in [("cut off", json!({ "result": { "stopReason": "cancelled" } })), ("failed", json!({ "error": { "message": "no" } }))] {
+            let (mut fold, mut items, _) = start();
+            let pick = fold.set_mode("plan").remove(0);
+            answer(&mut fold, &mut items, &pick, options("plan"));
+            let prompt = fold.prompt("s-1", "go", &none);
+            let mut record = result;
+            record["id"] = prompt["id"].clone();
+            run(&mut fold, &mut items, record);
+            assert_eq!(on_record(&fold), (None, Some("fast")), "{name}");
+        }
+
+        let (mut fold, mut items, _) = start();
+        let command = fold.prompt("s-1", "/compact", &none);
+        answer(&mut fold, &mut items, &command, ended.clone());
+        assert_eq!(on_record(&fold), (None, None), "a command can change any");
+
+        let (mut fold, mut items, _) = start();
+        let pick = fold.set_mode("plan").remove(0);
+        let prompt = fold.prompt("s-1", "go", &none);
+        run(&mut fold, &mut items, json!({ "id": pick["id"], "error": { "message": "no such mode" } }));
+        answer(&mut fold, &mut items, &prompt, ended.clone());
+        assert_eq!(on_record(&fold), (None, Some("fast")), "the agent refused the mode");
+
+        let (mut fold, mut items, _) = start();
+        let prompt = fold.prompt("s-1", "go", &none);
+        run(&mut fold, &mut items, update(json!({ "sessionUpdate": "config_option_update", "configOptions": with_mode("plan", "fast") })));
+        answer(&mut fold, &mut items, &prompt, ended);
+        assert_eq!(on_record(&fold), (None, Some("fast")), "the agent moved by itself");
+    }
+
+    #[test]
+    fn a_replay_finds_the_settings_on_record_also_for_a_prompt_noted_before_the_opening_answer() {
+        let sent = |id: u64, method: &str, params: Value| json!({ "id": id, "method": method, "params": params });
+        let mut fold = Fold::new("opencode", Some("s-1".into()), "/w");
+        fold.catching_up = true;
+        let mut items = Transcript::default();
+        fold.replay_sent(&sent(2, "session/load", json!({ "sessionId": "s-1" })));
+        fold.replay_sent(&sent(3, "session/set_config_option", json!({ "configId": "agent", "value": "plan" })));
+        fold.replay_sent(&sent(4, "session/prompt", json!({ "prompt": [{ "type": "text", "text": "go" }] })));
+        fold.replay_sent(&sent(5, "session/set_config_option", json!({ "configId": "m", "value": "smart" })));
+        run(&mut fold, &mut items, json!({ "id": 2, "result": { "configOptions": with_mode("build", "fast") } }));
+        assert_eq!(on_record(&fold), (None, Some("fast")));
+        run(&mut fold, &mut items, json!({ "id": 3, "result": { "configOptions": with_mode("plan", "fast") } }));
+        run(&mut fold, &mut items, json!({ "id": 4, "result": { "stopReason": "end_turn" } }));
+        assert_eq!(on_record(&fold), (Some("plan"), Some("fast")), "the model was picked after the prompt");
+        let told = fold.take_on_record().expect("it has not told them yet");
+        assert_eq!((told.conversation.as_str(), told.values.mode.as_deref()), ("s-1", Some("plan")));
+        assert_eq!(fold.take_on_record(), None, "told once");
+        fold.agent = "gemini";
+        fold.told_on_record = None;
+        assert_eq!(fold.take_on_record(), None, "nobody knows what gemini opens with");
     }
 
     /// A fold whose agent tells its config options before it answers `session/new`.

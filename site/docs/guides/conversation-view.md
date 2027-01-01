@@ -61,6 +61,7 @@ Gemini, Copilot and OpenCode run as `gemini --acp`, `copilot --acp` and `opencod
 
 - A tool that asks shows the agent's own allow and reject options.
 - The modes, models, effort levels and `/` commands are the ones the agent lists. OpenCode's modes are its primary agents: **build**, **plan** and the ones you added.
+- A mode, model or effort you change in OpenCode's own terminal carries over to the conversation once you send a message with it there. One you picked in the conversation and have not used in a message yet still wins.
 - An agent that wants a login stops with an error. Log in in its terminal, then send the message again.
 - An agent that refuses to open the conversation, for a login or another reason, ends and shows why. Your message shows as not sent, and your next message starts the agent again.
 - An agent that cannot reload an old conversation starts a new one.

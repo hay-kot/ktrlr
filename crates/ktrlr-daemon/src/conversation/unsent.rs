@@ -25,7 +25,7 @@ fn runs_file(inner: &Inner, key: &ConvKey) -> PathBuf {
     folder(inner, &key.session).join(format!("{}.runs.json", safe_name(key)))
 }
 
-fn safe_name(key: &ConvKey) -> String {
+pub(super) fn safe_name(key: &ConvKey) -> String {
     key.agent.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).collect()
 }
 

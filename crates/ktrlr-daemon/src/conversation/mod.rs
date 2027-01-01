@@ -30,6 +30,7 @@ mod input;
 mod late_answer;
 mod leaving;
 pub(crate) mod mode_switch;
+pub(crate) mod on_record;
 pub(crate) mod pi;
 pub(crate) mod queue;
 pub(crate) mod read;
@@ -2771,6 +2772,7 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, st
     if starting.ended() {
         return Err(crate::agent_launches::ended_meanwhile());
     }
+    let used = on_record::take(inner, key, id.as_deref());
     // The record changes first: the agent terminal's end must not close an agent that moved to the conversation view.
     agent_rows::change(inner, &key.session, &key.agent, |agent_row| {
         agent_row.view = AgentView::Conversation.as_str().to_owned();
@@ -2781,6 +2783,10 @@ fn to_conversation(inner: &Arc<Inner>, slot: Slot, agent: Agent, force: bool, st
             if value.is_some() {
                 field.clone_from(value);
             }
+        }
+        // An empty setting asks for nothing, so the agent's own stays, also when a restart comes before its session opens.
+        for (field, used) in [(&mut agent_row.mode, &used.mode), (&mut agent_row.model, &used.model), (&mut agent_row.effort, &used.effort)] {
+            field.take_if(|value| used.as_ref() == Some(value));
         }
         if id.is_some() {
             agent_row.conversation.clone_from(&id);
@@ -5095,6 +5101,9 @@ fn caught_up(inner: &Arc<Inner>, key: &ConvKey, generation: u64, sent: &host::Se
         let refused = conversation.take_refused(refused);
         conversation.handed_back.extend(refused);
     }
+    if let Some(record) = conversation.driver.as_mut().and_then(|driver| driver.take_on_record()) {
+        on_record::keep(inner, key, &record);
+    }
     conversation.refresh_activity();
     let handed_back = std::mem::take(&mut conversation.handed_back);
     let gone = queue::put_back(inner, &mut state, key, handed_back);
@@ -5244,6 +5253,12 @@ fn apply(inner: &Arc<Inner>, key: &ConvKey, generation: u64, record: &Value, com
         }
     }
     let ready_on_record = driver.ready_on_record();
+    // What a replay reads is older than what the last daemon kept, until its end (`caught_up`).
+    if !conversation.replaying
+        && let Some(record) = driver.take_on_record()
+    {
+        on_record::keep(inner, key, &record);
+    }
     let mut news = driver.take_news();
     let history = news.history;
     let extension_ui = std::mem::take(&mut news.extension_ui);
@@ -5765,6 +5780,7 @@ pub(crate) fn forget(inner: &Inner, session: &str) {
         }
     }
     unsent::forget(inner, session);
+    on_record::forget(inner, session);
     cut_switch::forget_handoffs(inner, session);
     turn_changes::forget(inner, session);
     host::end_session(inner, session);
@@ -5790,6 +5806,7 @@ pub(crate) fn forget_unsent(inner: &Inner, session: &str) {
         publish_changed(&mut state, &key);
     }
     unsent::forget(inner, session);
+    on_record::forget(inner, session);
     cut_switch::forget_handoffs(inner, session);
 }
 

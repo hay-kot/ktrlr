@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Chats
+
+#### Fixes
+
+- A mode, model or effort you change in OpenCode's own terminal and use in a message there now stays when you go back to the conversation view. Before, ktrlr put back the one from before the terminal. One you pick in the conversation view and have not used in a message yet still wins.
+
 ## [0.1.376] - 2027-01-01
 
 ### Sessions

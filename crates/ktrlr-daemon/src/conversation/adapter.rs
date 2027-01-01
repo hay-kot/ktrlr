@@ -10,6 +10,7 @@ use ktrlr_proto::RpcError;
 use serde_json::Value;
 
 use super::attachments::Attachments;
+use super::on_record::OnRecord;
 use super::pi::transcript;
 use super::store::TranscriptStore;
 use super::{Agent, ModelNews, Settings, Signal, Slot, Transcript};
@@ -353,6 +354,12 @@ pub(crate) trait Fold: Send {
 
     /// What the agent said about its models since the last call.
     fn take_news(&mut self) -> ModelNews;
+
+    /// The settings the agent has on record, when they changed since the last call. Only for an agent that opens its conversation with what
+    /// its terminal left there.
+    fn take_on_record(&mut self) -> Option<OnRecord> {
+        None
+    }
 
     /// The records that switch the running agent to `model` and `effort`, for the agents that take them at once.
     fn choose(&mut self, model: Option<&str>, effort: Option<&str>) -> Vec<Value>;
