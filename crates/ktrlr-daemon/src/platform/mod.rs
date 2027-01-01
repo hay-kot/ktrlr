@@ -23,7 +23,7 @@ use windows as os;
 
 /// The daemon's socket and its connections.
 pub use os::{Listener, Stream};
-pub(crate) use os::{READ_POLL, alive, boot_id, create_private_dir, is_own, peer_pid, pid_namespace, started_at, user_id};
+pub(crate) use os::{READ_POLL, alive, boot_id, create_private_dir, is_own, peer_pid, pid_namespace, shell_command, started_at, user_id};
 
 /// Runs the daemon until `daemon.stop`: takes `daemon.lock`, refuses when
 /// another daemon answers on the socket, replaces a stale socket file, binds

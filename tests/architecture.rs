@@ -655,7 +655,6 @@ fn a_raw_notify_watcher_is_listed_with_its_fallback() {
 const POSIX_CALLS: &[(&str, usize, &str)] = &[
     ("crates/ktrlr-daemon/src/conversation/group.rs", 1, "cfg(unix); Windows ends the agent alone (Child::kill)"),
     ("crates/ktrlr-daemon/src/conversation/host.rs", 2, "cfg(unix); agents run hosted only on Unix"),
-    ("crates/ktrlr-daemon/src/inbox.rs", 1, "cfg(not(windows)); Windows runs the line with cmd /C"),
     ("crates/ktrlr-daemon/src/machines/catalog.rs", 1, "cfg(unix) kill_group"),
     ("crates/ktrlr-daemon/src/machines/mod.rs", 2, "Windows returns before it and searches PATH itself"),
     ("crates/ktrlr-shell/src/process.rs", 1, "cfg(unix) process group"),

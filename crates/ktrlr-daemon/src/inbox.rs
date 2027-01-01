@@ -9,7 +9,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
@@ -52,6 +51,7 @@ use crate::contain::contain;
 use crate::errors::store_error;
 use crate::machines::capture_command_group;
 use crate::now_ms;
+use crate::platform::shell_command;
 use crate::plugins::{self, Piece};
 use crate::{Caller, Ctx, Inner, Router, State, lock};
 
@@ -3052,21 +3052,6 @@ fn fetch_exec(exec: &Exec, plugin: &PluginProcess) -> Result<Vec<Value>, String>
         return Err(with_stderr(format!("the output is over {} bytes", ::inbox::exec::MAX_OUTPUT), &answer.stderr));
     }
     ::inbox::exec::parse_output(&String::from_utf8_lossy(&answer.stdout)).map_err(|error| with_stderr(error, &answer.stderr))
-}
-
-#[cfg(not(windows))]
-fn shell_command(line: &str) -> Command {
-    let mut command = Command::new("sh");
-    command.arg("-c").arg(line);
-    command
-}
-
-/// Windows has no `sh`; `cmd /C` is its shell for one command line.
-#[cfg(windows)]
-fn shell_command(line: &str) -> Command {
-    let mut command = Command::new("cmd");
-    command.arg("/C").arg(line);
-    command
 }
 
 /// Writes one poll's snapshot: the items, then the source's memberships replaced by the snapshot. A snapshot that fails halfway

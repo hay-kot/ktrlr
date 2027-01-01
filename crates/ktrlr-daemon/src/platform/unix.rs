@@ -1,5 +1,6 @@
 use std::io;
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 pub use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
@@ -25,6 +26,13 @@ pub(super) fn close_inherited_files() {
 pub(super) fn socket_path_len(socket: &Path) -> usize {
     use std::os::unix::ffi::OsStrExt;
     socket.as_os_str().as_bytes().len()
+}
+
+/// One command line, for the system's shell to run.
+pub(crate) fn shell_command(line: &str) -> Command {
+    let mut command = Command::new("sh");
+    command.arg("-c").arg(line);
+    command
 }
 
 /// Makes the folder, or narrows one that exists, to 0700. A folder another user owns (`KTRLR_SOCKET` in a shared place) keeps

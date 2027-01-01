@@ -1,5 +1,6 @@
 use std::io;
 use std::path::Path;
+use std::process::Command;
 
 pub use uds_windows::{UnixListener as Listener, UnixStream as Stream};
 
@@ -20,6 +21,13 @@ pub(super) fn close_inherited_files() {}
 /// The socket's path goes to the system as UTF-8.
 pub(super) fn socket_path_len(socket: &Path) -> usize {
     socket.to_string_lossy().len()
+}
+
+/// Windows has no `sh`; `cmd /C` is its shell for one command line.
+pub(crate) fn shell_command(line: &str) -> Command {
+    let mut command = Command::new("cmd");
+    command.arg("/C").arg(line);
+    command
 }
 
 /// Windows has no modes; the run folder sits in the user's own profile.

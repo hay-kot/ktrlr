@@ -89,6 +89,7 @@ const MODULES: &[(Role, &[&str])] = &[
             "late_answers",
             "machines/older_agents",
             "machines/session_wait",
+            "mcp_header",
             "repo_changes",
             "repo_checkout",
             "repo_folders",

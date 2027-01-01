@@ -68,6 +68,13 @@ fn root() -> Command {
                 ),
         )
         .subcommand(
+            Command::new("mcp-header")
+                .about("Run a remote MCP server's headers_helper and print one of its headers: ktrlr puts this in pi's .pi/mcp.json")
+                .hide(true)
+                .arg(Arg::new("header").required(true).help("The header to print. The helper may print no other"))
+                .arg(Arg::new("helper").required(true).allow_hyphen_values(true).help("The command line of the helper, which prints a JSON object of headers")),
+        )
+        .subcommand(
             Command::new("ops")
                 .about("Print the op catalog as JSON: every op, its layer and its schemas"),
         )
@@ -257,6 +264,11 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         && core.subcommand_name() == Some("stdio")
     {
         return core_stdio::relay().map(|()| None);
+    }
+    if let Some(("mcp-header", args)) = matches.subcommand() {
+        let arg = |name: &str| args.get_one::<String>(name).expect("clap requires it");
+        println!("{}", ktrlr_daemon::mcp_header(arg("header"), arg("helper"))?);
+        return Ok(None);
     }
     let catalog = Catalog::all();
     if matches.subcommand_name() == Some("ops") {

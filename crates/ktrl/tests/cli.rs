@@ -96,6 +96,23 @@ fn task_create_input_makes_a_tree_with_blockers() {
     assert_eq!(common::parse_line(&both.stderr)["kind"], json!("invalid"), "a title flag next to --input is a mistake");
 }
 
+#[cfg(unix)]
+#[test]
+fn mcp_header_prints_one_header_and_its_error_never_holds_the_output() {
+    let s = Scratch::new();
+    let ok = s.run(&["mcp-header", "Authorization", r#"printf '{"Authorization":"Bearer %s"}' s3cr3t"#]);
+    assert_eq!(ok.status.code(), Some(0), "{}", String::from_utf8_lossy(&ok.stderr));
+    assert_eq!(String::from_utf8_lossy(&ok.stdout), "Bearer s3cr3t\n");
+
+    for helper in ["printf s3cr3t; echo s3cr3t >&2; exit 4", "printf s3cr3t", r#"printf '{"Authorization":"s3cr3t","X-Org":"s3cr3t"}'"#] {
+        let out = s.run(&["mcp-header", "Authorization", helper]);
+        assert_ne!(out.status.code(), Some(0));
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("s3cr3t"), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    assert!(!s.dir.path().join("s.sock").exists(), "it starts no daemon");
+}
+
 #[test]
 fn daemon_status_and_stop() {
     let s = Scratch::new();
