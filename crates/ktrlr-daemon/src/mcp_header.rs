@@ -107,5 +107,18 @@ mod tests {
         let error = header_within("Authorization", "printf s3cr3t-t0ken; sleep 600", Duration::from_millis(100)).unwrap_err();
         assert!(error.message.contains("did not finish in 0.1 seconds"), "{}", error.message);
         assert!(!format!("{error:?}").contains(SECRET), "{error:?}");
+        assert!(LIMIT < Duration::from_secs(10), "pi would give up first and leave the helper running");
+    }
+
+    #[test]
+    fn a_helper_that_hangs_ends_with_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pid");
+        let helper = format!("sleep 600 & echo $! > '{0}.tmp'; mv '{0}.tmp' '{0}'; wait", file.display());
+        let run = std::thread::spawn(move || header_within("Authorization", &helper, Duration::from_secs(10)));
+        test_support::wait_for("the sleep's pid", || file.exists());
+        let pid: u32 = std::fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+        assert!(run.join().unwrap().unwrap_err().message.contains("did not finish"));
+        test_support::wait_for("the sleep's end", || !crate::platform::alive(pid));
     }
 }

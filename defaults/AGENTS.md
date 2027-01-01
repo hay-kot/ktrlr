@@ -6349,8 +6349,10 @@ use as a release.
   `Authorization`. The agent runs it each time it connects and gives it about 10
   seconds. In pi it may print no header but `Authorization`, and pi on Windows leaves
   the server out. Codex runs it with little more than `PATH` and `HOME`, so put what it
-  needs in the command. `Authorization` in `headers` beside it is refused; any other
-  header it prints wins over `headers`. To see why it fails, run it in a shell on the
+  needs in the command, and a script on `PATH` or with its full path. `Authorization` in
+  `headers` beside it is refused; any other header it prints wins over `headers`. In
+  Codex an earlier OAuth sign-in for the server wins over it: sign out first. pi takes no
+  `sse` servers. To see why it fails, run it in a shell on the
   machine that runs the chat, but not from an agent: its output is the secret. A server
   an agent's file cannot carry is left out of that
   file with a problem. A bad definition is a problem on its plugin (piece

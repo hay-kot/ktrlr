@@ -12,7 +12,7 @@
 
 #### Features
 
-- A remote MCP server can get its token from a command, such as `op read`, when an agent connects. Set `headers_helper` on an `http` or `sse` server in `plugin.yaml` or `agent-workspace.yaml` to a command that prints the headers as JSON. The token is in no file ktrlr writes and not in the agent's environment. It works in Claude Code, Codex and pi; pi takes only the `Authorization` header. A machine with an older ktrlr does not load a definition that has this key.
+- A remote MCP server can get its token from a command, such as `op read`, when an agent connects. Set `headers_helper` on a remote server in `plugin.yaml` or `agent-workspace.yaml` to a command that prints the headers as JSON. The token is in no file ktrlr writes and not in the agent's environment. It works in Claude Code, Codex and pi; pi takes only the `Authorization` header. An older ktrlr on another machine leaves out a plugin's server that has this key, and does not load a workspace that has it in `mcp_servers`.
 
 #### Fixes
 

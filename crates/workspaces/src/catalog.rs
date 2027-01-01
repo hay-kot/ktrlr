@@ -59,7 +59,7 @@ pub struct Server {
     pub env: BTreeMap<String, String>,
     pub url: String,
     pub headers: BTreeMap<String, String>,
-    /// A shell command that prints a JSON object of more headers. The agent runs it, ktrlr never does.
+    /// A shell command that prints a JSON object of more headers. Nothing runs it until an agent connects.
     pub headers_helper: String,
     /// Codex only: variables of the agent's own env it passes on to a stdio server, which otherwise gets a fixed few.
     pub env_vars: Vec<String>,

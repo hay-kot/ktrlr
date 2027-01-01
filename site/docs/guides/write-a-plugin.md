@@ -94,7 +94,7 @@ The name, description and version go in the index entry, not here.
 
 ### Read a remote server's secret from a command
 
-An `http` or `sse` server can take its headers from a command, such as a password manager. The token is then in no file and not in the agent's environment. Set `headers_helper` in `mcps`, or in `mcp_servers` of one workspace:
+A remote server can take its headers from a command, such as a password manager. Use `type: http`: pi does not take `sse` servers. The token is then in no file and not in the agent's environment. Set `headers_helper` in `mcps`, or in `mcp_servers` of one workspace:
 
 ```yaml
 mcps:
@@ -110,7 +110,7 @@ The command prints a JSON object of headers, such as `{"Authorization": "Bearer 
     headers_helper: t=$(op read op://Private/tracker/token) && printf '{"Authorization":"Bearer %s"}' "$t"
 ```
 
-ktrlr writes the command into the agents' files and does not run it. The agent runs it in a shell each time it connects, on the machine that runs the chat.
+ktrlr writes the command into the agents' files, never its output. The agent runs it in a shell each time it connects, on the machine that runs the chat. In pi, `ktrl mcp-header` runs it for the agent.
 
 | | Claude Code | Codex | pi |
 | --- | --- | --- | --- |
@@ -120,7 +120,9 @@ ktrlr writes the command into the agents' files and does not run it. The agent r
 | When the command fails | Connects without the headers, then tries OAuth | The server fails | The server fails |
 
 - Put what the command needs in the command, such as `op read --account <account>`. Codex does not pass your variables on.
+- To use a script, put it on `PATH` or write its full path. The agents choose the working folder.
 - `headers` can hold other headers beside it. ktrlr refuses `Authorization` there. In Claude Code and Codex, a header from the command wins over the same one in `headers`.
+- In Codex, sign out of an earlier OAuth sign-in for the server. It wins over the command.
 - The agents hide the command's own error. Run the command in a terminal to see it.
 - After you change the token, reconnect the server in pi with `/mcp`. Claude Code and Codex read it again when the server answers 401.
 - On Windows, pi does not get a server that has `headers_helper`. The workspace shows the problem.
